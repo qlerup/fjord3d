@@ -47,10 +47,12 @@ def test_project_paint_and_settings(tmp_path, monkeypatch):
         z.writestr("Metadata/project_settings.config", json.dumps(dict(
             printer_settings_id="Printer", print_settings_id="P", filament_settings_id=["PLA"] * 3,
             filament_colour=["#ff0000", "#00ff00", "#0000ff"], layer_height="0.16",
+            filament_volume_map=["0", "1", "0"],
             machine_start_gcode="unsafe", post_process="unsafe", wall_loops=-1)))
     project = app._import_studio_project(path)
     assert project["settings"] == {"layer_height": "0.16"}
     assert project["paint"] == paint
+    assert [r["flow"] for r in project["rows"]] == ["standard", "high_flow", "standard"]
 
 
 def test_component_placements_and_cycle_guard(tmp_path):
@@ -95,3 +97,26 @@ def test_routing_limits():
     machines["0.4"]["mixed"] = False
     with pytest.raises(ValueError):
         prepare()
+
+def test_high_flow_uses_physical_nozzles():
+    variants = ["Direct Drive Standard,Direct Drive High Flow"]
+    h3c = {"extruder_max_nozzle_count": ["9"], "extruder_variant_list": variants}
+    args = materials.single_flow_args(h3c, ["high_flow", ""], 1)
+    assert "--filament-map-mode=Nozzle Manual" in args
+    assert "--filament-volume-map=1" in args
+    assert "--extruder-nozzle-count=1" in args
+    plan = dict(roles=None, rows=[
+        dict(color="#ff0000", diameter="0.4", flow="standard"),
+        dict(color="#00ff00", diameter="0.6", flow="high_flow"),
+    ])
+    args, groups, extruders = materials.routing(plan, h3c)
+    assert groups == [0, 1] and extruders == [1, 1]
+    assert "--extruder-nozzle-volume-type=Standard,High Flow" in args
+    assert "--filament-volume-map=0,1" in args
+    with pytest.raises(ValueError, match="High Flow"):
+        materials.single_flow_args({}, ["high_flow"], 1)
+    with pytest.raises(ValueError, match="Standard"):
+        materials.routing(plan, {"extruder_max_nozzle_count": ["1","1"],
+                                 "extruder_variant_list": variants * 2})
+    with pytest.raises(ValueError, match="samme flow"):
+        materials.routing(plan, {"extruder_variant_list": variants})

@@ -9,6 +9,36 @@ ROLES = ("wall_filament", "sparse_infill_filament", "solid_infill_filament",
          "support_filament", "support_interface_filament")
 
 
+def high_flow_support(machine):
+    return [any(v.strip() in {"Direct Drive High Flow", "Bowden High Flow"}
+                for v in group.split(",")) for group in machine.get("extruder_variant_list", [])]
+
+
+def flow_name(value):
+    if value not in (None, "", "standard", "high_flow"):
+        raise ValueError("Ugyldig flowtype.")
+    return "High Flow" if value == "high_flow" else "Standard"
+
+
+def single_flow_args(machine, flows, side):
+    """For a single filament, route the selected physical nozzle explicitly."""
+    limits = list(map(int, machine.get("extruder_max_nozzle_count", ["1"])))
+    volumes = [flow_name(f) for f in flows[:len(limits)]]
+    supported = high_flow_support(machine)
+    for i, volume in enumerate(volumes):
+        if volume == "High Flow" and (i >= len(supported) or not supported[i]):
+            raise ValueError("High Flow understøttes ikke på den valgte dyse.")
+    args = ["--nozzle-volume-type=" + ",".join(volumes)]
+    if not 1 <= side <= len(limits):
+        raise ValueError("Ugyldig dyse til den valgte printer.")
+    args += ["--filament-map-mode=" + ("Nozzle Manual" if max(limits) > 1 else "Manual"),
+             "--filament-map=" + str(side), "--filament-nozzle-map=" + str(side - 1),
+             "--filament-volume-map=" + str(int(volumes[side-1] == "High Flow")),
+             "--extruder-nozzle-count=" + ",".join("1" for _ in limits),
+             "--extruder-nozzle-volume-type=" + ",".join(volumes)]
+    return args
+
+
 def catalog(root, profiles, read):
     """Use Studio's explicit compatibility lists, including shared presets."""
     rules = read(root.parent.parent / "info" / "multi_nozzle_rules.json") or {}
@@ -20,18 +50,25 @@ def catalog(root, profiles, read):
         if not match:
             continue
         model, size = match.groups()
+        inherited = dict(data)
         parent = data
         for _ in range(16):
-            if parent.get("extruder_max_nozzle_count") or not parent.get("inherits"):
+            if not parent.get("inherits"):
                 break
             parent = read(root / "machine" / (parent["inherits"] + ".json")) or {}
-        capacity = sum(map(int, parent.get("extruder_max_nozzle_count", ["1"])))
-        machines[name] = dict(capacity=4 if capacity == 1 else capacity, model=model,
-                              diameter=size, mixed=size in models.get(model, {}),
-                              process=data.get("default_print_profile", ""), filaments=[], processes=[])
+            for key, value in parent.items():
+                inherited.setdefault(key, value)
+        limits = list(map(int, inherited.get("extruder_max_nozzle_count", ["1"])))
+        machines[name] = dict(capacity=4 if limits == [1] else sum(limits), model=model,
+                              diameter=size, mixed=size in models.get(model, {}), limits=limits,
+                              high_flow=high_flow_support(inherited),
+                              process=inherited.get("default_print_profile", ""), filaments=[], processes=[])
     for kind, field in (("process", "processes"), ("filament", "filaments")):
-        for path in (root / kind).glob("*.json"):
+        for path in (root / kind).rglob("*.json"):
             data = read(path) or {}
+            if (data.get("type") != kind or str(data.get("from", "")).lower() == "unsupported"
+                    or str(data.get("instantiation", "")).lower() in {"false", "0", "no"}):
+                continue
             name = data.get("name", path.stem)
             for printer in data.get("compatible_printers") or []:
                 if printer in machines:
@@ -71,7 +108,9 @@ def prepare(request, machine, machines, primary, process, overrides):
         color = str(row.get("color", "")).upper()
         if not re.fullmatch("#[0-9A-F]{6}", color):
             raise ValueError("Vælg en farve for hvert filament.")
-        selected.append(dict(machine=variant, diameter=size, profile=profile, color=color))
+        flow = row.get("flow") or "standard"
+        flow_name(flow)
+        selected.append(dict(machine=variant, diameter=size, profile=profile, color=color, flow=flow))
     if selected[0]["machine"] != machine or selected[0]["profile"] != primary:
         raise ValueError("Første filament skal matche printerens valgte profil.")
     if "layout" in request:
@@ -112,6 +151,17 @@ def routing(plan, machine):
     groups = [0] * count if ams else list(range(count))
     extruders = [1 if i < installed[0] else 2 for i in groups]
     diameters = sizes[:sum(installed)]
+    volumes = [flow_name(row.get("flow")) for row in rows]
+    if "High Flow" in volumes:
+        supported = high_flow_support(machine)
+        for i, volume in enumerate(volumes):
+            ext = 2 if count == 1 and len(limits) == 2 and plan.get("side") == "right" else extruders[i]
+            if volume == "High Flow" and (len(supported) < ext or not supported[ext-1]):
+                raise ValueError(f"High Flow understøttes ikke for F{i+1}.")
+        if ams and len(set(volumes)) != 1:
+            raise ValueError("Én fysisk dyse kræver samme flow til alle farver.")
+        if limits == [1, 1] and len(set(sizes)) > 1:
+            raise ValueError("Bambu Studio kræver Standard på begge dyser ved blandede diametre på H2D.")
     if ams and len(set(sizes)) != 1:
         raise ValueError("AMS på én dyse kræver samme diameter for alle farver.")
     def csv(items):
@@ -122,20 +172,22 @@ def routing(plan, machine):
         "--filament-map-mode=" + ("Nozzle Manual" if interchangeable else "Manual"),
         "--filament-map=" + csv(extruders),
         "--filament-nozzle-map=" + csv(groups),
-        "--filament-volume-map=" + csv([0] * count),
+        "--filament-volume-map=" + csv(int(v == "High Flow") for v in volumes),
         "--extruder-nozzle-count=" + csv(installed),
-        "--extruder-nozzle-volume-type=" + csv(["Standard"] * len(diameters)),
+        "--extruder-nozzle-volume-type=" + csv(volumes[:len(diameters)]),
         "--extruder-nozzle-diameter=" + csv(diameters),
     ]
+    if "High Flow" in volumes:
+        args.append("--nozzle-volume-type=" + csv(volumes[:len(limits)]))
     if len(set(sizes)) > 1:
         args += ["--multi-nozzle-diameter-mode", "--filament-diameter-map=" + ";".join(sizes)]
     if plan.get("layout"):
         if count == 1:
-            args = args[:1]
-            if len(limits) == 2:
-                side = 2 if plan["side"] == "right" else 1
-                groups, extruders = [side-1], [side]
-                args.extend(["--filament-map-mode=Manual", "--filament-map="+str(side)])
+            side = 2 if len(limits) == 2 and plan["side"] == "right" else 1
+            groups, extruders = [side-1], [side]
+            flows = ["standard", "standard"]
+            flows[side-1] = rows[0].get("flow", "standard")
+            args = args[:1] + single_flow_args(machine, flows, side)
         args.append("--allow-multicolor-oneplate")
     elif plan.get("paint"):
         pass
@@ -173,6 +225,38 @@ def verify(archive, plan, machine):
                     or int(part.get("group_id")) != groups[i]
                     or float(nozzle.get("nozzle_diameter")) != float(row["diameter"])
                     or float(part.get("nozzle_diameter")) != float(row["diameter"])
+                    or nozzle.get("volume_type") != flow_name(row.get("flow"))
+                    or part.get("volume_type") != flow_name(row.get("flow"))
                     or part.get("color", "").upper() != row["color"]
                     or config["filament_settings_id"][i] != row["profile"]):
                 raise ValueError(f"Bambu Studio ændrede dyse, profil eller farve for filament {i+1}.")
+
+
+def verify_single(archive, machine_name, process_name, filament_name, flows, side):
+    """Check the actual job, even when the CLI succeeded after a fallback."""
+    with zipfile.ZipFile(archive) as z:
+        cfg = json.loads(z.read("Metadata/project_settings.config"))
+        meta = ElementTree.fromstring(z.read("Metadata/slice_info.config"))
+    if machine_name and cfg.get("printer_settings_id") != machine_name:
+        raise ValueError("Printfilen bruger en anden printerprofil.")
+    if process_name and cfg.get("print_settings_id") != process_name:
+        raise ValueError("Printfilen bruger en anden procesprofil.")
+    if filament_name and cfg.get("filament_settings_id") != [filament_name]:
+        raise ValueError("Printfilen bruger en anden filamentprofil.")
+    parts = meta.findall("plate/filament")
+    nozzles = {n.get("id"): n for n in meta.findall("plate/nozzle")}
+    if len(parts) != 1 or float(parts[0].get("used_m", 0)) <= 0:
+        raise ValueError("Printfilen mangler det valgte filament.")
+    part = parts[0]
+    nozzle = nozzles.get(part.get("group_id"))
+    if nozzle is None or (side and int(nozzle.get("extruder_id")) != side):
+        raise ValueError("Bambu Studio valgte en anden dyse.")
+    selected = int(nozzle.get("extruder_id"))
+    size = re.search(r" (\d+\.\d+) nozzle$", machine_name)
+    if size and (float(part.get("nozzle_diameter")) != float(size[1])
+                 or float(nozzle.get("nozzle_diameter")) != float(size[1])):
+        raise ValueError("Dysestørrelsen i printfilen svarer ikke til printerprofilen.")
+    if selected in (1, 2) and flows[selected-1]:
+        desired = flow_name(flows[selected-1])
+        if part.get("volume_type") != desired or nozzle.get("volume_type") != desired:
+            raise ValueError("Bambu Studio ændrede den valgte flowtype.")

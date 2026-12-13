@@ -2108,10 +2108,16 @@ def _profile_payload_is_usable(payload: Optional[dict[str, Any]], expected_type:
     return True
 
 
+def _studio_profile_files(profile_dir: Path) -> list[Path]:
+    # Studio also stores filament presets by printer and vendor (P1P, SUNLU, ...).
+    files = profile_dir.rglob("*.json") if profile_dir.name.lower() == "filament" else profile_dir.glob("*.json")
+    return sorted((p for p in files if p.is_file()), key=lambda p: (p.name.casefold(), str(p)))
+
+
 def _list_profile_names_from_dir(profile_dir: Path) -> list[str]:
     names: list[str] = []
     try:
-        files = sorted((p for p in profile_dir.glob("*.json") if p.is_file()), key=lambda p: p.name.lower())
+        files = _studio_profile_files(profile_dir)
     except Exception:
         return names
 
@@ -3131,11 +3137,15 @@ def _pick_profile_json(
         # presets, or fuzzy matching against a different printer variant.
         name = str(requested_name or "").strip()
         exact_file = profile_dir / (name + ".json")
-        if (name and not fallback_first and exact_file.parent == profile_dir
-                and exact_file.is_file()):
+        exact = name and not fallback_first and exact_file.parent == profile_dir
+        if exact and exact_file.is_file():
             files = [exact_file]
+        elif exact and profile_dir.name.lower() == "filament":
+            matches = [folder / exact_file.name for folder in profile_dir.iterdir()
+                       if folder.is_dir() and (folder / exact_file.name).is_file()]
+            files = matches or _studio_profile_files(profile_dir)
         else:
-            files = sorted((p for p in profile_dir.glob("*.json") if p.is_file()), key=lambda p: p.name.lower())
+            files = _studio_profile_files(profile_dir)
     except Exception:
         return ""
 
@@ -3296,6 +3306,14 @@ def _pick_profile_json(
                 candidates = compatible_candidates
             elif str(requested_name or "").strip():
                 candidates = []
+
+    if name and not fallback_first and expected_type:
+        # A stale saved selection must not silently resolve to a partially matching
+        # material, nozzle or machine. Display names can differ from filenames.
+        for path, _, payload in candidates:
+            if payload and name.casefold() in {v.casefold() for v in _profile_json_name_candidates(payload)}:
+                return str(path)
+        return ""
 
     requested_nozzle = _extract_nozzle_hint(requested_name)
     requested_has_nozzle = bool(requested_nozzle)
@@ -3607,7 +3625,7 @@ def _materialize_bambu_cli_profile_json(executable: str, profile_json: str, kind
         BAMBU_EFFECTIVE_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
         if target.exists() and target.is_file() and target.read_bytes() == encoded:
             return str(target)
-        temp_target = target.with_suffix(f"{target.suffix}.tmp")
+        temp_target = target.with_suffix(f"{target.suffix}.{secrets.token_hex(8)}.tmp")
         temp_target.write_bytes(encoded)
         temp_target.replace(target)
         return str(target)
@@ -4211,7 +4229,7 @@ def _collect_process_settings_catalog(
     for profile_dir in profile_dirs:
         expected_type = _expected_profile_type_for_dir(profile_dir)
         try:
-            files = sorted((p for p in profile_dir.glob("*.json") if p.is_file()), key=lambda p: p.name.lower())
+            files = _studio_profile_files(profile_dir)
         except Exception:
             continue
 
@@ -4892,8 +4910,9 @@ def _build_support_override_load_settings(
 
     if normalized_nozzle_right_diameter and not normalized_nozzle_left_diameter:
         normalized_nozzle_left_diameter = normalized_nozzle_right_diameter
-    if normalized_nozzle_right_flow and not normalized_nozzle_left_flow:
-        normalized_nozzle_left_flow = normalized_nozzle_right_flow
+    if _slice_printer_uses_dual_nozzle(printer_profile) and (normalized_nozzle_left_flow or normalized_nozzle_right_flow):
+        normalized_nozzle_left_flow = normalized_nozzle_left_flow or "standard"
+        normalized_nozzle_right_flow = normalized_nozzle_right_flow or "standard"
 
     # If nozzle settings simply mirror the selected machine defaults, avoid
     # generating a temporary process override file.
@@ -4954,11 +4973,11 @@ def _build_support_override_load_settings(
         return "", [], "Kunne ikke laese valgt process-profil som JSON."
 
     selected_process_name = str(
-        process_payload.get("print_settings_id")
+        process_payload.get("name")
+        or print_profile
+        or process_payload.get("print_settings_id")
         or process_payload.get("process_settings_id")
         or process_payload.get("setting_id")
-        or process_payload.get("name")
-        or print_profile
         or "fjord3d-process"
     ).strip()
     if not selected_process_name:
@@ -4980,7 +4999,9 @@ def _build_support_override_load_settings(
     patched_payload["type"] = "process"
     patched_payload["from"] = "user"
     patched_payload["name"] = selected_process_name
-    patched_payload["setting_id"] = selected_process_name
+    # Studio uses the preset name for print_settings_id in exported projects.
+    # setting_id is a separate internal identifier (e.g. GP252).
+    patched_payload.setdefault("setting_id", selected_process_name)
     if "print_settings_id" in patched_payload:
         patched_payload["print_settings_id"] = selected_process_name
     if "process_settings_id" in patched_payload:
@@ -6196,9 +6217,8 @@ def _prepare_plate(body, source, printer, process, filament, overrides):
     request_plate = body.get("plate")
     if request_plate is None:
         return None
-    if body.get("print_nozzle") or any(body.get(k) not in (None, "", "standard")
-                                       for k in ("nozzle_left_flow", "nozzle_right_flow")):
-        raise ValueError("Flerfarveprint bruger automatisk dysevalg og standardflow.")
+    if body.get("print_nozzle"):
+        raise ValueError("Ved flere filamenter vælges dyser via filamenterne.")
     profiles = _read_bambustudio_profiles()
     plan = slice_materials.prepare(request_plate, printer, _slice_machine_catalog(profiles),
                                    filament, process, overrides)
@@ -6207,6 +6227,15 @@ def _prepare_plate(body, source, printer, process, filament, overrides):
     machine = _read_profile_json_payload(Path(machine_path))
     if not machine:
         raise ValueError("Printerprofilen kunne ikke læses.")
+    limits = list(map(int, machine.get("extruder_max_nozzle_count", ["1"])))
+    left = _normalize_slice_nozzle_flow(body.get("nozzle_left_flow"))
+    right = _normalize_slice_nozzle_flow(body.get("nozzle_right_flow"))
+    for i, item in enumerate(plan["rows"]):
+        default = left if limits == [1] or i == 0 else right
+        if len(plan["rows"]) == 1 and plan["side"] == "right" and len(limits) == 2:
+            default = right
+        if not request_plate["rows"][i].get("flow"):
+            item["flow"] = default or "standard"
     slice_materials.routing(plan, machine)
     if not plan["roles"] and not plan.get("paint"):
         extra = []
@@ -6341,8 +6370,9 @@ def _slice_stl_to_gcode(
     normalized_nozzle_right_flow = _normalize_slice_nozzle_flow(nozzle_right_flow)
     if normalized_nozzle_right_diameter and not normalized_nozzle_left_diameter:
         normalized_nozzle_left_diameter = normalized_nozzle_right_diameter
-    if normalized_nozzle_right_flow and not normalized_nozzle_left_flow:
-        normalized_nozzle_left_flow = normalized_nozzle_right_flow
+    if _slice_printer_uses_dual_nozzle(printer_profile) and (normalized_nozzle_left_flow or normalized_nozzle_right_flow):
+        normalized_nozzle_left_flow = normalized_nozzle_left_flow or "standard"
+        normalized_nozzle_right_flow = normalized_nozzle_right_flow or "standard"
     normalized_process_overrides = _normalize_slice_process_overrides(process_overrides or {})
     if not _slice_printer_uses_dual_nozzle(f"{printer_profile_value} {print_profile_value}"):
         normalized_nozzle_right_diameter = ""
@@ -6462,6 +6492,13 @@ def _slice_stl_to_gcode(
                     break
         except Exception:
             continue
+    if not plate and "high_flow" in (normalized_nozzle_left_flow, normalized_nozzle_right_flow):
+        machine_path, _, _ = _resolve_selected_profile_jsons(
+            executable, printer_profile_value, print_profile_value, filament_profile_value)
+        cli_override_args = slice_materials.single_flow_args(
+            _read_profile_json_payload(Path(machine_path)),
+            [normalized_nozzle_left_flow, normalized_nozzle_right_flow],
+            2 if resolved_preferred_extruder_id == 2 else 1)
     if normalized_support_mode == "off":
         normalized_support_type = ""
         normalized_support_style = ""
@@ -8404,6 +8441,11 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
             },
         )
 
+        _check_slice_job()
+        if not fast_slice and not payload.get("plate"):
+            slice_materials.verify_single(output_path, printer_profile, print_profile, filament_profile,
+                                          [nozzle_left_flow, nozzle_right_flow],
+                                          int(process_overrides.get("print_extruder_id") or 0))
         # No job can be canceled once it has claimed publication. Canceled
         # and superseded jobs only ever write into their private directory.
         if not _set_file_slice_state(file_id, "publishing", actor=requested_by, job_id=job_id):
@@ -17525,8 +17567,10 @@ def _import_studio_project(path, plate=1):
         if name not in archive.namelist() or archive.getinfo(name).file_size > 4_000_000:
             return {}
         raw = json.loads(archive.read(name))
+    if not isinstance(raw, dict) or not isinstance(raw.get("printer_settings_id"), str):
+        return {}
     machines = _slice_machine_catalog(_read_bambustudio_profiles())
-    printer = raw.get("printer_settings_id", "")
+    printer = raw["printer_settings_id"]
     machine = machines.get(printer)
     if not machine:
         return {}
@@ -17534,13 +17578,22 @@ def _import_studio_project(path, plate=1):
     if process not in machine["processes"]:
         process = machine["process"]
     colors = raw.get("filament_colour", [])
+    volumes = raw.get("filament_volume_map", [])
+    materials = raw.get("filament_settings_id", [])
+    if not isinstance(volumes, list):
+        volumes = []
+    if not isinstance(colors, list) or not isinstance(materials, list):
+        return {}
     rows = []
-    for i, profile in enumerate(raw.get("filament_settings_id", [])[:9]):
+    for i, profile in enumerate(materials[:9]):
         variant = next((v for v in machines.values()
                         if v["model"] == machine["model"] and profile in v["filaments"]), None)
-        if not variant or i >= len(colors) or not re.fullmatch("#[0-9a-fA-F]{6}", colors[i]):
+        if (not variant or i >= len(colors) or not isinstance(colors[i], str)
+                or not re.fullmatch("#[0-9a-fA-F]{6}", colors[i])):
             break
-        rows.append(dict(profile=profile, color=colors[i], diameter=variant["diameter"]))
+        high = i < len(volumes) and str(volumes[i]) == "1"
+        rows.append(dict(profile=profile, color=colors[i], diameter=variant["diameter"],
+                         flow="high_flow" if high else "standard"))
     settings = {k: v for k, v in raw.items() if k in slicer_options.EDITABLE and k != "process_notes"
                 and isinstance(v, (int, float, str, bool))}
     supplied = set(settings)
@@ -18486,6 +18539,16 @@ def api_file_slice(file_id: int):
 
     try:
         plate = _prepare_plate(body, row, printer_profile, print_profile, filament_profile, process_overrides)
+        if not plate and "high_flow" in (nozzle_left_flow, nozzle_right_flow):
+            machine_path, _, _ = _resolve_selected_profile_jsons(
+                _resolve_bambustudio_executable(), printer_profile, print_profile, filament_profile)
+            slice_materials.single_flow_args(_read_profile_json_payload(Path(machine_path)),
+                                             [nozzle_left_flow, nozzle_right_flow], 2 if print_nozzle == "right" else 1)
+        if not plate and printer_profile and nozzle_left_diameter:
+            size = re.search(r" (\d+\.\d+) nozzle$", printer_profile)
+            if size and (nozzle_left_diameter != size[1] or
+                         (nozzle_right_diameter and nozzle_right_diameter != size[1])):
+                raise ValueError("Dysevalg matcher ikke printerprofilen. Brug filamenterne til blandede diametre.")
         source_plate = body.get("source_plate", 1)
         if type(source_plate) is not int or source_plate < 1:
             raise ValueError("Ugyldig plade.")

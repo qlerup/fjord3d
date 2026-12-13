@@ -1,5 +1,6 @@
 """Run inside the built image with python tests/slicer_smoke.py. No printer needed."""
 import io
+import json
 import os
 import re
 import sys
@@ -17,10 +18,12 @@ def exercise(app, model, side, diameter, support, sizes=(), objects=False, case=
     machine = f"Bambu Lab {model} {diameter} nozzle"
     suffix = "" if diameter == "0.4" else f" {diameter} nozzle"
     process = f"{float(diameter)/2:.2f}mm"
+    # X2D includes the diameter in its 0.4 mm filament preset name.
+    material_suffix = f" {diameter} nozzle" if model == "X2D" else suffix
     selection = app._normalize_user_slice_selection({
         "printer_profile": machine,
         "print_profile": f"{process} Standard @BBL {model}{suffix}",
-        "filament_profile": f"Bambu PLA Basic @BBL {model}{suffix}",
+        "filament_profile": f"Bambu PLA Basic @BBL {model}{material_suffix}",
         "print_nozzle": side,
         "process_overrides": {
             "enable_support": support, "support_on_build_plate_only": support,
@@ -82,7 +85,9 @@ def exercise(app, model, side, diameter, support, sizes=(), objects=False, case=
             assert response.status_code == 200 and ".gcode.3mf" in response.headers["Content-Disposition"]
             with zipfile.ZipFile(io.BytesIO(b"".join(response.response))) as archive:
                 assert archive.testzip() is None
-                assert archive.read("Metadata/project_settings.config")
+                config = json.loads(archive.read("Metadata/project_settings.config"))
+                assert config["print_settings_id"] == selection["print_profile"], config["print_settings_id"]
+                assert config["filament_settings_id"][0] == selection["filament_profile"]
                 assert archive.read("Metadata/slice_info.config")
                 if case.startswith("layout"):
                     xml = archive.read("Metadata/model_settings.config")

@@ -29,6 +29,8 @@ jobs:
           python -m pytest -q tests/test_slic*.py
       - name: Check actual toolpaths, material use, archives and cancellation
         run: docker run --rm --network none fjord3d:regression python -u tests/slicer_smoke.py
+      - name: Check every Studio printer, nozzle diameter, multi-nozzle route and flow type
+        run: docker run --rm --network none fjord3d:regression python -u tests/slicer_matrix.py
       - name: Select a model, paint and inspect real layers in Chromium
         run: |
           python -m pip install playwright

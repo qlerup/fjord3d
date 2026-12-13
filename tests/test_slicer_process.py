@@ -23,7 +23,7 @@ def build_profile(tmp_path, monkeypatch, changes, mode="auto"):
     machine = tmp_path / "machine.json"
     machine.write_text('{"name":"Test","type":"machine","nozzle_diameter":["0.4"]}')
     process = tmp_path / "process.json"
-    process.write_text(json.dumps({"name": "Test", "type": "process", "enable_support": "0",
+    process.write_text(json.dumps({"name": "Test", "setting_id": "GP252", "type": "process", "enable_support": "0",
                                    "support_on_build_plate_only": "0", "layer_height": "0.20"}))
     monkeypatch.setattr(app, "_resolve_selected_profile_jsons",
                         lambda *args, **kw: (str(machine), str(process), ""))
@@ -32,6 +32,12 @@ def build_profile(tmp_path, monkeypatch, changes, mode="auto"):
         mode, "", "", changes)
     assert not error, error
     return json.loads(Path(paths.split(";")[-1]).read_text())
+
+
+def test_process_override_keeps_preset_name_distinct_from_id(tmp_path, monkeypatch):
+    cfg = build_profile(tmp_path, monkeypatch, {"layer_height": 0.12})
+    assert cfg["name"] == "Test"
+    assert cfg["setting_id"] == "GP252"
 
 
 def test_support_and_omitted_defaults(tmp_path, monkeypatch):
@@ -101,3 +107,16 @@ def test_sliced_archive_requires_real_plate_and_matching_checksum(tmp_path):
     assert app._slice_output_name_matches_source("test.stl", again.name)
     assert app._slice_output_name_matches_source("test.stl", "test.gcode_1.3mf")
     assert not app._slice_output_name_matches_source("other.stl", again.name)
+
+def test_nested_filament_preset_and_no_fuzzy_fallback(tmp_path):
+    directory = tmp_path / "filament"
+    name = "Bambu PLA Basic @BBL P1P"
+    folder = directory / "P1P"
+    folder.mkdir(parents=True)
+    path = folder / (name + ".json")
+    path.write_text(json.dumps({"name": name, "type": "filament", "from": "system",
+                                "instantiation": "true", "compatible_printers": ["P1P"]}))
+    assert name in app._list_profile_names_from_dir(directory)
+    assert app._pick_profile_json(directory, name, fallback_first=False) == str(path)
+    assert not app._pick_profile_json(directory, "Bambu PLA Basic @BBL P1", fallback_first=False)
+    assert not app._pick_profile_json(directory, "Bambu PLA Basic @BBL X2D", fallback_first=False)

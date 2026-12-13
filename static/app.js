@@ -5120,7 +5120,7 @@
         if (map.has(name) && !confirm("Erstat "+name+"?")) return;
         map.set(name,{printer:p.printer_profile,process:p.print_profile,settings:p.process_overrides,
           rows:[{profile:p.filament_profile,color:plateEl("plateFirstColor").querySelector("input").value},
-            ...plateExtras.map(({profile,diameter,color})=>({profile,diameter,color}))],
+            ...plateExtras.map(({profile,diameter,color,flow})=>({profile,diameter,color,flow}))],
           paint:{}, mode:plateEl("plateMode").value, roles:plateChoices, controls:p});
         localStorage.setItem(storage(), JSON.stringify([...map]));
         refresh(map);
@@ -5272,7 +5272,11 @@
     applySlicePreviewRotation();
     painted = project.paint;
     paintHistory = [];
-    if (saved || Object.keys(painted).length || project.rows.length===1) {
+    if (!saved) {
+      els.sliceNozzleLeftFlowSelect.value = project.rows[0]?.flow || "";
+      els.sliceNozzleRightFlowSelect.value = project.rows[1]?.flow || "";
+    }
+    if ((saved && project.rows.length) || Object.keys(painted).length || project.rows.length===1) {
       plateExtras = project.rows.slice(1).map(row => ({...row, file_id:id}));
       plateEl("plateFirstColor").querySelector("input").value = project.rows[0].color;
       plateEl("plateMode").value = saved?.mode || (project.rows.length>1 ? "paint" : "roles");
@@ -5671,9 +5675,16 @@
     renderObjects();
     const max = active.capacity;
     plateEl("plateAdd").disabled = plateExtras.length + 1 >= max;
-    for (const flow of [els.sliceNozzleLeftFlowSelect, els.sliceNozzleRightFlowSelect]) {
-      flow.disabled = multi || (flow === els.sliceNozzleRightFlowSelect && !dual);
-      if (multi) flow.value = "standard";
+    const differentSizes = multi && dual && active.limits?.[1] === 1 && active.mixed
+      && plateExtras[0].diameter !== active.diameter;
+    const flowNote = plateEl("nozzleFlowNote");
+    flowNote.classList.toggle("hidden", !differentSizes);
+    for (const [i, flow] of [els.sliceNozzleLeftFlowSelect, els.sliceNozzleRightFlowSelect].entries()) {
+      const supported = !!active.high_flow?.[i];
+      const high = flow.querySelector('[value="high_flow"]');
+      high.disabled = !supported || differentSizes;
+      flow.disabled = !supported;
+      if (!supported) flow.value = "";
     }
     els.sliceNozzleRightDiameterSelect.disabled = !dual || !active.mixed;
     const rows = plateEl("plateRows");
@@ -5738,6 +5749,18 @@
         select(box, "Dyse", Object.keys(variants).sort().map(d => [d, d + " mm"]), row.diameter,
           value => { row.diameter = value; renderPlate(); });
       }
+      if (interchangeable || (dual && i > 0)) {
+        const supported = variants[row.diameter].high_flow?.[dual ? 1 : 0];
+        row.flow = (supported && row.flow === "high_flow") ? "high_flow" : "standard";
+        if (supported) {
+          const flow = select(box, "Flow", [["standard", "Standard"], ["high_flow", "High Flow"]],
+            row.flow, value => { row.flow = value; });
+          flow.dataset.filamentFlow = String(i + 2);
+        }
+      } else {
+        // Ordinary AMS colours share F1. For dual printers F2 uses the right nozzle selector.
+        delete row.flow;
+      }
       const names = variants[row.diameter].filaments;
       row.profile = preferredFilament(names, row.profile);
       select(box, "Filament", names.map(n => [n, n.split(" @")[0]]), row.profile, v => { row.profile = v; });
@@ -5793,12 +5816,12 @@
     plateEl("plateHelp").textContent = (objects
       ? "F1 bruger den aktuelle model. De øvrige objekter placeres automatisk på samme plade. Rotation gælder F1."
       : "Vælg hvor hvert filament bruges. Support kræver aktiveret support.") +
-      " Standardflow." + (active.mixed ? "" : " Samme dysestørrelse til alle farver.");
+      (active.mixed ? "" : " Samme dysestørrelse til alle farver.");
   }
 
   function addPlateFilament() {
     const diameter = els.sliceNozzleRightDiameterSelect.value || els.sliceNozzleLeftDiameterSelect.value;
-    plateExtras.push({ diameter, color: plateColors[plateExtras.length],
+    plateExtras.push({ diameter, color: plateColors[plateExtras.length], flow: "standard",
       profile: els.sliceFilamentProfileSelect.value, file_id: Number(state.currentSliceFileId) });
     renderPlate();
   }
@@ -5862,7 +5885,7 @@
       : null;
     const leftTitle = leftNozzleCol ? leftNozzleCol.querySelector(".slice-nozzle-col-title") : null;
 
-    if (leftTitle) leftTitle.textContent = usesDualNozzle ? "Left nozzle" : "Nozzle";
+    if (leftTitle) leftTitle.textContent = usesDualNozzle ? "Venstre dyse" : "Dyse";
     if (rightNozzleCol) rightNozzleCol.classList.toggle("hidden", !usesDualNozzle);
 
     [els.sliceNozzleRightDiameterSelect, els.sliceNozzleRightFlowSelect].forEach((selectEl) => {
