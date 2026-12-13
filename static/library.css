@@ -1,0 +1,286 @@
+/* Application frame */
+@media(min-width:1001px) {
+  .app-shell {grid-template-columns:clamp(222px,17vw,270px) minmax(0,1fr)}
+}
+.app-shell .sidebar {background:var(--ink); color:#eef0f4; border:none; padding:0 16px 20px}
+.sidebar-brand {display:flex; align-items:center; min-height:94px; padding:0 15px}
+.sidebar-brand .brand {color:white}
+.sidebar .nav {display:flex; flex-direction:column; gap:4px; padding:0; margin:0}
+.nav-heading {
+  padding:28px 14px 9px; color:#98a1b0; font-size:10.5px; font-weight:710;
+  line-height:1.4; letter-spacing:.13em; text-transform:uppercase;
+}
+.nav-heading:first-child {padding-top:16px}
+.sidebar .nav-item {
+  display:flex; align-items:center; gap:13px; width:100%; min-height:45px;
+  padding:10px 14px; cursor:pointer; font:540 14px/1.3 var(--font); text-align:left;
+  color:#c0c6d0; background:none; border:none; border-radius:9px; box-shadow:none;
+}
+.sidebar .nav-item-with-count {justify-content:flex-start}
+.sidebar .nav-item .ui-icon {color:#a7afbe}
+.sidebar .nav-item:hover {color:white; background:#242b36}
+.sidebar .nav-item.active {background:#303641; color:#fff; font-weight:650}
+.sidebar .nav-item.active .ui-icon {color:#ff7745}
+.nav-count-badge {margin-left:auto; padding:4px 7px; color:#251912; background:#ff935d; border:0; font-size:12px}
+.sidebar .sidebar-footer {border:none; padding:35px 0 0; margin-top:auto; display:grid; gap:16px}
+.sidebar-account {display:flex; align-items:center; justify-content:space-between; gap:5px; padding:17px 6px 0; border-top:1px solid #ffffff1f}
+#profileFooterBtn {display:flex; gap:11px; align-items:center; min-width:0; text-align:left; border:none; background:none; padding:4px; border-radius:8px}
+#profileFooterBtn:hover,.sidebar .logout-action:hover {background:#353b45}
+.sidebar-account .sidebar-user {display:grid; min-width:0; gap:1px}
+.sidebar-user strong,.sidebar-user small {text-overflow:ellipsis; overflow:hidden; white-space:nowrap; margin:0}
+.sidebar-user strong {color:#fff; font-size:14px; font-weight:630}
+.sidebar-user small {color:#aeb6c4; font-size:12px}
+.avatar {display:grid; place-items:center; flex:0 0 36px; height:36px; border-radius:50%; font-size:15px; font-weight:730; background:#ffe2cc; color:#8e3915}
+.sidebar .logout-action {background:none; color:#bbc3cf; border:none; box-shadow:none}
+.sidebar .logout-action:hover {color:#fff}
+.main {padding:0 var(--gutter) 40px; min-width:0}
+.tab-section:not(#tab-files) {padding-top:var(--gutter); gap:18px}
+.tab-section:not(#tab-files)>.panel {padding:clamp(18px,2vw,34px); overflow:auto}
+.tab-section:not(#tab-files)>.panel>.toolbar:first-child {margin:0 0 15px; padding:0}
+.tab-section:not(#tab-files)>.panel>h3:first-child,
+.tab-section>.panel>.toolbar:first-child h3,.settings-header h3 {
+  font-size:clamp(22px,1.9vw,30px); line-height:1.2; margin:0;
+}
+.tab-section:not(#tab-files)>.panel>h3:first-child {margin-bottom:20px}
+#mapperShell {padding:0; background:none; border:none; border-radius:0; min-width:0}
+.mapper-topbar {
+  height:76px; background:white; padding:0 var(--gutter); margin:0 calc(-1 * var(--gutter));
+  border-bottom:1px solid var(--border); position:sticky; top:0; z-index:12;
+}
+.library-trail,#folderTrail,#folderTrail button {display:flex; align-items:center; gap:6px; min-width:0}
+#folderTrail {overflow:hidden; color:var(--muted)}
+#folderTrail button {background:none; border:0; border-radius:6px; font-size:13px; font-weight:550; padding:7px; color:var(--muted); white-space:nowrap; text-overflow:ellipsis; overflow:hidden}
+#folderTrail [aria-current] {color:var(--text); font-weight:650}
+#folderTrail button:hover {color:var(--accent); background:var(--tint)}
+#folderTrail>svg {width:13px; color:#a0a9b5}
+#folderTrail .ui-icon {width:16px}
+#folderTrail button:first-child {flex-shrink:0; gap:9px}
+#folderUpBtn:disabled {display:none}
+#folderUpBtn, #mapperMenuBtn {background:transparent; color:var(--quiet); border-color:transparent; box-shadow:none}
+#mapperMenuBtn svg {width:21px; height:21px}
+#folderUpBtn:hover, #mapperMenuBtn:hover {background:var(--panel-2)}
+.mapper-tools {gap:12px; min-width:0}
+.mapper-search-field {overflow:visible}
+.mapper-search-field>.ui-icon {position:absolute; left:13px; top:11px; width:17px; height:17px; color:var(--muted)}
+.mapper-search-input {
+  font-family:var(--font); padding:0 65px 0 39px; border:1px solid #e8ebee;
+  background:#f4f6f8; font-size:13px; height:40px;
+}
+.mapper-search-input::-webkit-search-cancel-button {display:none}
+.mapper-search-input:focus {border-color:#e66a3b; box-shadow:0 0 0 3px #f86f3820; background:#fff}
+.mapper-search-field kbd {
+  position:absolute; right:10px; top:9px; color:var(--muted); font:550 11px/1.2 var(--font);
+  padding:3px 6px; border:1px solid var(--border); border-radius:5px; background:white; pointer-events:none;
+}
+.mapper-search.has-query kbd, .mapper-search:not(.has-query) #mapperSearchClearBtn {display:none}
+#mapperSearchClearBtn .ui-icon {width:15px}
+@media(min-width:761px) {
+  .mapper-search .mapper-search-field,.mapper-search.open .mapper-search-field,.mapper-search.has-query .mapper-search-field {width:min(360px,28vw); opacity:1; pointer-events:auto}
+  #mapperSearchBtn {display:none}
+}
+.mapper-current-row {display:flex; align-items:center; justify-content:space-between; gap:15px; margin:32px 0 25px; padding:0; background:transparent; border:none; flex-wrap:wrap}
+.library-title {min-width:0; max-width:100%}
+.library-title h1 {letter-spacing:-.05em; font-weight:755; overflow-wrap:anywhere; margin:0}
+#libraryMeta {margin:6px 0 0; font-size:14px; font-weight:450; overflow-wrap:anywhere}
+.mapper-current-actions {display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:0; min-width:0; margin:0}
+#mapperDesktopUploadBtn {order:10}
+#libraryNewFolder {order:-1; width:40px; padding:0}
+#mapperSelectPrintReadyBtn:not(:disabled) {background:var(--ink); border-color:var(--ink); color:white; box-shadow:none}
+#mapperSelectPrintReadyBtn:not(:disabled):hover {background:#333a46}
+#mapperShell:not(.select-mode):has(#mapperDesktopUploadBtn:not(.hidden)) #mapperSelectPrintReadyBtn {
+  background:white; color:var(--text); border-color:var(--line);
+}
+#mapperShell:not(.select-mode):has(#mapperDesktopUploadBtn:not(.hidden)) #mapperSelectPrintReadyBtn:hover {background:var(--panel-2)}
+#mapperDropZone:not(.dragover) {display:none}
+#mapperShell .mapper-select-summary {font-weight:680; color:var(--text); background:var(--panel-3); padding:8px 12px; border-radius:9px}
+#mapperShell.select-mode .mapper-current-actions {padding:6px; background:white; border:1px solid var(--border); border-radius:12px}
+#mapperShell .mapper-menu {min-width:200px; border-radius:12px; top:calc(100% + 6px); z-index:50}
+#mapperShell .mapper-menu .menu-item {background:transparent; color:var(--text); text-align:left}
+#mapperShell .mapper-menu .menu-item:hover:not(:disabled) {background:var(--panel-2)}
+
+/* Library sections and folder previews */
+.library-section-head {display:flex; align-items:center; gap:9px; margin:24px 0 14px; min-height:25px}
+.library-section-head h2 {font-size:18px; font-weight:700; letter-spacing:-.03em}
+.section-count {display:inline-grid; place-items:center; padding:2px 7px; border-radius:6px; background:#e9ecf1; font-size:12px; color:#526073; font-weight:650; line-height:1.4; font-variant-numeric:tabular-nums}
+.library-view {margin-left:auto; display:flex; align-items:center; gap:3px}
+.library-view .select {
+  background:transparent; color:var(--quiet); width:auto; padding:4px 5px;
+  margin-right:12px; min-height:34px; font-size:13px; font-weight:550; box-shadow:none; border-color:transparent;
+}
+.library-view .select:hover {border-color:var(--line); background:white}
+.library-view button {display:grid; place-items:center; width:32px; height:32px; background:none; border:1px solid transparent; border-radius:7px; color:var(--muted)}
+.library-view button .ui-icon {width:16px; height:16px}
+.library-view button[aria-pressed=true] {background:white; border-color:var(--border); color:var(--text); box-shadow:0 1px 3px #1f32450d}
+.library-view button:hover {color:var(--accent)}
+#mapperShell .folder-browser {padding:0; margin:0; display:grid; gap:12px; grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr))}
+.folder-browser .folder-tile {
+  display:grid; grid-template-columns:auto minmax(0,1fr) auto; grid-template-rows:auto auto;
+  align-items:center; gap:2px 13px; position:relative; padding:14px 16px; border-radius:13px;
+  min-height:82px; background:white; border:1px solid var(--border); box-shadow:0 2px 4px #21304604;
+}
+.folder-shape {position:relative; width:37px; height:30px; border-radius:5px; align-self:center; grid-row:1/3; background:#e96738}
+.folder-shape::before, .folder-shape::after {position:absolute; content:""; border-radius:4px}
+.folder-shape::before {left:0; top:-2px; width:17px; height:7px; background:#e96738}
+.folder-shape::after {left:0; right:0; top:6px; bottom:0; transform-origin:bottom; transform:skewX(-6deg); background:linear-gradient(180deg,#ffb184,#ff884d); box-shadow:inset 0 1px #ffcfb1,0 -2px #fff3ea}
+.folder-browser .folder-tile-name,.folder-browser .folder-tile-meta {grid-column:2; margin:0; padding:0; text-overflow:ellipsis; overflow:hidden; white-space:nowrap}
+.folder-browser .folder-tile-name {align-self:end; font-size:14px; color:var(--text); font-weight:660}
+.folder-browser .folder-tile-meta {align-self:start; color:var(--muted); font-size:12px; font-weight:470}
+.folder-browser .folder-tile-preview {grid-column:3; grid-row:1/3; width:48px; height:48px; border:0; background:none; border-radius:8px; padding:0}
+.folder-tile-preview .folder-tile-grid {padding:0; gap:2px; border:0; border-radius:6px; background:white; overflow:hidden; transform:none}
+.folder-tile-preview .folder-tile-grid>img {object-fit:contain; background:var(--panel-2); border:0; border-radius:3px}
+.folder-tile-preview .folder-tile-preview-empty {color:#97a0ad; font-size:18px; background:none; justify-content:end}
+.folder-tile-preview .folder-tile-preview-empty .ui-icon {width:16px}
+.mapper-shell.select-mode .folder-tile-preview {display:none}
+.mapper-shell.select-mode .folder-tile-actions {grid-column:3; grid-row:1/3}
+.mapper-shell .folder-new-badge {left:41px; top:11px; right:auto; background:#d14a1c; border:2px solid white; color:white; padding:3px 6px; z-index:1}
+.mapper-shell .folder-tile:hover,.mapper-shell .file-card:hover {border-color:#c1c8d2; box-shadow:0 5px 16px #1822350c}
+.mapper-shell .folder-tile.selected,.mapper-shell .file-card.selected {border-color:var(--accent); box-shadow:0 0 0 2px #e75b2b70}
+
+/* Model gallery */
+#mapperShell .file-grid {padding:0; gap:18px; grid-template-columns:repeat(auto-fill,minmax(min(224px,100%),1fr))}
+.file-grid .file-card {
+  position:relative; min-width:0; background:#fff; cursor:pointer; padding:0;
+  grid-template-columns:minmax(0,1fr) auto; align-items:center;
+  border-radius:14px; box-shadow:0 2px 6px #15212f05; transition:box-shadow .16s,border-color .16s;
+}
+.file-grid .file-preview {grid-column:1/-1; aspect-ratio:1.35; width:100%; background:#ecf0f3; isolation:isolate}
+.file-card .file-preview>img,.file-card .file-preview>video {object-fit:contain; position:absolute; inset:0}
+.file-grid .file-card .file-preview>.mesh-thumb,.file-info-preview>.mesh-thumb {
+  filter:url(#mesh-preview) saturate(.67) contrast(1.12) drop-shadow(0 9px 5px #1e324423);
+  transition:transform .28s;
+}
+.file-grid .file-card .file-preview:has(.mesh-thumb) {background:radial-gradient(ellipse at 50% 30%,#f7f8fa,#e9edf2)}
+.file-card:has(.file-ext-stl,.file-ext-obj):hover .file-preview>img {transform:scale(1.06)}
+.file-grid .file-preview>.file-ext-badge {left:12px; top:12px; right:auto; background:#ffffffec; color:#465167; border:1px solid #dfe4ea; box-shadow:none; border-radius:6px; min-width:0; padding:5px 7px; font-size:10px; font-weight:690; letter-spacing:.04em}
+.file-grid .file-info-btn {left:auto; top:8px; right:8px; background:#ffffffed; color:var(--quiet); border:1px solid #19263710; width:30px; height:30px; border-radius:8px; padding:0}
+.file-grid .file-info-btn:hover {background:var(--ink); color:#fff}
+.file-grid .file-info-btn .ui-icon {stroke-width:2.5; width:18px}
+.file-grid .file-card .file-caption {display:grid; grid-template-columns:minmax(0,1fr); gap:4px; padding:13px 10px 14px 15px; color:var(--text); font-size:14px; font-weight:660; letter-spacing:-.02em; line-height:1.35}
+.file-card .file-caption-source {font-weight:470; color:var(--muted); font-size:12px; line-height:1.35; letter-spacing:0}
+.file-card .file-caption.marquee .hover-scroll-text {overflow:visible; text-overflow:clip}
+.quick-slice {
+  display:flex; align-items:center; justify-content:center; padding:0; width:34px; height:34px; margin-right:12px;
+  color:#b83a10; background:#fff0e8; border:none; border-radius:9px; gap:6px; font-weight:620; font-size:13px;
+}
+.quick-slice span {display:none}
+.quick-slice:hover {color:white; background:var(--accent)}
+.file-grid .file-slice-badge {font-size:11px; font-weight:640; border:0; border-radius:6px; padding:5px 8px; right:auto; bottom:9px; left:10px; top:auto}
+.file-grid .file-slice-badge.ready {background:#d7f4e6; color:#125f44}
+.file-grid .file-new-badge {background:#d84d1b; border:1px solid white; color:#fff; left:auto; top:10px; right:46px; border-radius:6px}
+#mapperShell .select-mark {background:white; border:1px solid #b5bdcc; color:white; border-radius:6px; box-shadow:0 1px 5px #14213013}
+#mapperShell .select-mark.selected {background:var(--accent); border-color:var(--accent)}
+#mapperShell .file-grid.library-list {grid-template-columns:1fr; gap:6px}
+.library-list .file-card {grid-template-columns:76px minmax(0,1fr) auto; grid-template-rows:auto; padding:8px 48px 8px 8px; border-radius:11px}
+.library-list .file-preview {grid-column:1; position:static; aspect-ratio:1.4; border-radius:6px; isolation:auto; background:none}
+.library-list .file-card .file-preview>img,.library-list .file-preview>video {position:static; width:76px; height:52px; border-radius:7px; object-fit:contain; background:#ecf0f3; filter:none}
+.library-list .file-preview .file-info-btn {top:50%; transform:translateY(-50%); right:14px}
+.library-list .file-card .quick-slice {width:auto; min-width:40px; padding:0 12px}
+.library-list .quick-slice span {display:inline}
+.library-list .file-preview .file-ext-badge {display:none}
+.library-list .file-preview .file-slice-badge {left:auto; right:164px; top:50%; bottom:auto; transform:translateY(-50%)}
+.library-list .file-preview .file-new-badge {top:5px; left:5px; right:auto}
+.library-list .file-card:has(.file-slice-badge) .file-caption {padding-right:150px}
+.library-empty {grid-column:1/-1; display:grid; justify-items:center; gap:6px; color:var(--muted); padding:60px 20px; text-align:center; background:#fff; border:1px dashed var(--line); border-radius:16px}
+.library-empty strong {color:var(--text); font-size:18px}
+.library-empty .ui-icon {width:50px; height:50px; margin-bottom:12px; color:var(--accent); stroke-width:1.3}
+.file-info-drawer {width:min(440px,100vw); box-shadow:-15px 0 60px #10203315; border:0}
+.file-info-drawer .file-info-head,.file-info-drawer .file-info-actions {background:var(--panel); padding:16px 21px; gap:7px}
+.file-info-drawer .file-info-body {padding:0 22px 24px; gap:16px}
+.file-info-drawer .file-info-preview {background:#eef1f4; border:none; border-radius:13px; height:225px}
+.file-info-drawer .file-info-preview>img {width:100%; height:100%; object-fit:contain; min-height:0}
+.file-info-name {font-size:20px; letter-spacing:-.03em}
+.file-info-drawer :is(.file-info-grid,.file-info-slice-outputs,.file-info-link-details) {border:1px solid var(--border); padding:15px; border-radius:12px; background:#fff; gap:10px}
+.file-info-drawer .file-info-row {font-size:13px; gap:10px}
+.file-info-drawer .file-info-row .file-info-label {color:var(--muted)}
+.file-info-drawer .file-info-row .file-info-value {color:var(--text); font-weight:560}
+#fileInfoSliceBtn {background:var(--accent); color:#fff; border-color:transparent; order:3}
+#fileInfoSliceBtn:hover {background:var(--accent-2)}
+@media(max-width:1000px) {
+  .main {padding-bottom:calc(94px + env(safe-area-inset-bottom))}
+  .mapper-topbar {height:66px}
+  .mobile-bottom-nav {background:#fff; border-top:1px solid var(--border); box-shadow:0 -4px 12px #212d3907; padding:4px 8px calc(5px + env(safe-area-inset-bottom))}
+  .mobile-bottom-nav .mobile-nav-item {color:var(--muted); background:none; border:0; box-shadow:none; padding:7px 4px; border-radius:9px; gap:3px}
+  .mobile-bottom-nav .mobile-nav-item.active {color:var(--accent); background:var(--tint)}
+  .mobile-nav-item .mobile-nav-label {font-size:11px; font-weight:600}
+  .mobile-nav-item .mobile-nav-icon {line-height:1; font-size:18px}
+  .mobile-nav-icon .ui-icon {width:20px; height:20px}
+  .mapper-current-row {margin:24px 0 20px}
+}
+@media(max-width:760px) {
+  :root {--gutter:16px}
+  .mapper-topbar {height:61px; gap:5px}
+  .mapper-tools {gap:3px}
+  .mapper-search {gap:0}
+  .mapper-search-field {overflow:hidden}
+  #mapperSearchBtn {border:0; background:none; box-shadow:none}
+  .mapper-search-field kbd {display:none}
+  .mapper-search-input {padding-right:34px}
+  .mapper-topbar:has(.mapper-search:is(.open,.has-query)) .library-trail {display:none}
+  .mapper-topbar:has(.mapper-search:is(.open,.has-query)) :is(.mapper-tools,.mapper-search) {flex:1}
+  .mapper-search:is(.open,.has-query) .mapper-search-field {width:auto; flex:1}
+  .mapper-search:not(.open):not(.has-query) .mapper-search-field {visibility:hidden}
+  #folderTrail {gap:0}
+  #folderTrail button {padding:6px; flex-shrink:1}
+  #folderTrail button:first-child {padding-left:0}
+  #folderTrail:has(button:nth-child(3)) button:first-child span {display:none}
+  #folderTrail button:not(:first-child):not(:last-child), #folderTrail button:not(:first-child)+svg {display:none}
+  #libraryMeta {font-size:13px}
+  .mapper-current-row {justify-content:flex-start; flex-direction:column; align-items:stretch; gap:16px; margin-top:21px}
+  #mapperShell .mapper-current-actions {gap:6px; justify-content:start; width:100%}
+  #mapperShell .mapper-current-actions .btn {padding:8px 10px; min-width:38px; min-height:39px; font-size:13px; gap:5px; width:auto}
+  #mapperShell #mapperDesktopUploadBtn:not(.hidden) {display:inline-flex !important}
+  #mapperAddLinkBtn span {display:none}
+  #mapperSelectPrintReadyBtn {flex:1}
+  #mapperShell:not(.select-mode) .mapper-current-actions > .btn {flex:0 0 auto}
+  #mapperShell:not(.select-mode) #mapperSelectPrintReadyBtn {flex:1 1 auto}
+  #mapperShell:not(.select-mode) #libraryNewFolder {width:39px}
+  #mapperShell:not(.select-mode) #mapperDesktopUploadBtn {flex:1 1 auto}
+  .library-section-head {margin:20px 0 11px}
+  .library-section-head h2 {font-size:17px}
+  #mapperShell .folder-browser {grid-template-columns:repeat(auto-fill,minmax(min(213px,100%),1fr)); gap:8px}
+  .folder-browser .folder-tile {min-height:70px; padding:11px 14px}
+  .folder-browser .folder-tile-preview {height:42px; width:42px}
+  #mapperShell .file-grid {grid-template-columns:repeat(2,minmax(0,1fr)); gap:11px}
+  .file-grid:not(.library-list) .file-card .file-preview {aspect-ratio:1.04}
+  .file-grid .file-card .file-caption {font-size:13px; padding:11px 6px 12px 11px}
+  .file-card .file-caption-source {font-size:11px}
+  .quick-slice {width:32px; height:32px; margin-right:8px; border-radius:8px}
+  .quick-slice .ui-icon {width:17px}
+  .library-list .quick-slice span {display:none}
+  .library-list .file-card .quick-slice {min-width:33px; padding:0}
+  .library-list .file-card {padding-right:46px; grid-template-columns:56px minmax(0,1fr) auto}
+  .library-list .file-card .file-preview > img {width:56px}
+  .library-list .file-card:has(.file-slice-badge) .file-caption {padding-right:0; padding-bottom:25px}
+  .library-list .file-preview .file-slice-badge {top:auto; left:74px; bottom:7px; right:auto; transform:none; padding:3px 6px}
+  .file-grid .file-preview > .file-ext-badge {font-size:9px; padding:4px 5px; top:8px; left:8px}
+  .file-grid .file-info-btn {top:6px; right:6px}
+  .library-view .select {font-size:12px; margin-right:2px; padding:4px 0; max-width:110px}
+  .file-info-drawer .file-info-actions {padding:12px; padding-bottom:calc(12px + env(safe-area-inset-bottom))}
+}
+@media(max-width:370px) {
+  :root {--gutter:12px}
+  .library-view .select {max-width:85px}
+  #mapperShell .mapper-current-actions .btn {padding:7px 8px; font-size:12px}
+  #mapperShell .file-grid {gap:8px}
+  .library-section-head {flex-wrap:wrap}
+}
+
+body:has(#fileInfoDrawer:not(.hidden)) #mobileBottomNav {display:none}
+body:has(#fileInfoDrawer.open) .main {overflow:hidden}
+body:has(#fileInfoDrawer.open) {overflow:hidden}
+#fileInfoDrawer .file-info-body {min-height:0}
+#fileInfoDrawer :where(.file-info-actions,.file-info-foot) {flex-wrap:wrap}
+
+#fileInfoDrawer .file-info-slice-output-row {background:#fff; border-color:var(--border); min-width:0}
+#fileInfoDrawer .file-info-slice-output-meta {color:var(--quiet); overflow-wrap:anywhere}
+#fileInfoDrawer .file-info-slice-outputs-list {grid-template-columns:minmax(0,1fr)}
+@media(max-width:1000px) {
+  #thumbTopStatus {position:absolute; top:calc(100% + 6px); right:var(--gutter); min-width:0;
+    width:min(270px,calc(100% - 2 * var(--gutter))); z-index:5; box-shadow:0 6px 16px #23293810}
+}
+@media(max-width:760px) {
+  .mapper-tools {flex-shrink:0}
+  .mapper-search:not(.open):not(.has-query) .mapper-search-field {display:none}
+  #tab-settings .settings-subpanel .table tbody tr {background:white; border-color:var(--border)}
+  #tab-settings .settings-subpanel .table tbody td::before {color:var(--muted)}
+}

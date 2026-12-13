@@ -66,13 +66,14 @@ Hub administrators can require a fresh email update. Opening or returning to an 
 
 ### Slicer integration (Bambu Studio)
 
-- Slicing through the Bambu Studio CLI from backend jobs
+- The release image includes the Bambu Studio CLI and its BBL profiles. A fresh installation can slice with the built-in printers, processes and filaments immediately. No profile upload or desktop installation is required.
+- The current catalog covers 16 printer models, 64 model and nozzle combinations, 265 process presets and 2,247 filament presets. These counts exclude internal templates. The selectors show the presets compatible with the current machine.
 - Select the printer model once. The diameter selects the matching Studio machine, process and material presets. The Register tab lists 306 editable fields from Studio's 314 FFF process keys. Compatibility metadata, extruder routing, file naming and scripts are reserved.
 - Rotate, move relative to the bed center, scale and mirror the source. **Objekter på pladen** supports up to 32 instances, including additional STL files from the folder. Set each object's scale, Z rotation, filament, walls, infill and shell layers. Auto orientation ranks candidate faces by bed contact and height. Studio handles automatic placement. Manual XY values are offsets in mm from bed center. Intersecting bounding boxes are rejected. The editor previews the source model. Inspect the combined toolpaths after slicing.
-- Choose one source plate at a time in a Bambu 3MF project. Geometry import resolves component transforms and repeated instances. **Hent indstillinger fra 3MF** loads recognized presets, supported scalar settings and compatible whole-triangle colors. Recheck materials and orientation before printing. This is a geometry import. Modifier volumes, subdivided paint, per-part overrides and printer scripts do not round-trip. Avoid models with modifiers or negative parts that may be interpreted as solids.
-- Use **Egne profiler** to save and edit named printer, process, material and nozzle selections in this browser under the current user. Geometry, object lists, face painting and LAN credentials are separate.
+- Choose one source plate at a time in a Bambu 3MF project. Geometry import resolves component transforms and repeated instances. Copies use the selected plate. **Hent indstillinger fra 3MF** loads recognized presets, supported scalar settings and either material roles or compatible whole-triangle colors, including object and part assignments. Check colors, orientation and per-object settings before printing. Imported geometry is combined on the selected plate. The importer refuses unsupported modifier volumes and negative parts. Detailed subdivided paint and a combination of painted surfaces with explicit role assignments require Bambu Studio. Printer scripts and custom per-part process overrides are excluded.
+- Use **Gemte opsætninger** to save and edit named printer, process, material and nozzle selections in this browser under the current user. Geometry, object lists, face painting and LAN credentials are separate.
 - Assign material to walls, fill, support, objects or painted regions. Brush and fill affect whole triangles. F1 erases color. The brush includes triangles inside the sphere even on thin opposite walls. Inspect both sides. Unused filament assignments are rejected.
-- Standard-flow multi-material slicing uses the installed multi-nozzle rules. H3C exposes nine slots and P3C seven in **Nozzle**. Activate the next slot by choosing its diameter. H3C, P3C, H2D and H2D Pro support mixed diameters in the pinned release. H2C and X2D use a common diameter. Single-nozzle AMS jobs support up to four colors. The downloaded AMS plan is a separate checklist.
+- The slicer filters Standard, High Flow, E3D High Flow, TPU High Flow and TPU285 by hardware and filament. Multi-material slicing uses the installed multi-nozzle rules. H3C exposes nine slots and P3C seven in **Dyser**. Activate the next slot by choosing its diameter. H3C, P3C, H2D and H2D Pro support mixed diameters in the pinned release. H2C and X2D use a common diameter. Single-nozzle AMS jobs support up to four colors. The downloaded AMS plan is a separate checklist.
 - **Vis lag** shows toolpaths by color or feature, with optional travel moves, 2D layers, 3D orbit and layer playback. Browser limits are 128 MiB of G-code and 4.5 million segments.
 - Download the sliced plate as `.gcode.3mf`. Repeat jobs keep the same extension. Fjord3D checks the plate G-code and its checksum when provided.
 - Failed slice jobs expose the error and latest debug trace from the file drawer.
@@ -98,24 +99,25 @@ Run the slicer integration test from the project directory with Docker Desktop o
 ```sh
 docker build -t fjord3d:regression .
 docker run --rm --network none fjord3d:regression python tests/slicer_smoke.py
+docker run --rm --network none fjord3d:regression python tests/slicer_matrix.py
+docker run --rm --network none fjord3d:regression python tests/slicer_catalog.py --catalog
 ```
 
 The test creates temporary models, runs the worker and checks the downloadable archives without contacting a printer. It covers support on/off, both extruders on three dual-extruder models, all four H3C nozzle diameters (0.2/0.4/0.6/0.8 mm), and cancellation during an H3C slice.
 
+The matrix checks every advertised printer and process combination. The catalog check validates each stock filament, its editor fields and a compatible route. Omit `--catalog` to slice one small test model per stock filament and verify the actual nozzle temperatures, flow ratio, volumetric speed and toolpaths. Use `CHECK_SHARDS` and a zero-based `CHECK_SHARD` to split the full run across containers.
+
 The Docker regression also checks mixed diameters, nine H3C objects, painted faces, transforms, 3MF input and generated tool selections. With Playwright and Chromium installed, run `python tests/slicer_browser.py fjord3d:regression` for a disposable browser test.
 
-The GitHub workflow runs on main, pull requests and a weekly schedule. For a Studio upgrade, update the URL in Dockerfile and Compose, verify the AppImage checksum, review upstream option changes and update the tag and source hashes in `tools/studio_registry.py`. Regenerate `studio-process.json` with that script and run the complete suite before publishing.
+The GitHub workflow runs on main, pull requests and a weekly schedule. For a Studio upgrade, update the URL in Dockerfile and Compose, verify the AppImage checksum, review upstream option changes and update the tag and source hashes in `tools/studio_registry.py`. Regenerate `studio-process.json` and `studio-filament.json` with that script and run the complete suite before publishing.
 
-### Slicer profiles in Settings
+### Personal filament profiles
 
-- Profile cards for:
-  - Printer profile (`machine.json`)
-  - Print settings (`process.json`)
-  - Filament profile (`filament.json`)
-  - Config bundles (`ini/cfg/conf/txt`)
-- Upload methods:
-  - `Upload files` button (modal)
-  - Drag and drop directly on each profile card
+Open **Indstillinger → Slicer → Filamentbibliotek** or the library in the slicer. Choose a standard profile for a printer and nozzle, change the name and desired fields, and choose **Gem som ny**. Use **Mine** to edit your own profiles. Temperature, cooling, flow and retraction can differ between variants. Review any temperature warnings before printing.
+
+Private filament profiles are stored per account in the application database. The selected values are captured when a job enters the queue. Editing or removing a preset later does not change a queued job. Exported print archives contain material settings used for that job. Share them accordingly.
+
+The optional **Avanceret · fælles profilfiler** area contains installation-wide files for legacy workflows. Keep personal profiles out of this area and the source tree.
 
 ### Printer bed sizes (bed mapping)
 
@@ -132,13 +134,15 @@ The GitHub workflow runs on main, pull requests and a weekly schedule. For a Stu
 
 ## Built-in Bambu Presets (Bed Sizes)
 
-The following Bambu presets are included for automatic X/Y defaults:
+The preview obtains its size from the resolved machine profile, including inherited values. The default BBL dimensions in millimetres are shown below. Multi-nozzle reach and excluded print areas can reduce usable space.
 
-- H2D / H2D Pro: `350 x 320`
-- A1 mini: `180 x 180`
-- A1: `256 x 256`
-- P1S / P1P: `256 x 256`
-- X1 / X1 Carbon / X1E: `256 x 256`
+| Model | X × Y |
+| --- | --- |
+| A1 mini | 180 × 180 |
+| A1, P1P, P1S, P2S, P3C, X1, X1 Carbon, X1E, X2D | 256 × 256 |
+| A2L, H2C, H3C | 330 × 320 |
+| H2S | 340 × 320 |
+| H2D, H2D Pro | 350 × 320 |
 
 ## Run Locally With Docker
 
@@ -290,19 +294,11 @@ Then open:
 - `SETUP_NFS_UPLOADS_SUBDIR` (optional rerun metadata)
 - `SETUP_NFS_FSTAB_OPTIONS` (optional rerun metadata)
 
-## Bambu Studio Presets From Local Installation
+## Optional import from Bambu Studio on Windows
 
-If you want to pull default profiles directly from Bambu Studio on Windows, they are typically here:
+Use **Importér fra Studio** inside the filament library to import custom filament JSON files from `%APPDATA%\BambuStudio\user\<account>\filament`. The app accepts individual profiles or a JSON array, up to 512 profiles and 8 MiB per import. Include any custom parent profiles in the same import. Review the counts and confirm before saving. Existing profiles are preserved unless you explicitly choose to replace conflicts.
 
-`C:\Program Files\Bambu Studio\resources\profiles\BBL`
-
-Usually split into:
-
-- `filament`
-- `machine`
-- `process`
-
-You can upload these files into the matching profile boxes in Fjord3D under Settings -> Slicer.
+Built-in machine, process and material presets already come from the release image. The importer accepts references to recognized stock start and end templates. Arbitrary machine commands and unknown settings are rejected. Only select the intended filament files. Never import an entire application data directory.
 
 ## Plate Assets For Slicer View
 

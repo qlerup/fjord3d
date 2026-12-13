@@ -115,8 +115,25 @@ def test_high_flow_uses_physical_nozzles():
     assert "--filament-volume-map=0,1" in args
     with pytest.raises(ValueError, match="High Flow"):
         materials.single_flow_args({}, ["high_flow"], 1)
-    with pytest.raises(ValueError, match="Standard"):
-        materials.routing(plan, {"extruder_max_nozzle_count": ["1","1"],
-                                 "extruder_variant_list": variants * 2})
+    args, groups, extruders = materials.routing(plan, {"extruder_max_nozzle_count": ["1","1"],
+                                                       "extruder_variant_list": variants * 2})
+    assert extruders == [1, 2] and groups == [0, 1]
+    assert "--nozzle-volume-type=Standard,High Flow" in args
     with pytest.raises(ValueError, match="samme flow"):
         materials.routing(plan, {"extruder_variant_list": variants})
+
+def test_inherited_bed_size_and_limits(tmp_path, monkeypatch):
+    folder = tmp_path / "machine"
+    folder.mkdir()
+    parent = dict(name="Base", type="machine", instantiation="false", extruder_max_nozzle_count=["9"],
+                  printable_area=["0x0","330x0","330x320","0x320"])
+    (folder / "Base.json").write_text(json.dumps(parent))
+    (folder / "Default.json").write_text(json.dumps({"inherits": "Base"}))
+    name = "Bambu Lab H3C 0.6 nozzle"
+    path = folder / (name + ".json")
+    path.write_text(json.dumps(dict(name=name, type="machine", instantiation="true", inherits="Default")))
+    monkeypatch.setattr(app, "BAMBUSTUDIO_PROFILE_ROOT", "")
+    assert app._collect_printer_profile_bed_sizes(str(tmp_path))[name] == {"width_mm":330, "depth_mm":320}
+    assert materials.machine_settings(path, app._read_profile_json_payload)["extruder_max_nozzle_count"] == ["9"]
+    (folder / "Default.json").write_text(json.dumps({"inherits": name}))
+    assert "printable_area" not in materials.machine_settings(path, app._read_profile_json_payload)

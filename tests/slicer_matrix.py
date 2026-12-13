@@ -17,7 +17,13 @@ from xml.etree import ElementTree
 import trimesh
 
 
-def filament(profile):
+def filament(profile, flow="", side=""):
+    if flow in {"tpu_high_flow", "tpu285"}:
+        for name in profile["filaments"]:
+            if flow in profile["filament_flows"].get(name, []) and (
+                    profile["filament_sides"].get(name, 3) & (2 if side == "right" else 1)):
+                return name
+        raise ValueError(f"No {flow} filament for {profile['model']} {profile['diameter']}")
     for material in ("Bambu PLA Basic", "Generic PLA", "Bambu PLA Matte", "Bambu PLA"):
         for name in profile["filaments"]:
             if name.split(" @")[0] == material:
@@ -25,12 +31,13 @@ def filament(profile):
     raise ValueError(f"No PLA profile for {profile['model']} {profile['diameter']}")
 
 
-def run(app, machines, model, sizes, side="", flow="", geometry=None, overrides=None, source=None):
+def run(app, machines, model, sizes, side="", flow="", geometry=None, overrides=None, source=None, process=None):
     names = [f"{model} {size} nozzle" for size in sizes]
     presets = [machines[name] for name in names]
-    rows = [dict(diameter=m["diameter"], profile=filament(m), color=f"#{i+1:02X}88CC")
+    rows = [dict(diameter=m["diameter"], profile=filament(m, flow[i] if isinstance(flow, tuple) else flow, side),
+                 color=f"#{i+1:02X}88CC")
             for i, m in enumerate(presets)]
-    selection = dict(printer_profile=names[0], print_profile=presets[0]["process"],
+    selection = dict(printer_profile=names[0], print_profile=process or presets[0]["process"],
                      filament_profile=rows[0]["profile"], nozzle_left_diameter=sizes[0],
                      nozzle_left_flow=flow, process_overrides=overrides or {}, geometry=geometry or {})
     if len(rows) > 1:
@@ -40,7 +47,9 @@ def run(app, machines, model, sizes, side="", flow="", geometry=None, overrides=
             for row, value in zip(rows,flow):
                 row["flow"] = value
     elif side:
-        selection.update(print_nozzle=side, nozzle_right_diameter=sizes[0], nozzle_right_flow=flow)
+        selection.update(print_nozzle=side, nozzle_right_diameter=sizes[0],
+                         nozzle_left_flow=flow if side == "left" else "standard",
+                         nozzle_right_flow=flow if side == "right" else "standard")
     if source is None:
         source = app.UPLOAD_ROOT / "part.stl"
         if not source.exists():
@@ -69,7 +78,7 @@ def run(app, machines, model, sizes, side="", flow="", geometry=None, overrides=
                 for item in info.findall("plate/filament"):
                     i = int(item.get("id")) - 1
                     expected = flow[i] if isinstance(flow,tuple) else flow
-                    assert item.get("volume_type") == ("High Flow" if expected=="high_flow" else "Standard"), item.attrib
+                    assert item.get("volume_type") == app.slice_materials.flow_name(expected), item.attrib
                 code = archive.read("Metadata/plate_1.gcode")
                 checksum = archive.read("Metadata/plate_1.gcode.md5").decode().strip().lower()
                 assert hashlib.md5(code).hexdigest() == checksum
@@ -80,6 +89,18 @@ def run(app, machines, model, sizes, side="", flow="", geometry=None, overrides=
     assert config["printer_settings_id"] == names[0], config["printer_settings_id"]
     assert config["print_settings_id"] == selection["print_profile"], config["print_settings_id"]
     assert config["filament_settings_id"] == [r["profile"] for r in rows], config["filament_settings_id"]
+    # The archive can have correct nozzle metadata while still silently
+    # applying the Standard temperatures and flow from the first variant.
+    check_filament_values(app, rows, info, settings)
+    if process:
+        exe = app._resolve_bambustudio_executable()
+        folder = app._find_bambu_profile_root(exe) / "process"
+        path = app._pick_profile_json(folder, process, fallback_first=False)
+        data, _ = app._resolve_effective_slicer_profile_payload(exe, path, "process")
+        for key in ("layer_height", "initial_layer_print_height", "sparse_infill_density",
+                    "wall_loops", "top_shell_layers", "bottom_shell_layers", "enable_support"):
+            if key in data:
+                assert settings[key] == str(data[key]), (key, data[key], settings[key])
     assert b"; FEATURE: Outer wall" in code
     if len(rows)==1:
         assert set(settings["nozzle_diameter"].split(",")) == {sizes[0]}, settings["nozzle_diameter"]
@@ -91,9 +112,29 @@ def run(app, machines, model, sizes, side="", flow="", geometry=None, overrides=
     return settings
 
 
+def check_filament_values(app, rows, info, settings):
+    exe = app._resolve_bambustudio_executable()
+    folder = app._find_bambu_profile_root(exe) / "filament"
+    selected = settings["filament_extruder_variant"].replace('"', "").split(";")
+    assert len(selected) == len(rows)
+    for part in info.findall("plate/filament"):
+        i = int(part.get("id")) - 1
+        path = app._pick_profile_json(folder, rows[i]["profile"], fallback_first=False)
+        data, _ = app._resolve_effective_slicer_profile_payload(exe, path, "filament")
+        variant = selected[i]
+        assert variant.endswith(" " + part.get("volume_type")), variant
+        index = data["filament_extruder_variant"].index(variant)
+        for key in ("filament_flow_ratio", "filament_max_volumetric_speed", "nozzle_temperature",
+                    "nozzle_temperature_initial_layer"):
+            values = data[key]
+            expected = float(values[index] if len(values) > 1 else values[0])
+            actual = float(settings[key].split(",")[i])
+            assert abs(expected - actual) < 0.0001, (key, variant, expected, actual)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--group", default="all", choices=("all","single","mixed","capacity","flow"))
+    parser.add_argument("--group", default="all", choices=("all","single","mixed","capacity","flow","advanced","process"))
     args = parser.parse_args()
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     with tempfile.TemporaryDirectory() as tmp:
@@ -102,7 +143,17 @@ def main():
         import app
         app._ensure_storage_dirs()
         app.init_db()
-        machines = app._slice_machine_catalog(app._read_bambustudio_profiles())
+        profiles = app._read_bambustudio_profiles()
+        machines = app._slice_machine_catalog(profiles)
+        # Match the pinned engine's actual printable areas even for profiles
+        # that inherit their build plate several levels up the chain.
+        for name, machine in machines.items():
+            path = Path(profiles["profile_root"]) / "machine" / (name + ".json")
+            payload, _ = app._resolve_effective_slicer_profile_payload(
+                app._resolve_bambustudio_executable(), str(path), "machine")
+            width, depth = app._extract_printer_bed_size_mm(payload)
+            assert profiles["printer_beds"][name] == {"width_mm": width, "depth_mm": depth}, name
+        print(len(machines), "build plates verified")
         cases = []
         dual = {"Bambu Lab H2D", "Bambu Lab H2D Pro", "Bambu Lab H2C", "Bambu Lab X2D"}
         if args.group in ("all","single"):
@@ -136,15 +187,41 @@ def main():
                     cases.append((m["model"],sizes,"",alternating))
                     if m["mixed"] and count>2:
                         cases.append((m["model"],("0.4","0.6","0.8"),"",alternating[:3]))
+        if args.group in ("all", "advanced"):
+            for m in machines.values():
+                for index, options in enumerate(m["flows"]):
+                    for key in options:
+                        if key in {"standard", "high_flow"}:
+                            continue
+                        side = ("left", "right")[index] if m["model"] in dual else ""
+                        cases.append((m["model"], (m["diameter"],), side, key))
+                if not m["mixed"] or m["model"] not in dual:
+                    continue
+                for other in machines.values():
+                    if other["model"] != m["model"] or not other["mixed"] or m["diameter"] == other["diameter"]:
+                        continue
+                    for flows in itertools.product(m["flows"][0], other["flows"][1]):
+                        if "tpu_high_flow" in flows or set(flows) == {"standard"}:
+                            continue
+                        cases.append((m["model"],(m["diameter"],other["diameter"]),"",flows))
+        cases = [(*case, None) for case in cases]
+        if args.group in ("all", "process"):
+            covered = set()
+            for m in machines.values():
+                for process in m["processes"]:
+                    side = "left" if m["model"] in dual else ""
+                    cases.append((m["model"], (m["diameter"],), side, "", process))
+                    covered.add(process)
+            assert covered == set(profiles["print_profiles"]) and len(covered) >= 265
         assert cases
         failed = 0
-        for model, sizes, side, flow in cases:
+        for model, sizes, side, flow, process in cases:
             try:
-                run(app,machines,model,sizes,side,flow)
-                print("OK",model,sizes,side,flow,flush=True)
+                run(app,machines,model,sizes,side,flow,process=process)
+                print("OK",model,sizes,side,flow,process or "",flush=True)
             except Exception as exc:
                 failed += 1
-                print("FAIL",model,sizes,side,flow,type(exc).__name__,repr(str(exc))[:800],flush=True)
+                print("FAIL",model,sizes,side,flow,process or "",type(exc).__name__,repr(str(exc))[:800],flush=True)
         print(f"{len(cases)-failed}/{len(cases)} passed")
         if failed:
             raise SystemExit(1)

@@ -1,26 +1,28 @@
 {
-  "name": "fjord3D",
-  "short_name": "fjord3D",
-  "description": "fjord3D web app",
+  "name": "Fjord3D",
+  "short_name": "Fjord3D",
+  "description": "Modelbibliotek og slicer til 3D-print",
   "icons": [
     {
-      "src": "/android-chrome-192x192.png?v=brand-20261005",
+      "src": "android-chrome-192x192.png?v=fjord-20261213",
       "sizes": "192x192",
       "type": "image/png"
     },
     {
-      "src": "/android-chrome-512x512.png?v=brand-20261005",
+      "src": "android-chrome-512x512.png?v=fjord-20261213",
       "sizes": "512x512",
       "type": "image/png"
     },
     {
-      "src": "/pwa-maskable-512x512.png?v=brand-20261005",
+      "src": "pwa-maskable-512x512.png?v=fjord-20261213",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
     }
   ],
-  "theme_color": "#002B4C",
-  "background_color": "#002B4C",
-  "display": "standalone"
+  "theme_color": "#171a20",
+  "background_color": "#f6f7f9",
+  "display": "standalone",
+  "start_url": "/",
+  "scope": "/"
 }

@@ -192,7 +192,6 @@
     appOnboardingCountdownLastSeconds: null,
     appOnboardingButtonCountdownSeconds: null,
     appOnboardingStepToken: 0,
-    appOnboardingDurationCache: Object.create(null),
     fileInfoSelectedImageUrl: "",
     fileInfoSliceOutputs: [],
     fileInfoSliceOutputsLoading: false,
@@ -528,7 +527,6 @@
     appOnboardingNavItems: Array.from(document.querySelectorAll(".app-onboarding-nav-item[data-guide-panel]")),
     appOnboardingContent: document.querySelector(".app-onboarding-content"),
     appOnboardingPanels: Array.from(document.querySelectorAll(".app-onboarding-panel[data-guide-panel]")),
-    appOnboardingGuideGifs: Array.from(document.querySelectorAll(".app-onboarding-guide-gif")),
     appOnboardingEnabledChk: document.getElementById("appOnboardingEnabledChk"),
     appOnboardingDoneBtn: document.getElementById("appOnboardingDoneBtn"),
     appOnboardingStatus: document.getElementById("appOnboardingStatus"),
@@ -1253,23 +1251,6 @@
     clearAppOnboardingCountdownTimer();
   }
 
-  function ensureAppOnboardingGuideMedia(gif) {
-    if (!gif || !gif.parentElement) return null;
-    if (gif.parentElement.classList && gif.parentElement.classList.contains("app-onboarding-guide-media")) {
-      return gif.parentElement;
-    }
-    const frame = document.createElement("div");
-    frame.className = "app-onboarding-guide-media";
-    gif.parentElement.insertBefore(frame, gif);
-    frame.appendChild(gif);
-    return frame;
-  }
-
-  function appOnboardingSecondsLabel(seconds) {
-    const value = Math.max(0, Number(seconds || 0));
-    return value === 1 ? "1 sekund" : `${value} sekunder`;
-  }
-
   function appOnboardingCountdownText(seconds) {
     const value = Math.max(0, Number(seconds || 0));
     return value === 1 ? "1 sek" : `${value} sek`;
@@ -1284,34 +1265,6 @@
     return base;
   }
 
-  function rememberAppOnboardingGifSrc(gif) {
-    if (!gif) return "";
-    if (!gif.dataset.originalSrc) {
-      gif.dataset.originalSrc = gif.getAttribute("src") || gif.currentSrc || gif.src || "";
-    }
-    return String(gif.dataset.originalSrc || gif.getAttribute("src") || gif.currentSrc || gif.src || "");
-  }
-
-  function appOnboardingReplaySrc(src, token) {
-    const raw = String(src || "").trim();
-    if (!raw) return raw;
-    try {
-      const url = new URL(raw, window.location.href);
-      url.searchParams.set("_guide_play", String(token || Date.now()));
-      return url.href;
-    } catch (_err) {
-      const separator = raw.includes("?") ? "&" : "?";
-      return `${raw}${separator}_guide_play=${encodeURIComponent(String(token || Date.now()))}`;
-    }
-  }
-
-  function restartAppOnboardingGif(gif) {
-    if (!gif) return;
-    const src = rememberAppOnboardingGifSrc(gif);
-    if (!src) return;
-    gif.src = appOnboardingReplaySrc(src, state.appOnboardingStepToken);
-  }
-
   function completeRequiredAppOnboardingStep(token, index, total) {
     if (state.appOnboardingStepToken !== token || !isRequiredAppOnboarding() || state.appOnboardingStepComplete) return;
     if (state.appOnboardingStepTimer) {
@@ -1319,6 +1272,7 @@
       state.appOnboardingStepTimer = null;
     }
     state.appOnboardingStepComplete = true;
+    clearAppOnboardingCountdownTimer();
     state.appOnboardingButtonCountdownSeconds = null;
     renderAppOnboardingControls();
     showStatus(
@@ -1328,140 +1282,29 @@
     );
   }
 
-  function updateAppOnboardingCountdown(token, index, total, gif) {
+  function updateAppOnboardingCountdown(token, index, total, panel) {
     if (state.appOnboardingStepToken !== token || !isRequiredAppOnboarding()) return;
-    const duration = Math.max(1000, Number(state.appOnboardingStepDurationMs || 0));
-    const endsAt = Number(state.appOnboardingStepEndsAt || 0);
-    if (!duration || !endsAt) return;
-
-    const now = Date.now();
-    if (!state.appOnboardingStepComplete && now >= endsAt) {
-      completeRequiredAppOnboardingStep(token, index, total);
+    const duration = state.appOnboardingStepDurationMs;
+    const remaining = Math.max(0, state.appOnboardingStepEndsAt - Date.now());
+    const progress = 1 - remaining / duration;
+    const stage = Math.min(2, Math.floor(progress * 3));
+    panel.style.setProperty("--progress", String(progress));
+    for (const selector of [".guide-example", ".guide-instructions li"]) {
+      panel.querySelectorAll(selector).forEach((el,i) => el.classList.toggle("current", i === stage));
     }
-
-    const startedAt = Math.max(0, endsAt - duration);
-    const elapsed = Math.max(0, now - startedAt);
-    const cycleElapsed = duration ? (elapsed % duration) : 0;
-    const loopRemainingMs = cycleElapsed <= 0 ? duration : duration - cycleElapsed;
-    const seconds = Math.max(1, Math.ceil(loopRemainingMs / 1000));
+    if (remaining === 0) {
+      completeRequiredAppOnboardingStep(token, index, total);
+      return;
+    }
+    const seconds = Math.ceil(remaining / 1000);
     if (seconds === state.appOnboardingCountdownLastSeconds) return;
     state.appOnboardingCountdownLastSeconds = seconds;
-
-    const frame = ensureAppOnboardingGuideMedia(gif);
-    if (frame && els.appOnboardingCountdown && els.appOnboardingCountdown.parentElement !== frame) {
-      frame.appendChild(els.appOnboardingCountdown);
-    }
+    state.appOnboardingButtonCountdownSeconds = seconds;
     if (els.appOnboardingCountdown) {
-      const countdownText = appOnboardingCountdownText(seconds);
-      els.appOnboardingCountdown.textContent = countdownText;
-      els.appOnboardingCountdown.setAttribute("aria-label", `${appOnboardingSecondsLabel(seconds)} tilbage af guiden`);
+      els.appOnboardingCountdown.textContent = appOnboardingCountdownText(seconds);
       els.appOnboardingCountdown.classList.remove("hidden");
     }
-
-    if (!state.appOnboardingStepComplete) {
-      const unlockSeconds = Math.max(0, Math.ceil(Math.max(0, endsAt - now) / 1000));
-      if (unlockSeconds !== state.appOnboardingButtonCountdownSeconds) {
-        state.appOnboardingButtonCountdownSeconds = unlockSeconds;
-        renderAppOnboardingControls();
-      }
-      showStatus(
-        els.appOnboardingStatus,
-        `Guide ${index + 1} af ${total} afspilles. ${appOnboardingSecondsLabel(unlockSeconds)} tilbage, før knappen åbner.`,
-        "ok",
-      );
-    }
-  }
-
-  function skipGifSubBlocks(bytes, pos) {
-    let next = Number(pos || 0);
-    while (next < bytes.length) {
-      const size = Number(bytes[next] || 0);
-      next += 1;
-      if (!size) break;
-      next += size;
-    }
-    return next;
-  }
-
-  function parseGifDurationMs(buffer) {
-    const bytes = new Uint8Array(buffer || []);
-    if (bytes.length < 13) return 0;
-    const signature = String.fromCharCode(bytes[0], bytes[1], bytes[2]);
-    if (signature !== "GIF") return 0;
-
-    let pos = 6;
-    pos += 4;
-    const packed = bytes[pos] || 0;
-    pos += 3;
-    if (packed & 0x80) {
-      pos += 3 * (1 << ((packed & 0x07) + 1));
-    }
-
-    let duration = 0;
-    let frames = 0;
-    while (pos < bytes.length) {
-      const blockType = bytes[pos];
-      pos += 1;
-      if (blockType === 0x3b) break;
-
-      if (blockType === 0x21) {
-        const label = bytes[pos];
-        pos += 1;
-        if (label === 0xf9) {
-          const blockSize = bytes[pos] || 0;
-          pos += 1;
-          if (blockSize >= 4 && pos + blockSize <= bytes.length) {
-            const delayCs = (bytes[pos + 1] || 0) | ((bytes[pos + 2] || 0) << 8);
-            duration += Math.max(2, delayCs || 10) * 10;
-            frames += 1;
-          }
-          pos += blockSize;
-          if (pos < bytes.length && bytes[pos] === 0) pos += 1;
-          continue;
-        }
-        pos = skipGifSubBlocks(bytes, pos);
-        continue;
-      }
-
-      if (blockType === 0x2c) {
-        if (pos + 9 > bytes.length) break;
-        const imagePacked = bytes[pos + 8] || 0;
-        pos += 9;
-        if (imagePacked & 0x80) {
-          pos += 3 * (1 << ((imagePacked & 0x07) + 1));
-        }
-        pos += 1;
-        pos = skipGifSubBlocks(bytes, pos);
-        continue;
-      }
-
-      break;
-    }
-
-    return frames ? duration : 0;
-  }
-
-  async function appOnboardingGifDurationMs(gif) {
-    const src = rememberAppOnboardingGifSrc(gif);
-    if (!src) return APP_ONBOARDING_FALLBACK_STEP_MS;
-    let cacheKey = src;
-    try {
-      cacheKey = new URL(src, window.location.href).href;
-    } catch (_err) {}
-    if (state.appOnboardingDurationCache[cacheKey]) {
-      return state.appOnboardingDurationCache[cacheKey];
-    }
-    try {
-      const resp = await fetch(cacheKey, { cache: "force-cache" });
-      if (!resp.ok) throw new Error("Kunne ikke hente guide-gif");
-      const duration = parseGifDurationMs(await resp.arrayBuffer());
-      const safeDuration = Math.max(1200, Math.min(180000, (duration || APP_ONBOARDING_FALLBACK_STEP_MS) + APP_ONBOARDING_STEP_BUFFER_MS));
-      state.appOnboardingDurationCache[cacheKey] = safeDuration;
-      return safeDuration;
-    } catch (_err) {
-      state.appOnboardingDurationCache[cacheKey] = APP_ONBOARDING_FALLBACK_STEP_MS;
-      return APP_ONBOARDING_FALLBACK_STEP_MS;
-    }
+    renderAppOnboardingControls();
   }
 
   function renderAppOnboardingControls() {
@@ -1515,25 +1358,17 @@
     const keys = appOnboardingPanelKeys();
     const index = appOnboardingPanelIndex();
     const panel = activeAppOnboardingPanel();
-    const gif = panel ? panel.querySelector(".app-onboarding-guide-gif") : null;
-    restartAppOnboardingGif(gif);
-    showStatus(els.appOnboardingStatus, `Guide ${index + 1} af ${keys.length} afspilles. Knappen åbner, når videoen er færdig.`, "ok");
-
-    appOnboardingGifDurationMs(gif).then((duration) => {
-      if (state.appOnboardingStepToken !== token || !isRequiredAppOnboarding()) return;
-      state.appOnboardingStepDurationMs = duration;
-      state.appOnboardingStepEndsAt = Date.now() + duration;
-      state.appOnboardingCountdownLastSeconds = null;
-      state.appOnboardingButtonCountdownSeconds = null;
-      updateAppOnboardingCountdown(token, index, keys.length, gif);
-      state.appOnboardingStepCountdownTimer = window.setInterval(() => {
-        updateAppOnboardingCountdown(token, index, keys.length, gif);
-      }, 250);
-      state.appOnboardingStepTimer = window.setTimeout(() => {
-        if (state.appOnboardingStepToken !== token || !isRequiredAppOnboarding()) return;
-        completeRequiredAppOnboardingStep(token, index, keys.length);
-      }, duration);
-    });
+    if (!panel) return;
+    const duration = (Number(panel.dataset.duration) || APP_ONBOARDING_FALLBACK_STEP_MS) + APP_ONBOARDING_STEP_BUFFER_MS;
+    state.appOnboardingStepDurationMs = duration;
+    state.appOnboardingStepEndsAt = Date.now() + duration;
+    state.appOnboardingCountdownLastSeconds = null;
+    state.appOnboardingButtonCountdownSeconds = null;
+    showStatus(els.appOnboardingStatus, `Trin ${index+1} af ${keys.length} · Følg de tre punkter i guiden.`, "ok");
+    const tick = () => updateAppOnboardingCountdown(token, index, keys.length, panel);
+    tick();
+    state.appOnboardingStepCountdownTimer = window.setInterval(tick, 200);
+    state.appOnboardingStepTimer = window.setTimeout(tick, duration);
   }
 
   async function markAppOnboardingSeen() {
@@ -1569,6 +1404,7 @@
       const active = key === next;
       item.classList.toggle("active", active);
       item.setAttribute("aria-current", active ? "true" : "false");
+      if (active) item.scrollIntoView({block:"nearest", inline:"nearest"});
     });
 
     if (els.appOnboardingContent) {
@@ -2424,6 +2260,11 @@
   ]);
   const BAMBU_BED_MODEL_PRESETS = Object.freeze([
     // Printable areas from Studio machine profiles.
+    { key: "bambu-a2l", name: "A2L (330×320)", width_mm: 330, depth_mm: 320 },
+    { key: "bambu-h2s", name: "H2S (340×320)", width_mm: 340, depth_mm: 320 },
+    { key: "bambu-p2s", name: "P2S (256×256)", width_mm: 256, depth_mm: 256 },
+    { key: "bambu-p3c", name: "P3C (256×256)", width_mm: 256, depth_mm: 256 },
+    { key: "bambu-x2d", name: "X2D (256×256)", width_mm: 256, depth_mm: 256 },
     { key: "bambu-h2c", name: "Bambu Lab H2C (330×320)", width_mm: 330, depth_mm: 320 },
     { key: "bambu-h3c", name: "Bambu Lab H3C (330×320)", width_mm: 330, depth_mm: 320 },
     { key: "bambu-h2d", name: "H2D / H2D Laser (350×320)", width_mm: 350, depth_mm: 320 },
@@ -2458,13 +2299,7 @@
   });
   const KNOWN_PRINTER_MODELS = Object.freeze([
     { key: "", name: "Auto / fra profil", width_mm: 0, depth_mm: 0 },
-    { key: "bambu-h2c", name: "Bambu Lab H2C (330×320)", width_mm: 330, depth_mm: 320 },
-    { key: "bambu-h3c", name: "Bambu Lab H3C (330×320)", width_mm: 330, depth_mm: 320 },
-    { key: "bambu-h2d", name: "Bambu Lab H2D (350×320)", width_mm: 350, depth_mm: 320 },
-    { key: "bambu-a1-mini", name: "Bambu Lab A1 mini (180×180)", width_mm: 180, depth_mm: 180 },
-    { key: "bambu-a1", name: "Bambu Lab A1 (256×256)", width_mm: 256, depth_mm: 256 },
-    { key: "bambu-p1", name: "Bambu Lab P1P/P1S (256×256)", width_mm: 256, depth_mm: 256 },
-    { key: "bambu-x1", name: "Bambu Lab X1/X1C/X1E (256×256)", width_mm: 256, depth_mm: 256 },
+    ...BAMBU_BED_MODEL_PRESETS,
     { key: "generic-220", name: "Generic 220×220", width_mm: 220, depth_mm: 220 },
     { key: "generic-235", name: "Generic 235×235", width_mm: 235, depth_mm: 235 },
     { key: "generic-300", name: "Generic 300×300", width_mm: 300, depth_mm: 300 },
@@ -2479,7 +2314,9 @@
   );
   const SLICE_SUPPORT_STYLE_VALUES = new Set(["", ...SLICE_SUPPORT_STYLE_ALL_VALUES]);
   const SLICE_NOZZLE_DIAMETER_VALUES = new Set(["", "0.2", "0.4", "0.6", "0.8", "1.0"]);
-  const SLICE_NOZZLE_FLOW_VALUES = new Set(["", "standard", "high_flow"]);
+  const FLOW_LABELS = {standard:"Standard", high_flow:"High Flow", e3d_high_flow:"E3D High Flow",
+    tpu_high_flow:"TPU High Flow", tpu285:"TPU285"};
+  const SLICE_NOZZLE_FLOW_VALUES = new Set(["", ...Object.keys(FLOW_LABELS)]);
   const GLTF_UNIT_CONTEXT = Object.freeze({
     unitKey: "m",
     unitLabel: "m",
@@ -3910,9 +3747,10 @@
       els.mapperAddLinkBtn.classList.toggle("hidden", on || !writeAllowed);
       els.mapperAddLinkBtn.disabled = writeDisabled;
     }
-    if (els.mapperMenuCreateFolder) {
-      els.mapperMenuCreateFolder.disabled = writeDisabled;
-    }
+    const createDisabled = on || (!writeAllowed && !isAdminUsersRootFolder());
+    if (els.mapperMenuCreateFolder) els.mapperMenuCreateFolder.disabled = createDisabled;
+    document.getElementById("libraryNewFolder").classList.toggle("hidden", createDisabled);
+    els.mapperSearchInput.disabled = on;
     if (els.mapperMenuShare) {
       const hasShareSelection = selectedShareFoldersFromSelection().length > 0;
       els.mapperMenuShare.disabled = !on || printReadyMode || !hasShareSelection;
@@ -4004,7 +3842,7 @@
 
   function scheduleNewUploadsDwellSeen() {
     clearNewUploadsDwellTimer();
-    if (state.role !== "admin" || !isFilesTabVisible()) return;
+    if (state.role !== "admin" || !isFilesTabVisible() || state.recent) return;
 
     const folder = normalizeFolderPath(currentFolder() || state.homeFolder || "");
     if (!folder) return;
@@ -4344,6 +4182,102 @@
     }
   }
 
+  function uiIcon(name) {
+    return '<svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-' + name + '"></use></svg>';
+  }
+
+  function libraryView(mode) {
+    const list = mode === "list";
+    els.fileGrid.classList.toggle("library-list", list);
+    document.querySelectorAll("[data-library-view]").forEach(button => {
+      button.setAttribute("aria-pressed", String(button.dataset.libraryView === (list ? "list" : "grid")));
+    });
+  }
+
+  function updateLibraryHeader() {
+    const folder = normalizeFolderPath(currentFolder() || state.homeFolder);
+    const root = isAdminUsersRootFolder();
+    const search = isMapperSearchFiltering();
+    const names = folder.split("/");
+    const trail = document.getElementById("folderTrail");
+    const levels = new Set(state.folders.map(f => f.path));
+    trail.replaceChildren();
+    for (let i=0; i<names.length; i++) {
+      const path = names.slice(0,i+1).join("/");
+      if (!levels.has(path)) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.path = path;
+      if (trail.childElementCount) {
+        trail.insertAdjacentHTML("beforeend", uiIcon("next"));
+        button.textContent = names[i];
+        button.setAttribute("data-i18n-ignore", "");
+      } else {
+        button.innerHTML = uiIcon("library") + "<span>Bibliotek</span>";
+      }
+      button.title = names[i];
+      if (path === folder) button.setAttribute("aria-current","page");
+      trail.append(button);
+    }
+    const title = document.getElementById("libraryTitle");
+    title.textContent = search ? "Søgeresultater" : root || !folder ? "Modelbibliotek" : names.at(-1);
+    title.toggleAttribute("data-i18n-ignore", !search && !root && !!folder);
+    const count = search ? 0 : listDirectChildren(folder).length;
+    const total = state.files.length;
+    const meta = document.getElementById("libraryMeta");
+    meta.textContent = search ? "“" + mapperSearchInputValue() + "”"
+      : root ? "Åbn en mappe, eller fortsæt med en af de seneste filer."
+      : currentFolderAllowsUserWrites() ? "Træk filer eller mapper hertil for at uploade."
+      : "Åbn en datomappe for at uploade.";
+    document.getElementById("folderCount").textContent = count;
+    document.getElementById("fileCount").textContent = total;
+    document.getElementById("foldersHeading").classList.toggle("hidden", !count);
+    document.getElementById("filesHeading").classList.toggle("hidden", !total);
+    document.getElementById("filesCaption").textContent = state.recent && !search ? "Seneste filer" : "Filer";
+  }
+
+  function bindLibrary() {
+    const sort = document.getElementById("librarySort");
+    try {
+      libraryView(localStorage.getItem("fjord3d.library.view"));
+      const order = localStorage.getItem("fjord3d.library.sort");
+      if (["recent", "size", "name"].includes(order)) sort.value = order;
+    } catch { /* Storage is optional in private windows. */ }
+    sort.onchange = () => {
+      renderFiles();
+      try { localStorage.setItem("fjord3d.library.sort", sort.value); } catch {}
+    };
+    document.querySelectorAll("[data-library-view]").forEach(button => {
+      button.onclick = () => {
+        libraryView(button.dataset.libraryView);
+        try { localStorage.setItem("fjord3d.library.view", button.dataset.libraryView); } catch {}
+      };
+    });
+    document.getElementById("libraryNewFolder").onclick = () => openCreateFolderModal();
+    document.getElementById("libraryHelp").onclick = () => {
+      closeMobileDrawer();
+      openAppOnboarding({force:true});
+    };
+    document.getElementById("folderTrail").onclick = async event => {
+      const path = event.target.closest("[data-path]")?.dataset.path;
+      if (!path || !state.folders.some(f=>f.path===path)) return;
+      els.folderSelect.value = state.currentFolder = path;
+      try { await clearMapperSearchResults({close:true}); }
+      catch (err) { showStatus(els.uploadStatus, err.message, "error"); }
+    };
+    document.addEventListener("keydown", event => {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k"
+          || !isFilesTabVisible() || state.selectMode || document.querySelector(".modal:not(.hidden),dialog[open]")) return;
+      event.preventDefault();
+      setMapperSearchOpen(true);
+    });
+    els.fileGrid.addEventListener("keydown", event => {
+      if (!event.target.classList.contains("file-card") || !["Enter"," "].includes(event.key)) return;
+      event.preventDefault();
+      event.target.click();
+    });
+  }
+
   function updateFolderUiState() {
     const folder = currentFolder() || state.homeFolder || "";
     const isRoot = !!folder && !!state.homeFolder && folder === state.homeFolder;
@@ -4379,7 +4313,9 @@
     els.folderList.classList.remove("hidden");
     els.folderList.innerHTML = children
       .map((child) => {
-        const perm = child.permission ? ` · ${esc(child.permission)}` : "";
+        const permission = {manage:"Administration", upload:"Kan uploade", view:"Kun visning"}[child.permission] || "";
+        const subfolders = listDirectChildren(child.path).length;
+        const detail = subfolders ? subfolders + (subfolders === 1 ? " undermappe" : " undermapper") : permission;
         const isSelected = isFolderEffectivelySelected(String(child.path || ""));
         const previewHtml = folderTilePreviewHtml(child.path);
         const unseenCount = Math.max(0, Number(child.unseen_count || 0));
@@ -4390,9 +4326,10 @@
           <div class="folder-tile ${isSelected ? "selected" : ""}" data-folder="${esc(child.path)}" role="button" tabindex="0">
             <span class="select-mark ${isSelected ? "selected" : ""}"></span>
             ${unseenBadge}
+            <div class="folder-shape" aria-hidden="true"></div>
             <div class="folder-tile-preview">${previewHtml}</div>
             <div class="folder-tile-name" title="${esc(child.name)}"><span class="hover-scroll-text">${esc(child.name)}</span></div>
-            <div class="folder-tile-meta">${esc(child.path)}${perm}</div>
+            <div class="folder-tile-meta">${esc(detail || "Mappe")}</div>
             <div class="folder-tile-actions">
               <button class="btn small folder-tile-open" type="button" data-folder-open="${esc(child.path)}">Åbn</button>
             </div>
@@ -4440,7 +4377,7 @@
     const urls = Array.isArray(entry && entry.urls) ? entry.urls.filter(Boolean) : [];
     if (!urls.length) {
       const loadingClass = key && state.folderPreviewLoading.has(key) ? " loading" : "";
-      return `<div class="folder-tile-preview-empty${loadingClass}">&#128193;</div>`;
+      return `<div class="folder-tile-preview-empty${loadingClass}">${uiIcon("next")}</div>`;
     }
 
     const variant = urls.length === 1 ? "v1" : (urls.length <= 3 ? "v2" : "v4");
@@ -4621,7 +4558,8 @@
     }
 
     if (file.thumb_url) {
-      return `<img src="${esc(file.thumb_url)}" alt="${esc(displayName)}" loading="lazy">`;
+      const mesh = [".stl", ".obj"].includes(fileNormalizedExt(file)) ? "mesh-thumb" : "";
+      return `<img class="${mesh}" src="${esc(file.thumb_url)}" alt="${esc(displayName)}" loading="lazy">`;
     }
     if (file.external_cover_url && allowLinkPreview) {
       return `<img src="${esc(file.external_cover_url)}" alt="${esc(displayName || "Link")}" loading="lazy" decoding="async">`;
@@ -4748,7 +4686,7 @@
     if (status === "processing") return "Stop slice";
     if (status === "ready") return "Slice igen";
     if (status === "error") return "Prøv slicing igen";
-    return "Slice STL / 3MF";
+    return "Åbn slicer";
   }
 
   function toStringList(values) {
@@ -4790,6 +4728,7 @@
     const mainValue = String(els.slicePrintProfileSelect.value || "");
     const hasOption = Array.from(els.sliceProcessProfileSelect.options || []).some((opt) => String(opt.value || "") === mainValue);
     els.sliceProcessProfileSelect.value = hasOption ? mainValue : "";
+    updateStudioHeader();
   }
 
   function syncMainPrintProfileSelectFromProcess() {
@@ -4829,13 +4768,8 @@
   function guessKnownModelFromProfileName(name = "") {
     const n = String(name || "").toLowerCase();
     if (!n) return "";
-    if (/\bh2d\b/.test(n)) return "bambu-h2d";
-    if (/\bh2c\b/.test(n)) return "bambu-h2c";
-    if (/\bh3c\b/.test(n)) return "bambu-h3c";
-    if (/\ba1\s*mini\b|\ba1mini\b/.test(n)) return "bambu-a1-mini";
-    if (/\ba1\b/.test(n)) return "bambu-a1";
-    if (/\bp1p\b|\bp1s\b/.test(n)) return "bambu-p1";
-    if (/\bx1c\b|\bx1\b/.test(n)) return "bambu-x1";
+    const known = guessBedMapModelKeyFromPrinterName(n);
+    if (known) return known;
     if (/\b220x?220\b/.test(n)) return "generic-220";
     if (/\b235x?235\b/.test(n)) return "generic-235";
     if (/\b300x?300\b/.test(n)) return "generic-300";
@@ -5141,9 +5075,10 @@
     const mapping=plateEl("lanMapping"), message=plateEl("lanMessage");
     const file = () => Number(plateEl("openLayers").dataset.file);
     const call=(action,body) => api("/api/slice/lan/"+action,body ? {method:"POST",body} : {});
-    let timer, plan, epoch=0;
+    let timer, plan, jobSummary="", epoch=0;
     function clear() {
       plan=null;
+      jobSummary="";
       send.disabled=true;
       mapping.replaceChildren();
     }
@@ -5213,6 +5148,9 @@
       mapping.replaceChildren();
       plan={serial,file_id:fid,md5:plate.md5,token};
       const single=plate.materials.filter(Boolean).length===1;
+      const details=plate.materials.map((m,i)=>m ?
+        "F"+(i+1)+" · "+m.material+" "+m.color+" · "+m.diameter+" mm · "+m.flow+" · dyse "+(m.group+1) : "");
+      jobSummary=[plate.bed,...details].filter(Boolean).join("\n");
       plate.materials.forEach((m,i)=>{
         const select=document.createElement("select"), label=document.createElement("label");
         select.className="select";
@@ -5223,7 +5161,7 @@
             select.add(new Option(describe(slot),JSON.stringify([slot.unit,slot.slot])));
           }
           select.value=choices[i] ? JSON.stringify(choices[i]) : "";
-          label.append("F"+(i+1)+" · "+m.material+" "+m.color+" · "+m.diameter+" mm",select);
+          label.append(details[i],select);
         } else { select.disabled=true; label.hidden=true; label.append(select); }
         mapping.append(label);
       });
@@ -5234,7 +5172,7 @@
       const inputs=[...mapping.querySelectorAll("select")];
       if (inputs.some(s=>!s.disabled && !s.value)) throw new Error("Vælg en plads til hvert filament.");
       const choices=inputs.some(s=>s.value==="external") ? null : inputs.map(s=>s.disabled ? null : JSON.parse(s.value));
-      if (!confirm("Start print på "+picker.selectedOptions[0].text+"?\n"+els.sliceResultFileMeta.textContent+"\nBekræft tom plade, korrekte dyser og filamenter samt at printeren er klar.")) return;
+      if (!confirm("Start print på "+picker.selectedOptions[0].text+"?\n"+els.sliceResultFileMeta.textContent+"\n"+jobSummary+"\nBekræft tom plade, korrekte dyser og filamenter samt at printeren er klar.")) return;
       const job={...plan,choices,confirmed:true};
       clear();
       message.textContent="Sender…";
@@ -5252,6 +5190,18 @@
     if (sourceNumber()!==selected) return;
     if (id !== state.currentSliceFileId) return;
     if (!project?.printer) throw new Error("Projektet har ingen kendt Bambu-profil. Geometrien er indlæst.");
+    const catalog = state.sliceProfiles.machines;
+    const machine = catalog[project.printer];
+    if (!machine || !machine.processes.includes(project.process)) {
+      throw new Error("Printeren eller printprofilen findes ikke længere.");
+    }
+    for (const [i, row] of project.rows.entries()) {
+      const match = Object.values(catalog).find(m => m.model === machine.model
+        && m.diameter === (row.diameter || machine.diameter));
+      if (!match?.filaments.includes(row.profile)) {
+        throw new Error("Filamentprofilen til F" + (i+1) + " mangler. Importér den i filamentbiblioteket først.");
+      }
+    }
     renderPrinterModels(project.printer);
     applySlicePrintProfileFilterForSelectedPrinter(project.process);
     applySliceFilamentFilterForSelectedPrinter(project.rows[0]?.profile);
@@ -5259,7 +5209,7 @@
     syncPrinterSizes(true);
     refreshSlicePreviewBedFromSelection();
     await loadSliceProcessSettings(true);
-    if (id !== state.currentSliceFileId || project.printer !== els.slicePrinterSelect.value) return;
+    if (id !== state.currentSliceFileId || sourceNumber() !== selected || project.printer !== els.slicePrinterSelect.value) return;
     const base = state.sliceProcessSettingsBaseApi;
     state.sliceProcessSettingsOverrides = Object.fromEntries(
       Object.entries(normalizeSliceProcessSettingsMap(project.settings)).filter(([k,v]) =>
@@ -5274,14 +5224,15 @@
     paintHistory = [];
     if (!saved) {
       els.sliceNozzleLeftFlowSelect.value = project.rows[0]?.flow || "";
-      els.sliceNozzleRightFlowSelect.value = project.rows[1]?.flow || "";
+      els.sliceNozzleRightFlowSelect.value = project.rows[1]?.flow || project.rows[0]?.flow || "";
+      resetObjects();
     }
-    if ((saved && project.rows.length) || Object.keys(painted).length || project.rows.length===1) {
+    if (project.rows.length) {
       plateExtras = project.rows.slice(1).map(row => ({...row, file_id:id}));
       plateEl("plateFirstColor").querySelector("input").value = project.rows[0].color;
-      plateEl("plateMode").value = saved?.mode || (project.rows.length>1 ? "paint" : "roles");
+      plateEl("plateMode").value = saved?.mode || (Object.keys(painted).length ? "paint" : "roles");
+      plateChoices = project.roles || {};
       if (saved) {
-        plateChoices = saved.roles;
         const c = saved.controls;
         els.sliceNozzleLeftFlowSelect.value=c.nozzle_left_flow;
         els.sliceNozzleRightFlowSelect.value=c.nozzle_right_flow;
@@ -5290,7 +5241,7 @@
     }
     renderPlate();
     renderSliceProcessSettingsList();
-    showStatus(els.sliceModalStatus, "Profil indlæst. Kontrollér indstillinger og farver før slicing.", "ok");
+    showStatus(els.sliceModalStatus, project.warning || "Profil indlæst. Kontrollér indstillinger og farver før slicing.", project.warning ? "warning" : "ok");
   }
 
   function amsPlan() {
@@ -5357,7 +5308,7 @@
       plateEl("paintCount").textContent = Object.keys(painted).length + " malede trekanter";
     }
     mesh.material.vertexColors = enabled;
-    mesh.material.color.set(enabled ? 0xffffff : 0x8ec5ff);
+    mesh.material.color.set(enabled ? 0xffffff : plateEl("plateFirstColor").querySelector("input").value);
     mesh.material.needsUpdate = true;
     renderSlicePreview();
   }
@@ -5412,6 +5363,68 @@
       else painted[face] = choice;
     }
     redrawPaint();
+  }
+
+  function updateStudioHeader() {
+    const machine = state.sliceProfiles.machines?.[els.slicePrinterSelect.value];
+    const label = machine?.model || els.slicePrinterSelect.selectedOptions[0]?.text || "Printer";
+    plateEl("stageMachine").textContent = label;
+    plateEl("stagePlate").textContent = String(sourceNumber()).padStart(2, "0");
+    const preset = els.sliceProcessProfileSelect.value;
+    plateEl("activeProcess").textContent = preset.split(" @")[0] || "Printprofil";
+    plateEl("showProcess").title = preset || "Vælg printprofil";
+  }
+
+  function showWorkspace(key, focus = false) {
+    for (const button of els.sliceModal.querySelectorAll("[data-workspace]")) {
+      const current = button.dataset.workspace === key;
+      button.setAttribute("aria-selected", String(current));
+      button.tabIndex = current ? 0 : -1;
+      plateEl(button.getAttribute("aria-controls")).classList.toggle("hidden", !current);
+      if (current && focus) button.focus({preventScroll:true});
+    }
+    // A hidden LAN panel must not continue polling the printer.
+    plateEl("lanBox").open = key === "printer";
+  }
+
+  function bindStudio() {
+    const tabs = Array.from(els.sliceModal.querySelectorAll("[data-workspace]"));
+    tabs.forEach((tab, i) => {
+      tab.onclick = () => showWorkspace(tab.dataset.workspace);
+      tab.onkeydown = event => {
+        if (!["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) return;
+        event.preventDefault();
+        const pos = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+          : (i + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+        showWorkspace(tabs[pos].dataset.workspace, true);
+      };
+    });
+    plateEl("showProcess").onclick = () => {
+      showWorkspace("process");
+      plateEl("process-workspace").scrollTop = 0;
+      els.sliceProcessProfileSelect.focus({preventScroll:true});
+    };
+    plateEl("sliceToolFitBtn").onclick = () => {
+      const preview = state.slicePreview;
+      if (!preview) return;
+      preview.viewInitialized = false;
+      resizeSlicePreview(preview);
+      updateSlicePreviewFootprint();
+    };
+    for (const [tool, input] of [["Move", "geoX"], ["Scale","geoSX"], ["Mirror","geoMX"]]) {
+      plateEl("sliceTool" + tool + "Btn").onclick = () => {
+        setSliceToolMode("view");
+        showWorkspace("objects");
+        plateEl("sliceGeometry").open = true;
+        plateEl(input).focus();
+        if (plateEl(input).type === "number") plateEl(input).select();
+      };
+    }
+    plateEl("resultFold").onclick = () => {
+      const collapsed = els.sliceResultBox.classList.toggle("folded");
+      plateEl("resultFold").setAttribute("aria-expanded", String(!collapsed));
+    };
+    els.sliceModal.addEventListener("change", updateStudioHeader);
   }
 
   function bindGeometry() {
@@ -5653,6 +5666,101 @@
     renderPlate();
   }
 
+  function ownFilament(name) {
+    return state.sliceProfiles?.private_filaments?.find(p => p.name === name);
+  }
+
+  function groupFilaments(select, names) {
+    const groups = [document.createElement("optgroup"), document.createElement("optgroup")];
+    groups[0].label = "Mine filamenter";
+    groups[1].label = "Standardprofiler";
+    for (const name of names) {
+      const own = ownFilament(name);
+      groups[own ? 0 : 1].append(new Option(name, name));
+    }
+    select.replaceChildren(...groups.filter(group=>group.children.length));
+    select.setAttribute("data-i18n-ignore", "");
+  }
+
+  function availableFlows(machine, profile, side) {
+    const hardware = machine?.flows?.[side] || ["standard"];
+    const material = machine?.filament_flows?.[profile] || hardware;
+    return hardware.filter(f => material.includes(f));
+  }
+
+  function refreshFlowControls() {
+    const active = state.sliceProfiles?.machines[els.slicePrinterSelect.value];
+    if (!active) return;
+    const variants = printerVariants();
+    const dual = active.limits.length === 2;
+    const warnings = [];
+    for (const [i, control] of [els.sliceNozzleLeftFlowSelect, els.sliceNozzleRightFlowSelect].entries()) {
+      if (i && !dual) continue;
+      const row = i ? plateExtras[0] : null;
+      const target = row ? variants[row.diameter] || active : active;
+      const name = row?.profile || els.sliceFilamentProfileSelect.value;
+      const flows = availableFlows(target, name, i);
+      const previous = control.value;
+      for (const option of control.options) {
+        const enabled = flows.includes(option.value || "standard");
+        option.disabled = !enabled;
+        option.hidden = !enabled;
+      }
+      control.disabled = flows.length <= 1;
+      control.value = flows.includes(previous || "standard") ? previous : flows[0] || "";
+      if (flows.length === 1 && flows[0] !== "standard") {
+        warnings.push("F"+(row ? 2 : 1)+" kræver "+FLOW_LABELS[flows[0]]+".");
+      }
+    }
+    const note = plateEl("nozzleFlowNote");
+    note.classList.toggle("hidden", !warnings.length);
+    note.textContent = [...new Set(warnings)].join(" ");
+  }
+
+  function materialSides(name, printer = els.slicePrinterSelect.value) {
+    return state.sliceProfiles?.machines[printer]?.filament_sides?.[name] ?? 3;
+  }
+
+  function materialWarnings() {
+    const box = plateEl("filamentWarnings");
+    const rows = [{profile:els.sliceFilamentProfileSelect.value}, ...plateExtras];
+    const warnings = [];
+    const dual = slicePrinterUsesDualNozzle(els.slicePrinterSelect.value);
+    const mask = materialSides(rows[0].profile);
+    const sideSelect = plateEl("objectSide");
+    for (const option of sideSelect.options) {
+      option.disabled = dual && !(mask & (option.value === "left" ? 1 : 2));
+    }
+    if (dual && mask !== 3) {
+      sideSelect.value = mask === 2 ? "right" : "left";
+      warnings.push("F1 kan kun bruges i " + (mask === 2 ? "højre" : "venstre") + " ekstruder." +
+        (plateExtras.length && mask === 2 ? " Brug det som F2 og vælg et andet filament til F1." : ""));
+    }
+    rows.forEach((row,i)=>{
+      const p = ownFilament(row.profile);
+      if (!p) return;
+      const side = i && dual ? els.sliceNozzleRightFlowSelect : els.sliceNozzleLeftFlowSelect;
+      const selectedFlows = (dual && !plateExtras.length)
+        ? [els.sliceNozzleLeftFlowSelect.value, els.sliceNozzleRightFlowSelect.value] : [row.flow || side.value];
+      for (const [type,text] of Object.entries(p.warnings)) {
+        if (selectedFlows.some(f => type.replace(/^(Direct Drive|Bowden) /,"") === FLOW_LABELS[f || "standard"]))
+          warnings.push(`F${i+1} · ${text}`);
+      }
+    });
+    box.hidden = !warnings.length;
+    box.textContent = warnings.join(" ");
+  }
+
+  function syncPrimaryColor(reset = false) {
+    const control = plateEl("plateFirstColor").querySelector("input");
+    const name = els.sliceFilamentProfileSelect.value;
+    if (reset || control.dataset.name !== name) control.value = ownFilament(name)?.color || "#ff6832";
+    control.dataset.name = name;
+    refreshFlowControls();
+    materialWarnings();
+    redrawPaint();
+  }
+
   function preferredFilament(names, previous) {
     const material = String(previous || "").split(" @")[0];
     return names.find(n => n === previous) || names.find(n => n.split(" @")[0] === material)
@@ -5670,22 +5778,10 @@
     if (plateExtras.length >= plateRoles.length && mode.value === "roles") mode.value = "objects";
     mode.options[0].disabled = plateExtras.length >= plateRoles.length;
     const objects = mode.value === "objects";
-    plateEl("plateFirstColor").classList.toggle("hidden", !multi);
     plateEl("plateAssignments").classList.toggle("hidden", !multi || plateEl("useObjects").checked);
     renderObjects();
     const max = active.capacity;
     plateEl("plateAdd").disabled = plateExtras.length + 1 >= max;
-    const differentSizes = multi && dual && active.limits?.[1] === 1 && active.mixed
-      && plateExtras[0].diameter !== active.diameter;
-    const flowNote = plateEl("nozzleFlowNote");
-    flowNote.classList.toggle("hidden", !differentSizes);
-    for (const [i, flow] of [els.sliceNozzleLeftFlowSelect, els.sliceNozzleRightFlowSelect].entries()) {
-      const supported = !!active.high_flow?.[i];
-      const high = flow.querySelector('[value="high_flow"]');
-      high.disabled = !supported || differentSizes;
-      flow.disabled = !supported;
-      if (!supported) flow.value = "";
-    }
     els.sliceNozzleRightDiameterSelect.disabled = !dual || !active.mixed;
     const rows = plateEl("plateRows");
     rows.replaceChildren();
@@ -5732,7 +5828,7 @@
         });
         control.disabled = i>plateExtras.length;
       }
-      rack.append("Aktivér næste dyse ved at vælge diameter. Tildel filament og opgave under Projektfilamenter.");
+      rack.append("Aktivér næste dyse ved at vælge diameter. Vælg derefter filament og fordeling under Filamenter.");
     }
     plateExtras.forEach((row, i) => {
       const box = document.createElement("fieldset");
@@ -5749,21 +5845,42 @@
         select(box, "Dyse", Object.keys(variants).sort().map(d => [d, d + " mm"]), row.diameter,
           value => { row.diameter = value; renderPlate(); });
       }
-      if (interchangeable || (dual && i > 0)) {
-        const supported = variants[row.diameter].high_flow?.[dual ? 1 : 0];
-        row.flow = (supported && row.flow === "high_flow") ? "high_flow" : "standard";
-        if (supported) {
-          const flow = select(box, "Flow", [["standard", "Standard"], ["high_flow", "High Flow"]],
-            row.flow, value => { row.flow = value; });
-          flow.dataset.filamentFlow = String(i + 2);
-        }
-      } else {
-        // Ordinary AMS colours share F1. For dual printers F2 uses the right nozzle selector.
-        delete row.flow;
-      }
-      const names = variants[row.diameter].filaments;
+      const target = variants[row.diameter];
+      const names = target.filaments.filter(name => !dual || ((target.filament_sides?.[name] ?? 3) & 2));
+      const previousProfile = row.profile;
       row.profile = preferredFilament(names, row.profile);
-      select(box, "Filament", names.map(n => [n, n.split(" @")[0]]), row.profile, v => { row.profile = v; });
+      let secondaryFlow;
+      function updateFlow() {
+        if (interchangeable || (dual && i > 0)) {
+          const flows = availableFlows(target, row.profile, dual ? 1 : 0);
+          row.flow = flows.includes(row.flow) ? row.flow : flows[0] || "standard";
+          if (!secondaryFlow) {
+            secondaryFlow = select(box, "Flow", [], row.flow,
+              value => { row.flow = value; materialWarnings(); });
+            secondaryFlow.dataset.filamentFlow = String(i + 2);
+          }
+          secondaryFlow.replaceChildren(...flows.map(f => new Option(FLOW_LABELS[f],f)));
+          secondaryFlow.disabled = flows.length <= 1;
+          secondaryFlow.value = row.flow;
+        } else {
+          // AMS colours share F1. For dual printers F2 uses the right nozzle selector.
+          delete row.flow;
+        }
+      }
+      updateFlow();
+      function updateMaterial(value) {
+        row.profile = value;
+        const chosen = ownFilament(value)?.color;
+        if (chosen) row.color = color.value = chosen;
+        updateFlow();
+        refreshFlowControls();
+        materialWarnings();
+        redrawPaint();
+      }
+      const material = select(box, "Filament", [], row.profile, updateMaterial);
+      groupFilaments(material, names);
+      material.value = row.profile;
+      if (previousProfile !== row.profile) updateMaterial(row.profile);
       if (objects && !plateEl("useObjects").checked) {
         const files = state.files.filter(f => /\.stl$/i.test(f.filename) && Number(f.id) !== Number(state.currentSliceFileId));
         select(box, "Objekt", [[state.currentSliceFileId, "Kopi af modellen"], ...files.map(f => [f.id, f.filename])],
@@ -5784,6 +5901,8 @@
       box.append(remove);
       rows.append(box);
     });
+    refreshFlowControls();
+    materialWarnings();
     const slots = plateEl("amsSlots");
     const previous = Array.from(slots.querySelectorAll("select"), s => s.value);
     slots.replaceChildren();
@@ -5829,6 +5948,10 @@
   function currentPlate() {
     const layout = plateEl("useObjects").checked;
     if (!plateExtras.length && !layout) return null;
+    if (plateExtras.length && slicePrinterUsesDualNozzle(els.slicePrinterSelect.value)
+        && !(materialSides(els.sliceFilamentProfileSelect.value) & 1)) {
+      throw new Error("F1 skal passe til venstre ekstruder. Flyt profilen til F2.");
+    }
     const rows = [{ diameter: els.sliceNozzleLeftDiameterSelect.value,
       profile: els.sliceFilamentProfileSelect.value, color: plateEl("plateFirstColor").querySelector("input").value },
       ...plateExtras.map(row => ({ ...row }))];
@@ -5869,9 +5992,11 @@
     const placeholder = selectedPrinter && !hasMatches
       ? "Ingen filamentprofiler for valgt printer"
       : "Vælg filamentprofil";
-    renderSliceSelect(els.sliceFilamentProfileSelect, filteredFilaments, placeholder, !hasMatches);
+    if (hasMatches) groupFilaments(els.sliceFilamentProfileSelect, filteredFilaments);
+    else renderSliceSelect(els.sliceFilamentProfileSelect, [], placeholder, true);
     setSliceSelectValue(els.sliceFilamentProfileSelect, preferredFilament(filteredFilaments, preferredValue || currentValue));
     ensureSliceSelectHasValue(els.sliceFilamentProfileSelect);
+    syncPrimaryColor();
   }
 
   function updateSliceNozzleUiForSelectedPrinter() {
@@ -5968,7 +6093,7 @@
     const fromDetected = pickSliceBedByProfileName(detectedBeds, selected);
     if (fromDetected) return fromDetected;
 
-    return parsedDefault;
+    return bedMapPresetByKey(guessBedMapModelKeyFromPrinterName(selected)) || parsedDefault;
   }
 
   function pickSliceBedMapEntryByProfileName(rawMap, profileName = "") {
@@ -6186,8 +6311,8 @@
   }
 
   function clampSliceBedSizeMm(value, fallback = 0) {
-    const numeric = Number(value || fallback || 0);
-    if (!Number.isFinite(numeric)) return Number(fallback || 0);
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric) || numeric <= 0) return Number(fallback || 0);
     return Math.max(40, Math.min(2000, numeric));
   }
 
@@ -8650,7 +8775,7 @@
         <div class="slice-process-setting-row ${hasOverride ? "changed" : ""}${disabled ? " is-disabled" : ""}">
           <div class="slice-process-setting-key">${labelEsc}</div>
           <label class="slice-process-setting-bool">
-            <input type="checkbox" data-slice-setting-key="${keyEsc}" data-slice-setting-type="bool" ${currentValue ? "checked" : ""}${disabledAttr}>
+            <input type="checkbox" aria-label="${labelEsc}" data-slice-setting-key="${keyEsc}" data-slice-setting-type="bool" ${currentValue ? "checked" : ""}${disabledAttr}>
           </label>
         </div>
       `;
@@ -8665,7 +8790,7 @@
         <div class="slice-process-setting-row wide-control ${hasOverride ? "changed" : ""}${disabled ? " is-disabled" : ""}">
           <div class="slice-process-setting-key">${labelEsc}</div>
           <div class="slice-process-setting-control">
-            <textarea class="${textareaClass}" rows="${rows}" data-slice-setting-key="${keyEsc}" data-slice-setting-type="${valueType}"${disabledAttr}>${esc(valueText)}</textarea>
+            <textarea class="${textareaClass}" rows="${rows}" aria-label="${labelEsc}" data-slice-setting-key="${keyEsc}" data-slice-setting-type="${valueType}"${disabledAttr}>${esc(valueText)}</textarea>
           </div>
         </div>
       `;
@@ -8738,7 +8863,7 @@
         <div class="slice-process-setting-row ${hasOverride ? "changed" : ""}${disabled ? " is-disabled" : ""}">
           <div class="slice-process-setting-key">${labelEsc}</div>
           <div class="slice-process-setting-control ${unit ? "has-unit" : ""}">
-            <select class="select" data-slice-setting-key="${keyEsc}" data-slice-setting-type="${valueType}"${disabledAttr}>
+            <select class="select" aria-label="${labelEsc}" data-slice-setting-key="${keyEsc}" data-slice-setting-type="${valueType}"${disabledAttr}>
               ${optionsHtml}
             </select>
             ${unitHtml}
@@ -8757,7 +8882,7 @@
       <div class="slice-process-setting-row ${hasOverride ? "changed" : ""}${disabled ? " is-disabled" : ""}">
         <div class="slice-process-setting-key">${labelEsc}</div>
         <div class="slice-process-setting-control ${unit ? "has-unit" : ""}">
-          <input class="input" type="${inputType}"${stepAttr}${minAttr} data-slice-setting-key="${keyEsc}" data-slice-setting-type="${valueType}" value="${esc(valueText)}"${disabledAttr}>
+          <input class="input" type="${inputType}"${stepAttr}${minAttr} aria-label="${labelEsc}" data-slice-setting-key="${keyEsc}" data-slice-setting-type="${valueType}" value="${esc(valueText)}"${disabledAttr}>
           ${unitHtml}
         </div>
       </div>
@@ -8957,7 +9082,7 @@
       const totalCount = keys.length;
       const shownCount = filtered.length;
       const allTabCountForMeta = qualityFallbackToAll ? categorizedAll.length : allTabCount;
-      els.sliceProcessSettingsMeta.textContent = `Settings: ${shownCount}/${allTabCountForMeta} i ${activeTabLabel} | Total: ${totalCount} | Ændret: ${changedCount}`;
+      els.sliceProcessSettingsMeta.textContent = `${shownCount}/${allTabCountForMeta} vist · ${totalCount} i alt · ${changedCount} ændret`;
     }
     syncSliceProcessSettingsTabUi();
   }
@@ -8975,7 +9100,7 @@
     const filament = String((els.sliceFilamentProfileSelect && els.sliceFilamentProfileSelect.value) || "").trim();
     if (printer) params.set("printer_profile", printer);
     if (print) params.set("print_profile", print);
-    if (filament) params.set("filament_profile", filament);
+    if (filament && !ownFilament(filament)) params.set("filament_profile", filament);
 
     const token = ++state.sliceProcessSettingsLoadToken;
     if (els.sliceProcessSettingsMeta) {
@@ -9071,7 +9196,7 @@
 
   function setSlicePreviewFootprint(text, kind = "") {
     if (!els.slicePreviewFootprint) return;
-    els.slicePreviewFootprint.textContent = String(text || "Model footprint: -");
+    els.slicePreviewFootprint.textContent = String(text || "Model · -");
     els.slicePreviewFootprint.classList.remove("ok", "error");
     if (kind === "ok" || kind === "error") {
       els.slicePreviewFootprint.classList.add(kind);
@@ -9146,7 +9271,7 @@
     preview.plateTopZ = targetZ;
     if (preview.bedMesh) preview.bedMesh.position.z = targetZ;
     if (preview.bedOutline) preview.bedOutline.position.z = targetZ + 0.2;
-    if (preview.axisGrid) preview.axisGrid.position.z = targetZ - 0.2;
+    if (preview.axisGrid) preview.axisGrid.position.z = targetZ + 0.14;
   }
 
   function updateSliceRotateAxisArrowVisibility(preview = state.slicePreview) {
@@ -9598,7 +9723,7 @@
 
     const aspect = width / height;
     const halfBase = Math.max(8, Number(preview.halfBase || 180));
-    const distanceBase = Math.max(120, halfBase * 3.4);
+    const distanceBase = Math.max(110, halfBase * Math.max(1.95, 2.45 / aspect));
     preview.viewDistanceBase = distanceBase;
 
     if (preview.camera.isPerspectiveCamera) {
@@ -9620,7 +9745,7 @@
       preview.controls.minDistance = Math.max(24, distanceBase * 0.28);
       preview.controls.maxDistance = Math.max(240, distanceBase * 18);
       if (!preview.viewInitialized) {
-        preview.camera.position.set(distanceBase * 0.95, -distanceBase * 0.7, distanceBase * 0.9);
+        preview.camera.position.set(distanceBase * 0.69, -distanceBase * 1.03, distanceBase * 0.95);
         preview.controls.target.set(0, 0, Math.max(0, currentSliceLiftMm() * 0.35));
         preview.controls.update();
         preview.viewInitialized = true;
@@ -9794,14 +9919,14 @@
   function updateSlicePreviewFootprint() {
     const preview = state.slicePreview;
     if (!preview || !preview.modelGroup || !preview.THREE) {
-      setSlicePreviewFootprint("Model footprint: -");
+      setSlicePreviewFootprint("Model · -");
       setSlicePreviewHeight("Model Z: -");
       return;
     }
 
     const box = getSliceModelBounds(preview);
     if (!box) {
-      setSlicePreviewFootprint("Model footprint: -");
+      setSlicePreviewFootprint("Model · -");
       setSlicePreviewHeight("Model Z: -");
       return;
     }
@@ -9817,21 +9942,21 @@
     const maxZ = Number(box.max.z) - plateTopZ;
 
     setSlicePreviewFootprint(
-      `Model footprint: ${formatNumberCompact(widthMm)} x ${formatNumberCompact(depthMm)} mm (${fits ? "fits" : "outside bed"})`,
+      `Model · ${formatNumberCompact(widthMm)} x ${formatNumberCompact(depthMm)} mm${fits ? "" : " · uden for pladen"}`,
       fits ? "ok" : "error"
     );
 
     let zKind = "ok";
-    let zNote = "on plate";
+    let zNote = "";
     if (minZ < -0.05) {
       zKind = "warn";
-      zNote = `under plate by ${formatNumberCompact(Math.abs(minZ))} mm`;
+      zNote = ` · ${formatNumberCompact(Math.abs(minZ))} mm under pladen`;
     } else if (minZ > 0.05) {
       zKind = "ok";
-      zNote = `lifted ${formatNumberCompact(minZ)} mm`;
+      zNote = ` · løftet ${formatNumberCompact(minZ)} mm`;
     }
     setSlicePreviewHeight(
-      `Model Z: ${formatNumberCompact(minZ)} to ${formatNumberCompact(maxZ)} mm (${zNote})`,
+      `Højde · ${formatNumberCompact(maxZ - minZ)} mm${zNote}`,
       zKind
     );
 
@@ -9843,7 +9968,7 @@
     if (preview.bedMesh && preview.bedMesh.material && preview.bedMesh.material.color) {
       if (!fits) preview.bedMesh.material.color.setHex(0x4e2329);
       else if (minZ < -0.05) preview.bedMesh.material.color.setHex(0x5a3226);
-      else preview.bedMesh.material.color.setHex(0x203949);
+      else preview.bedMesh.material.color.setHex(0x383f4c);
     }
   }
 
@@ -9854,8 +9979,16 @@
     const width = Math.max(40, Number(widthMm || DEFAULT_SLICE_BED_SIZE_MM.width_mm));
     const depth = Math.max(40, Number(depthMm || DEFAULT_SLICE_BED_SIZE_MM.depth_mm));
 
+    if (preview.bedWidthMm !== width || preview.bedDepthMm !== depth) preview.viewInitialized = false;
     preview.bedWidthMm = width;
     preview.bedDepthMm = depth;
+    // One world unit is a millimetre. Use a constant 10 mm pitch on non-square plates too.
+    const gridPoints = [];
+    for (let x = 0; x <= width; x += 10) gridPoints.push(x-width/2,-depth/2,0,x-width/2,depth/2,0);
+    for (let y = 0; y <= depth; y += 10) gridPoints.push(-width/2,y-depth/2,0,width/2,y-depth/2,0);
+    preview.axisGrid.geometry.dispose();
+    preview.axisGrid.geometry = new preview.THREE.BufferGeometry();
+    preview.axisGrid.geometry.setAttribute("position",new preview.THREE.Float32BufferAttribute(gridPoints,3));
     preview.halfBase = Math.max(width, depth) * 0.66;
 
     if (preview.bedMesh.geometry && typeof preview.bedMesh.geometry.dispose === "function") {
@@ -9904,16 +10037,12 @@
     if (!rawBox || rawBox.isEmpty()) return;
     const rawSize = rawBox.getSize(new THREE.Vector3());
 
-    let scale = 1;
+    // The decorative plate mesh can include handles outside the printable area.
+    // Keep the rectangular grid and the printer dimensions aligned.
     if (rawSize.x > 0.001 && rawSize.y > 0.001) {
-      const scaleX = bedWidth / rawSize.x;
-      const scaleY = bedDepth / rawSize.y;
-      const fitScale = Math.min(scaleX, scaleY);
-      if (Number.isFinite(fitScale) && fitScale > 0) {
-        scale = Math.max(0.03, Math.min(80, fitScale));
-      }
+      const scaleX = bedWidth / rawSize.x, scaleY = bedDepth / rawSize.y;
+      group.scale.set(scaleX, scaleY, Math.min(scaleX, scaleY));
     }
-    group.scale.setScalar(scale);
 
     group.updateMatrixWorld(true);
     const placedBox = new THREE.Box3().setFromObject(group);
@@ -9952,7 +10081,7 @@
       const mesh = new THREE.Mesh(
         geometry,
         new THREE.MeshStandardMaterial({
-          color: 0x2f3d4f,
+          color: 0x393f4b,
           roughness: 0.88,
           metalness: 0.08,
           transparent: true,
@@ -9962,7 +10091,7 @@
       );
       const edges = new THREE.LineSegments(
         new THREE.EdgesGeometry(geometry),
-        new THREE.LineBasicMaterial({ color: 0x7ea2d6, transparent: true, opacity: 0.58 })
+        new THREE.LineBasicMaterial({ color: 0xadb7c6, transparent: true, opacity: 0.58 })
       );
       edges.position.z = 0.03;
       group = new THREE.Group();
@@ -9991,7 +10120,7 @@
           } catch (_err) {}
         }
         node.material = new THREE.MeshStandardMaterial({
-          color: 0x2f3d4f,
+          color: 0x393f4b,
           roughness: 0.88,
           metalness: 0.08,
           transparent: true,
@@ -10075,7 +10204,7 @@
   function refreshSlicePreviewBedFromSelection() {
     const bed = resolveSelectedSliceBedSize();
     if (els.slicePreviewBed) {
-      els.slicePreviewBed.textContent = `Plade: ${formatNumberCompact(bed.width_mm)} x ${formatNumberCompact(bed.depth_mm)} mm`;
+      els.slicePreviewBed.textContent = `Plade · ${formatNumberCompact(bed.width_mm)} x ${formatNumberCompact(bed.depth_mm)} mm`;
     }
     if (els.sliceBedWidthInput) {
       const w = clampSliceBedSizeMm(bed.width_mm, DEFAULT_SLICE_BED_SIZE_MM.width_mm);
@@ -10173,6 +10302,10 @@
 
     clearSlicePreviewPlate(preview);
 
+    if (preview.axisGrid && preview.scene) {
+      preview.scene.remove(preview.axisGrid);
+      disposeSlicePreviewObject(preview.axisGrid);
+    }
     if (preview.bedOutline && preview.scene) {
       preview.scene.remove(preview.bedOutline);
       if (preview.bedOutline.geometry && typeof preview.bedOutline.geometry.dispose === "function") {
@@ -10218,21 +10351,24 @@
     camera.position.set(640, -520, 520);
     camera.lookAt(0, 0, 0);
 
-    scene.add(new THREE.AmbientLight(0xffffff, 0.82));
-    const dir = new THREE.DirectionalLight(0xffffff, 0.5);
-    dir.position.set(220, 220, 460);
-    scene.add(dir);
-
-    const axisGrid = new THREE.GridHelper(700, 14, 0x2d4964, 0x1a2d3f);
-    axisGrid.rotation.x = Math.PI / 2;
-    axisGrid.position.z = -0.2;
-    axisGrid.visible = false;
+    scene.add(new THREE.HemisphereLight(0xfff8ed, 0x9caec9, 1.25));
+    const keyLight = new THREE.DirectionalLight(0xfffaf3, 2.05);
+    keyLight.position.set(-180, -260, 440);
+    scene.add(keyLight);
+    const rimLight = new THREE.DirectionalLight(0xe4eeff, 1.1);
+    rimLight.position.set(260, 350, 130);
+    scene.add(rimLight);
+    const axisGrid = new THREE.LineSegments(
+      new THREE.BufferGeometry(),
+      new THREE.LineBasicMaterial({color:0xc2cbd8,opacity:.18,transparent:true,depthWrite:false})
+    );
+    axisGrid.renderOrder = 2;
     scene.add(axisGrid);
 
     const bedMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(DEFAULT_SLICE_BED_SIZE_MM.width_mm, DEFAULT_SLICE_BED_SIZE_MM.depth_mm),
       new THREE.MeshStandardMaterial({
-        color: 0x203949,
+        color: 0x383f4c,
         roughness: 0.88,
         metalness: 0.04,
         transparent: true,
@@ -10244,7 +10380,7 @@
 
     const bedOutline = new THREE.LineSegments(
       new THREE.EdgesGeometry(bedMesh.geometry),
-      new THREE.LineBasicMaterial({ color: 0x7ea2d6, transparent: true, opacity: 0.68 })
+      new THREE.LineBasicMaterial({ color: 0xadb7c6, transparent: true, opacity: 0.68 })
     );
     bedOutline.position.z = 0.2;
     scene.add(bedOutline);
@@ -10457,8 +10593,8 @@
     }
     if (els.sliceStageToolHint) {
       els.sliceStageToolHint.textContent = rotateActive
-        ? "Rotate aktiv: træk i ringene på modellen eller skriv X/Y/Z manuelt."
-        : "View aktiv: fri orbit-kontrol. Klik Rotate i topmenuen for at starte rotation.";
+        ? "Træk i en ring, eller indtast en vinkel."
+        : "Træk for at dreje   ·   Rul for at zoome   ·   Højreklik og træk for at flytte kameraet";
     }
   }
 
@@ -10541,7 +10677,7 @@
     const ext = String(file.ext || "").toLowerCase();
     const modelUrl = ext === ".3mf" ? "/api/files/"+file.id+"/slice-preview/model?plate="+sourceNumber() : String(file.content_url || "").trim();
     if (!modelUrl) {
-      setSlicePreviewFootprint("Model footprint: Kunne ikke finde STL", "error");
+      setSlicePreviewFootprint("Model · Kunne ikke finde STL", "error");
       setSlicePreviewHeight("Model Z: Kunne ikke finde STL", "error");
       renderSlicePreview();
       return;
@@ -10552,13 +10688,19 @@
     const modules = await ensureThreeModules();
     const { THREE, STLLoader } = modules;
 
-    setSlicePreviewFootprint("Model footprint: Indlæser model...");
+    setSlicePreviewFootprint("Model · Indlæser model...");
     setSlicePreviewHeight("Model Z: Indlæser model...");
 
-    const geometry = await new Promise((resolve, reject) => {
-      const loader = new STLLoader();
-      loader.load(modelUrl, resolve, undefined, reject);
-    });
+    const loader = new STLLoader();
+    const geometry = await (async () => {
+      if (ext !== ".3mf") return loader.loadAsync(modelUrl);
+      const response = await fetch(modelUrl);
+      if (!response.ok) {
+        const problem = await response.json().catch(() => null);
+        throw new Error(problem?.error || "Kunne ikke indlæse den valgte 3MF-plade.");
+      }
+      return loader.parse(await response.arrayBuffer());
+    })();
 
     if (loadToken !== state.slicePreviewLoadToken || !state.slicePreview) {
       if (geometry && typeof geometry.dispose === "function") geometry.dispose();
@@ -10584,7 +10726,7 @@
 
     const mesh = new THREE.Mesh(
       geometry,
-      new THREE.MeshStandardMaterial({ color: 0x8ec5ff, roughness: 0.65, metalness: 0.14 })
+      new THREE.MeshStandardMaterial({ color: 0xff6832, roughness: 0.65, metalness: 0.14 })
     );
 
     const modelGroup = new THREE.Group();
@@ -10607,7 +10749,7 @@
     await loadSlicePreviewModel(file);
   }
 
-  async function loadSliceProfiles(force = false) {
+  async function loadSliceProfiles(force = false, keepSelection = false) {
     if (!force && state.sliceProfiles && typeof state.sliceProfiles === "object") {
       return state.sliceProfiles;
     }
@@ -10615,7 +10757,7 @@
     const lastSelection = data && data.last_selection && typeof data.last_selection === "object"
       ? data.last_selection
       : null;
-    if (lastSelection) {
+    if (lastSelection && !keepSelection) {
       applyPersistedSliceSelection(lastSelection);
     }
     const profiles = data && data.profiles && typeof data.profiles === "object" ? data.profiles : {};
@@ -10624,6 +10766,7 @@
       printers: toStringList(profiles.printers),
       print_profiles: toStringList(profiles.print_profiles),
       filament_profiles: toStringList(profiles.filament_profiles),
+      private_filaments: Array.isArray(profiles.private_filaments) ? profiles.private_filaments : [],
       printer_beds: parseSlicePrinterBeds(profiles.printer_beds),
       printer_bed_map: parseSlicePrinterBeds(profiles.printer_bed_map),
       printer_bed_map_raw: (profiles.printer_bed_map && typeof profiles.printer_bed_map === "object")
@@ -10638,7 +10781,7 @@
 
   function resetSliceModalStartButtonIdle() {
     if (!els.sliceModalStartBtn) return;
-    els.sliceModalStartBtn.textContent = "Slice plate";
+    els.sliceModalStartBtn.textContent = "Slice plade";
     if (SLICE_ACTIONS_DISABLED) {
       els.sliceModalStartBtn.disabled = true;
       els.sliceModalStartBtn.title = SLICE_DISABLED_TITLE;
@@ -10657,7 +10800,7 @@
   function stopSliceResultWatch() {
     state.sliceResultWatchSourceId = 0;
     state.sliceResultJobId = null;
-    if (els.sliceModalCancelBtn) els.sliceModalCancelBtn.textContent = "Annuller";
+    if (els.sliceModalCancelBtn) els.sliceModalCancelBtn.textContent = "Luk";
     clearSliceResultWatchTimer();
   }
 
@@ -10665,7 +10808,7 @@
     plateEl("openLayers").dataset.file="";
     plateEl("openLayers").disabled=true;
     if (els.sliceResultTitle) {
-      els.sliceResultTitle.textContent = "Total estimation";
+      els.sliceResultTitle.textContent = "Estimat";
     }
     if (els.sliceResultFileMeta) {
       els.sliceResultFileMeta.textContent = "-";
@@ -10716,8 +10859,8 @@
 
     if (els.sliceResultTitle) {
       els.sliceResultTitle.textContent = resultItem
-        ? "Slice complete"
-        : "Slice complete (no output file found)";
+        ? "Printfil klar"
+        : "Printfilen kunne ikke findes";
     }
 
     if (els.sliceResultFileMeta) {
@@ -10760,7 +10903,8 @@
       }
     }
 
-    els.sliceResultBox.classList.remove("hidden");
+    els.sliceResultBox.classList.remove("hidden", "folded");
+    plateEl("resultFold").setAttribute("aria-expanded", "true");
   }
 
   async function loadSliceResultInfo(sourceFileId) {
@@ -10902,15 +11046,15 @@
     if (els.sliceNozzleRightFlowSelect) els.sliceNozzleRightFlowSelect.value = DEFAULT_SLICE_NOZZLE_FLOW;
     updateSliceSupportControlsUi();
     if (els.slicePreviewBed) {
-      els.slicePreviewBed.textContent = `Plade: ${formatNumberCompact(DEFAULT_SLICE_BED_SIZE_MM.width_mm)} x ${formatNumberCompact(DEFAULT_SLICE_BED_SIZE_MM.depth_mm)} mm`;
+      els.slicePreviewBed.textContent = `Plade · ${formatNumberCompact(DEFAULT_SLICE_BED_SIZE_MM.width_mm)} x ${formatNumberCompact(DEFAULT_SLICE_BED_SIZE_MM.depth_mm)} mm`;
     }
     if (els.sliceBedWidthInput) els.sliceBedWidthInput.value = "";
     if (els.sliceBedDepthInput) els.sliceBedDepthInput.value = "";
-    setSlicePreviewFootprint("Model footprint: -");
+    setSlicePreviewFootprint("Model · -");
     setSlicePreviewHeight("Model Z: -");
     showStatus(els.sliceModalStatus, "");
     if (els.sliceModalStartBtn) {
-      els.sliceModalStartBtn.textContent = "Slice plate";
+      els.sliceModalStartBtn.textContent = "Slice plade";
     }
     if (els.sliceModal) els.sliceModal.classList.add("hidden");
   }
@@ -10939,8 +11083,17 @@
       }
       state.sliceNozzlePickResolver = null;
     }
+    const name = els.sliceFilamentProfileSelect.value;
+    const active = state.sliceProfiles.machines[els.slicePrinterSelect.value];
+    const mask = materialSides(name) & ((availableFlows(active, name, 0).length ? 1 : 0)
+      | (availableFlows(active, name, 1).length ? 2 : 0));
+    if (!mask) throw new Error("Vælg en profil, der passer til printerens dyser.");
+    els.sliceNozzlePickLeftBtn.disabled = !(mask & 1);
+    els.sliceNozzlePickRightBtn.disabled = !(mask & 2);
+    plateEl("nozzlePickHelp").textContent = mask === 3 ? "Vælg hvilken dyse der skal bruges til printet."
+      : "Den valgte profil kan kun bruges i " + (mask === 2 ? "højre" : "venstre") + " ekstruder.";
     els.sliceNozzlePickModal.classList.remove("hidden");
-    if (normalizedDefault === "right" && els.sliceNozzlePickRightBtn) {
+    if (mask === 2 || (normalizedDefault === "right" && mask === 3)) {
       els.sliceNozzlePickRightBtn.focus();
     } else if (els.sliceNozzlePickLeftBtn) {
       els.sliceNozzlePickLeftBtn.focus();
@@ -11027,6 +11180,15 @@
     syncSliceProcessSettingsTabUi();
     if (els.sliceModalFileName) els.sliceModalFileName.textContent = String(file.filename || "-");
     if (els.sliceModal) els.sliceModal.classList.remove("hidden");
+    showWorkspace("setup");
+    els.sliceModal.querySelectorAll(".workspace-panel").forEach(panel => { panel.scrollTop = 0; });
+    plateEl("sliceGeometry").open = true;
+    plateEl("profilesBox").open = false;
+    plateEl("objectBox").open = false;
+    els.sliceModalCloseBtn.focus({preventScroll:true});
+    // The full-screen slicer returns to the library. Do not leave a blocking
+    // file details overlay under it when opening from the mobile drawer.
+    if (state.currentInfoFileId) closeFileInfoDrawer();
     setSliceToolMode("view");
     setSliceModalRotation({ x: 0, y: 0, z: 0 });
     applyLastSliceSelectionToModalControls();
@@ -11034,13 +11196,13 @@
       els.sliceProcessSettingsSearchInput.value = "";
     }
     updateSliceSupportControlsUi();
-    setSlicePreviewFootprint("Model footprint: Klargør preview...");
+    setSlicePreviewFootprint("Model · Klargør preview...");
     setSlicePreviewHeight("Model Z: Klargør preview...");
     if (els.sliceModalStartBtn) {
-      els.sliceModalStartBtn.textContent = "Slice plate";
+      els.sliceModalStartBtn.textContent = "Slice plade";
       els.sliceModalStartBtn.disabled = true;
     }
-    showStatus(els.sliceModalStatus, "Henter slice-profiler...", "ok");
+    showStatus(els.sliceModalStatus, "Henter printerprofiler…", "ok");
 
     try {
       const profiles = await loadSliceProfiles(true);
@@ -11102,7 +11264,7 @@
       } else {
         const totalProfiles = profiles.printers.length + profiles.print_profiles.length + profiles.filament_profiles.length;
         if (totalProfiles > 0) {
-          showStatus(els.sliceModalStatus, "Profiler klar. Vælg og start slicing.", "ok");
+          showStatus(els.sliceModalStatus, "Klar til slicing", "ok");
         } else {
           showStatus(els.sliceModalStatus, "Ingen profiler fundet. Slicing kan stadig startes med standard config.", "ok");
         }
@@ -11130,7 +11292,7 @@
     }
 
     setupSliceModalPreview(file).catch((err) => {
-      setSlicePreviewFootprint(`Model footprint: Preview fejl (${String((err && err.message) || err || "ukendt")})`, "error");
+      setSlicePreviewFootprint(`Model · Preview fejl (${String((err && err.message) || err || "ukendt")})`, "error");
       setSlicePreviewHeight(`Model Z: Preview fejl (${String((err && err.message) || err || "ukendt")})`, "error");
     });
   }
@@ -12015,6 +12177,7 @@
       processOverrides.print_extruder_id = printNozzle === "right" ? 2 : 1;
     }
     if (profiles.plate) body.plate = profiles.plate;
+    else if (profiles.filament_color) body.filament_color = profiles.filament_color;
     if (profiles.geometry) body.geometry = profiles.geometry;
     if (profiles.source_plate) body.source_plate = profiles.source_plate;
     if (printerProfile) body.printer_profile = printerProfile;
@@ -12048,15 +12211,16 @@
 
   function renderFiles() {
     if (!els.fileGrid) return;
+    updateLibraryHeader();
     if (!state.files.length) {
       const folder = currentFolder() || state.homeFolder || "";
       const hasChildFolders = listDirectChildren(folder).length > 0;
       if (isMapperSearchFiltering()) {
-        els.fileGrid.innerHTML = `<div class="panel"><p class="hint">Ingen filnavne matcher søgningen.</p></div>`;
+        els.fileGrid.innerHTML = `<div class="library-empty">${uiIcon("search")}<strong>Ingen filer fundet</strong><span>Prøv et andet filnavn.</span></div>`;
       } else {
         els.fileGrid.innerHTML = hasChildFolders
           ? ""
-          : `<div class="panel"><p class="hint">Ingen filer eller mapper i denne mappe endnu.</p></div>`;
+          : `<div class="library-empty">${uiIcon("box")}<strong>Mappen er tom</strong>${currentFolderAllowsUserWrites() ? "<span>Vælg Upload, eller træk dine modeller hertil.</span>" : ""}</div>`;
       }
       if (state.currentInfoFileId) {
         closeFileInfoDrawer();
@@ -12067,7 +12231,14 @@
       return;
     }
 
-    const html = state.files
+    const files = state.files.slice();
+    const order = document.getElementById("librarySort").value;
+    if (order === "size") files.sort((a,b) => Number(b.file_size) - Number(a.file_size));
+    if (order === "name") {
+      const byName = new Intl.Collator(document.documentElement.lang || "da", { numeric:true, sensitivity:"base" });
+      files.sort((a,b) => byName.compare(fileDisplayName(a), fileDisplayName(b)));
+    }
+    const html = files
       .map((file) => {
         const id = Number(file.id || 0);
         const isSelected = isFileEffectivelySelected(file);
@@ -12079,19 +12250,23 @@
         const externalSource = fileCardSourceLabel(file);
         const captionClass = externalSource ? "file-caption file-caption-with-source" : "file-caption";
         return `
-          <article class="file-card file-card-compact ${isSelected ? "selected" : ""}" data-file-id="${id}">
+          <article class="file-card file-card-compact ${isSelected ? "selected" : ""}" data-file-id="${id}" tabindex="0" aria-label="${esc(displayName)}">
             <div class="file-preview">
               <span class="select-mark ${isSelected ? "selected" : ""}"></span>
               ${newBadge}
               ${typeBadge}
-              <button class="file-info-btn" data-action="open-info" data-file-id="${id}" aria-label="Vis fil-info">i</button>
+              <button type="button" class="file-info-btn" data-action="open-info" data-file-id="${id}" aria-label="Vis fil-info" title="Filoplysninger">${uiIcon("more")}</button>
               ${sliceBadge}
               ${filePreviewHtml(file)}
             </div>
             <div class="${captionClass}" title="${esc(externalSource ? `${displayName} - ${externalSource}` : displayName)}">
-              <span class="hover-scroll-text">${esc(displayName)}</span>
-              ${externalSource ? `<span class="file-caption-source">${esc(externalSource)}</span>` : ""}
+              <span class="hover-scroll-text" data-i18n-ignore>${esc(displayName)}</span>
+              <span class="file-caption-source">${esc(externalSource || formatSize(file.file_size))}${state.recent || isMapperSearchFiltering()
+                ? " · " + esc(String(file.folder_path || "").split("/").slice(1).join(" / "))
+                : " · " + esc(formatDate(file.uploaded_at).split(",")[0])}</span>
             </div>
+            ${!SLICE_ACTIONS_DISABLED && !state.selectMode && state.role === "admin" && canUseSlicerForFile(file) && !["processing","publishing","queued"].includes(normalizedSliceStatus(file))
+              ? `<button type="button" class="quick-slice" data-action="open-slice" data-file-id="${id}" aria-label="Åbn slicer" title="Åbn slicer">${uiIcon("layers")}<span>Slicer</span></button>` : ""}
           </article>
         `;
       })
@@ -12426,7 +12601,11 @@
     if (els.folderSelect && folder) {
       els.folderSelect.value = folder;
     }
-    const data = await api(`/api/files?folder=${encodeURIComponent(folder)}`);
+    const recent = isAdminUsersRootFolder() ? "&recent=1" : "";
+    const token = ++state.mapperSearchRequestToken;
+    const data = await api(`/api/files?folder=${encodeURIComponent(folder)}${recent}`);
+    if (token !== state.mapperSearchRequestToken || folder !== currentFolder()) return;
+    state.recent = !!data.recent;
     state.files = Array.isArray(data.items) ? data.items : [];
     state.zipJobs = Array.isArray(data.zip_jobs) ? data.zip_jobs : [];
     const folderKey = String(folder || "");
@@ -12522,6 +12701,7 @@
 
     const items = Array.isArray(data && data.items) ? data.items : [];
     state.files = items;
+    state.recent = false;
     state.zipJobs = [];
     renderFolderBrowser();
     renderFiles();
@@ -16017,6 +16197,9 @@
   function guessBedMapModelKeyFromPrinterName(name = "") {
     const n = String(name || "").toLowerCase();
     if (!n) return "";
+    if (/\bh2d\s*pro\b/.test(n)) return "bambu-h2d-pro";
+    const model = n.match(/\b(a2l|p2s|p3c|h2s|x2d)\b/);
+    if (model) return "bambu-" + model[1];
     if (/\bh2d\b/.test(n)) return "bambu-h2d";
     if (/\bh2c\b/.test(n)) return "bambu-h2c";
     if (/\bh3c\b/.test(n)) return "bambu-h3c";
@@ -16115,7 +16298,7 @@
         <td><span data-bed-map-source>${esc(sourceLabel)}</span></td>
         <td>
           <div class="slicer-bedmap-actions">
-            <button class="btn small" type="button" data-bed-map-action="edit">Edit</button>
+            <button class="btn small" type="button" data-bed-map-action="edit">Redigér</button>
             <button class="btn small danger" type="button" data-bed-map-action="delete">Slet</button>
           </div>
         </td>
@@ -16151,6 +16334,7 @@
     if (row) {
       refreshSlicerBedMapRowValues(row);
       state.slicerBedMapHiddenNames.delete(normalizedName);
+      filterBedModels(normalizedName.replace(/\s+\d+\.\d+ nozzle$/i,""));
     }
     return row;
   }
@@ -16289,8 +16473,22 @@
       row.remove();
       state.slicerBedMapHiddenNames.add(name);
       ensureSlicerBedMapEmptyState();
+      filterBedModels();
       showStatus(els.slicerSettingsStatus, `Fjernet: ${name}. Husk at gemme mapping.`, "ok");
     }
+  }
+
+  function filterBedModels(preferred) {
+    const select = document.getElementById("bedModelFilter");
+    const rows = [...els.slicerBedMapTableBody.querySelectorAll("tr[data-bed-map-name]")];
+    const label = row => getSlicerBedMapRowName(row).replace(/\s+\d+\.\d+ nozzle$/i,"");
+    const models = [...new Set(rows.map(label))];
+    const current = preferred ?? select.value;
+    select.replaceChildren(...models.map(name => new Option(name,name)), new Option("Alle profiler","*"));
+    select.value = current === "*" || models.includes(current) ? current : (models[0] || "*");
+    const refresh = () => rows.forEach(row => row.classList.toggle("hidden", select.value !== "*" && label(row) !== select.value));
+    select.onchange = refresh;
+    refresh();
   }
 
   function renderSlicerBedMapRows(printers, detectedBeds, mappedBeds, hiddenNames = []) {
@@ -16318,10 +16516,11 @@
       .map((name) => {
         const mapped = pickSliceBedByProfileName(mappedBeds, name);
         const detected = pickSliceBedByProfileName(detectedBeds, name);
-        const active = mapped || detected;
+        const preset = bedMapPresetByKey(guessBedMapModelKeyFromPrinterName(name));
+        const active = mapped || detected || preset;
         const widthMm = active ? Number(active.width_mm || 0) : 0;
         const depthMm = active ? Number(active.depth_mm || 0) : 0;
-        const sourceLabel = mapped ? "Indstillinger" : (detected ? "Profil" : "-");
+        const sourceLabel = mapped ? "Indstillinger" : detected ? "Profil" : preset ? "Standard" : "-";
         return buildSlicerBedMapRowHtml(name, {
           brandKey: "bambu-lab",
           modelKey: guessBedMapModelKey(name, widthMm, depthMm),
@@ -16336,6 +16535,7 @@
     rows.forEach((row) => {
       refreshSlicerBedMapRowValues(row);
     });
+    filterBedModels();
   }
 
   function collectSlicerBedMapFromTable() {
@@ -16349,7 +16549,8 @@
       visibleNames.add(name);
       const width = clampSliceBedSizeMm(row.dataset.bedMapWidthMm || 0, 0);
       const depth = clampSliceBedSizeMm(row.dataset.bedMapDepthMm || 0, 0);
-      if (width > 0 && depth > 0) {
+      // Do not turn inherited sizes into permanent overrides on save.
+      if (width > 0 && depth > 0 && !["Profil","Standard"].includes(row.dataset.bedMapSource)) {
         printer_bed_map[name] = { width_mm: width, depth_mm: depth };
       }
       state.slicerBedMapHiddenNames.delete(name);
@@ -16410,14 +16611,10 @@
     renderSlicerBedMapRows(printerNames, detectedBeds, mappedBeds, hiddenNames);
 
     if (els.slicerEffectiveInfo) {
-      const lines = [
-        `Effektiv config: ${String(effective.config_path || "(ingen)")}`,
-        `Effektiv settings: ${String(effective.load_settings || "(auto)")}`,
-        `Effektiv filament: ${String(effective.load_filaments || "(auto)")}`,
-        `Printer-mapping: ${String(Object.keys(mappedBeds).length)}`,
-        `Skjult i tabel: ${String(hiddenNames.length)}`,
-      ];
-      els.slicerEffectiveInfo.textContent = lines.join(" | ");
+      const custom = !!(effective.config_path || effective.load_settings || effective.load_filaments);
+      els.slicerEffectiveInfo.textContent = custom
+        ? "Der er valgt en fælles konfiguration. Gennemgå de avancerede profilfiler, hvis dine valg afviger."
+        : "Standardprofiler er aktive. Der kræves ingen upload.";
     }
   }
 
@@ -17921,7 +18118,7 @@
           modelUrl,
           (geometry) => {
             geometry.computeVertexNormals();
-            const material = new THREE.MeshStandardMaterial({ color: 0x8ec5ff, metalness: 0.15, roughness: 0.75 });
+            const material = new THREE.MeshStandardMaterial({ color: 0xff6832, metalness: 0.15, roughness: 0.75 });
             const mesh = new THREE.Mesh(geometry, material);
             resolve(mesh);
           },
@@ -18237,6 +18434,7 @@
   }
 
   function bindEvents() {
+    bindLibrary();
     if (els.sidebarNav) {
       els.sidebarNav.addEventListener("click", async (event) => {
         const btn = event.target.closest(".nav-item[data-tab]");
@@ -19057,6 +19255,7 @@
     }
     if (els.sliceFilamentProfileSelect) {
       els.sliceFilamentProfileSelect.addEventListener("change", () => {
+        syncPrimaryColor(true);
         loadSliceProcessSettings(true).catch((err) => {
           showStatus(els.sliceProcessSettingsStatus, err.message || "Kunne ikke hente process settings", "error");
         });
@@ -19235,6 +19434,7 @@
         }
       });
     }
+    bindStudio();
     bindGeometry();
     bindObjects();
     bindPrinter();
@@ -19244,6 +19444,18 @@
       try { exportAms(); } catch (err) { showStatus(els.sliceModalStatus, err.message, "error"); }
     };
     plateEl("plateAdd").addEventListener("click", addPlateFilament);
+    window.initFilamentLibrary?.({
+      api, load: () => loadSliceProfiles(true, true),
+      selected: () => ({machine:els.slicePrinterSelect.value, name:els.sliceFilamentProfileSelect.value}),
+      choose: name => {
+        applySliceFilamentFilterForSelectedPrinter(name);
+        syncPrimaryColor(true);
+        renderPlate();
+      },
+    });
+    for (const control of [els.sliceNozzleLeftFlowSelect, els.sliceNozzleRightFlowSelect]) {
+      control.addEventListener("change", materialWarnings);
+    }
     plateEl("plateMode").addEventListener("change", renderPlate);
     els.sliceNozzleLeftDiameterSelect.addEventListener("change", () => {
       const variant = printerVariants()[els.sliceNozzleLeftDiameterSelect.value];
@@ -19293,6 +19505,7 @@
         try {
           profiles = selectedSliceProfiles();
           profiles.plate = currentPlate();
+          profiles.filament_color = plateEl("plateFirstColor").querySelector("input").value;
           if (profiles.plate) amsPlan();
           profiles.geometry = geometrySettings();
           profiles.source_plate = sourceNumber();
@@ -20425,19 +20638,6 @@
       els.appOnboardingNavItems.forEach((item) => {
         item.addEventListener("click", () => {
           setAppOnboardingPanel(String(item.dataset.guidePanel || ""));
-        });
-      });
-    }
-    if (els.appOnboardingGuideGifs && els.appOnboardingGuideGifs.length) {
-      els.appOnboardingGuideGifs.forEach((gif) => {
-        ensureAppOnboardingGuideMedia(gif);
-        rememberAppOnboardingGifSrc(gif);
-        gif.addEventListener("error", () => {
-          const fallbackSrc = String(gif.dataset.fallbackSrc || "").trim();
-          if (!fallbackSrc || gif.dataset.fallbackApplied === "1") return;
-          gif.dataset.fallbackApplied = "1";
-          gif.dataset.originalSrc = fallbackSrc;
-          gif.src = appOnboardingReplaySrc(fallbackSrc, state.appOnboardingStepToken || Date.now());
         });
       });
     }

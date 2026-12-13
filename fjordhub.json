@@ -4,14 +4,14 @@
   "tagline": "Bibliotek og værktøjer til 3D-filer",
   "description": "Organisér og vis 3D-modeller, administrer prints og integrer med Bambu Studio direkte fra browseren.",
   "icon": "share",
-  "accent": "#8b5cf6",
+  "accent": "#ff6735",
   "container_name": "fjord3d",
   "default_port": 9090,
   "health_path": "/api/health",
   "traefik_prefix": "/share",
   "compose_dir_env": "FJORD3D_DIR",
   "source_url": "https://github.com/qlerup/fjord3d",
-  "icon_url": "https://raw.githubusercontent.com/qlerup/fjord3d/main/static/logos/icons/fjord3D-mark-transparent-512.png?v=brand-20261005",
+  "icon_url": "https://raw.githubusercontent.com/qlerup/fjord3d/main/static/logos/web/android-chrome-512x512.png?v=fjord-20261213",
   "sort_order": 2,
   "setup_steps": [
     {

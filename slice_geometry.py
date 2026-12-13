@@ -37,17 +37,28 @@ def _matrix(node):
     return matrix
 
 
-def plates(path):
+class ProjectError(ValueError):
+    """Import problems with a fixed, user-facing explanation."""
+
+
+def _model_settings(path):
     with zipfile.ZipFile(path) as archive:
         name = "Metadata/model_settings.config"
         if name not in archive.namelist():
-            return []
+            return ET.Element("config")
         if archive.getinfo(name).file_size > 16_000_000:
             raise ValueError("For store pladedata.")
         raw = archive.read(name)
         if b"<!DOCTYPE" in raw or b"\0" in raw:
             raise ValueError("Ugyldig 3MF XML.")
-        config = ET.fromstring(raw)
+        return ET.fromstring(raw)
+
+
+def plates(path):
+    return _groups(_model_settings(path))
+
+
+def _groups(config):
     def metadata(node):
         return {entry.get("key"): entry.get("value") for entry in node.findall("metadata")}
     result = []
@@ -62,7 +73,8 @@ def plates(path):
 
 
 def project_mesh(path, paint=None, plate=1):
-    groups = plates(path)
+    config = _model_settings(path)
+    groups = _groups(config)
     if type(plate) is not int or not 1 <= plate <= max(1, len(groups)):
         raise ValueError("Ugyldig plade.")
     members = groups[plate-1]["members"] if groups else None
@@ -92,18 +104,18 @@ def project_mesh(path, paint=None, plate=1):
                 documents[name] = root, objects
             return documents[name]
 
-        materials = {}
-        if paint is not None and "Metadata/model_settings.config" in archive.namelist():
-            info = archive.getinfo("Metadata/model_settings.config")
-            if info.file_size < 8_000_000:
-                raw = archive.read(info)
-                if b"<!DOCTYPE" not in raw and b"\0" not in raw:
-                    for part in ET.fromstring(raw).findall("object"):
-                        node = part.find("metadata[@key='extruder']")
-                        if node is not None:
-                            materials[part.get("id")] = int(node.get("value", "1"))
+        settings = {obj.get("id"): obj for obj in config.findall("object")}
 
-        def visit(item, parent, matrix, depth, color=1):
+        def extruder(node, default):
+            material = node.find("metadata[@key='extruder']")
+            if material is None or paint is None:
+                return default
+            value = int(material.get("value", "0"))
+            if value < 0:
+                raise ProjectError("Ugyldigt filamentnummer i 3MF-projektet.")
+            return value or default
+
+        def visit(item, parent, matrix, depth, color=1, volumes=None):
             nonlocal remaining, visits
             visits += 1
             if depth > 24 or visits > 4096:
@@ -114,10 +126,21 @@ def project_mesh(path, paint=None, plate=1):
             if obj is None:
                 raise ValueError("Manglende 3MF-objekt.")
             placement = matrix @ _matrix(item)
-            if depth == 0:
-                color = materials.get(item.get("objectid"), 1)
+            oid = item.get("objectid")
+            if depth == 0 and oid in settings:
+                color = extruder(settings[oid], 1)
+                volumes = {}
+                for part in settings[oid].findall("part"):
+                    subtype = part.get("subtype") or part.get("sub_type") or "normal_part"
+                    if subtype != "normal_part":
+                        raise ProjectError(
+                            "Pladen har negative dele, modifikatorer eller støttevolumener. "
+                            "Brug Bambu Studio, så de ikke bliver printet som massive dele.")
+                    volumes[part.get("id")] = extruder(part, color)
+            if volumes:
+                color = volumes.get(oid, color)
             for child in obj.findall("{*}components/{*}component"):
-                visit(child, name, placement, depth + 1, color)
+                visit(child, name, placement, depth + 1, color, volumes)
             mesh = obj.find("{*}mesh")
             if mesh is None:
                 return
@@ -139,8 +162,12 @@ def project_mesh(path, paint=None, plate=1):
                     value = color
                     if code in ("4", "8"):
                         value = int(code) // 4
-                    elif len(code) == 2 and code[1] == "C" and code[0] in "0123456":
-                        value = 3 + int(code[0])
+                    elif len(code) == 2 and code[1] == "C" and code[0] in "0123456789ABCDEF":
+                        value = 3 + int(code[0], 16)
+                    elif code not in ("", "0"):
+                        raise ProjectError(
+                            "Pladen har detaljeret farvemaling, som ikke kan overføres til hele trekanter. "
+                            "Brug Bambu Studio for at bevare farverne.")
                     if value > 1:
                         paint[str(first + index)] = value
             piece = trimesh.Trimesh(v, f, process=False)
@@ -159,7 +186,7 @@ def project_mesh(path, paint=None, plate=1):
             if members is not None and (oid, index) not in members:
                 continue
             seen.add((oid, index))
-            if item.get("printable", "1") not in {"0", "false"}:
+            if item.get("printable", "1").lower() not in {"0", "false"}:
                 visit(item, main, np.diag([scale, scale, scale, 1]), 0)
     if members and not members.issubset(seen):
         raise ValueError("Ukendt objekt på pladen. Kontrollér 3MF-projektet.")

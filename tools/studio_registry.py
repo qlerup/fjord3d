@@ -1,4 +1,4 @@
-"""Regenerate the pinned Studio FFF process registry. No compiler required."""
+"""Regenerate the pinned Studio FFF process and filament registries."""
 import hashlib
 import json
 import re
@@ -36,8 +36,43 @@ def source(filename):
     return data.decode("utf-8")
 
 
-def generate():
-    preset, config = map(source, HASHES)
+def filament_registry(preset, config):
+    def names(body):
+        return set(re.findall(r'"(\w+)"', re.sub(r"//.*|/\*.*?\*/", "", body)))
+
+    keys = names(preset.split("s_Preset_filament_options {")[1].split("};")[0])
+    variants = names(config.split("filament_options_with_variant = {")[1].split("};")[0])
+    entries = {k: (kind, body) for k, kind, body in re.findall(
+        r'add\("(\w+)",\s*co(\w+)\)(.*?)(?=\badd\(")', config, re.S)}
+    result = {}
+    for key in keys:
+        # Studio creates retraction and overhang overrides from printer options.
+        base = key if key in entries else key.removeprefix("filament_")
+        kind, block = entries[base]
+        item = dict(kind=kind, variant=key in variants)
+        if base != key or "def->nullable = true" in block:
+            item["nullable"] = True
+        label = re.search(r'def->label\s*=\s*L\("([^"]+)"', block)
+        if label:
+            item["label"] = label[1]
+        for bound, number in re.findall(r'def->(min|max)\s*=\s*(-?[\d.]+)', block):
+            item[bound] = float(number)
+        if kind == "Enums":
+            item["choices"] = re.findall(r'enum_values\.(?:emplace|push)_back\("([^"]+)"', block)
+            # The editor may display "100%" while the serialized value is "95%".
+            enum = re.search(r'def->enum_keys_map\s*=\s*&ConfigOptionEnum<(\w+)>', block)
+            if enum:
+                mapping = re.search(r's_keys_map_' + enum[1] + r'\s*=\s*\{(.*?)\};', config, re.S)
+                stored = re.findall(r'\{\s*"([^"]+)"\s*,', mapping[1]) if mapping else []
+                if stored:
+                    item["choices"] = stored
+            assert item["choices"], key
+        result[key] = item
+    assert len(result) == 155 and len(variants) == 45 and variants <= keys
+    return json.dumps(dict(version=TAG, filament=result), sort_keys=True, separators=(",", ":")) + "\n"
+
+
+def generate(preset, config):
     body = preset.split("s_Preset_print_options {")[1].split("};")[0]
     keys = set(re.findall(r'"(\w+)"', re.sub(r"//.*", "", body)))
     result = {}
@@ -66,10 +101,12 @@ def generate():
 
 
 if __name__ == "__main__":
-    target = Path(__file__).resolve().parents[1] / "studio-process.json"
-    content = generate()
-    if "--check" in sys.argv:
-        if target.read_text() != content:
-            raise SystemExit("Studio registry is out of date")
-    else:
-        target.write_text(content, encoding="utf-8")
+    sources = list(map(source, HASHES))
+    for filename, build in (("studio-process.json", generate), ("studio-filament.json", filament_registry)):
+        target = Path(__file__).resolve().parents[1] / filename
+        content = build(*sources)
+        if "--check" in sys.argv:
+            if target.read_text(encoding="utf-8") != content:
+                raise SystemExit(f"{filename} is out of date")
+        else:
+            target.write_text(content, encoding="utf-8")

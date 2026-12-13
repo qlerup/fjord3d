@@ -1,9 +1,15 @@
-﻿{% extends "base.html" %}
+{% extends "base.html" %}
 {% block title %}Setup  -  Fjord3D{% endblock %}
 {% block body %}
 <div class="center-screen">
+  <aside class="auth-art" aria-hidden="true">
+    <canvas id="relief"></canvas>
+    <div class="auth-mark">{{ brand() }}</div>
+    <div class="auth-caption" data-i18n-ignore><span>FJORD  /  01</span><span>Ø128 &nbsp; × &nbsp; 184 MM</span></div>
+  </aside>
+  <script defer src="{{ url_for('static', filename='relief.js', v=app_build) }}"></script>
   <form class="login-card" method="post">
-    <img class="auth-logo" src="{{ url_for('static', filename='logos/logos/fjord3D-logo-horizontal-transparent.png', v='brand-20261005') }}" alt="Fjord3D">
+    {{ brand() }}
     <h1>Første opsætning</h1>
     <p class="hint">Opret den første admin-konto.</p>
     {% if error %}<div class="status error">{{ error }}</div>{% endif %}

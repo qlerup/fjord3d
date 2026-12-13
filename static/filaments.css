@@ -1,0 +1,109 @@
+/* Filament library and profile picker */
+.material-overview, .material-head, .material-head>div, .material-summary, .material-actions {
+  display:flex; align-items:center; gap:12px;
+}
+.material-overview {flex-wrap:wrap}
+.legacy-profiles>summary {font-weight:650; cursor:pointer}
+.legacy-profiles[open]>summary {margin-bottom:14px}
+#editFilaments {margin-left:auto; color:var(--accent-2); border:0; background:#fff1eb}
+.material-primary {display:grid; grid-template-columns:38px minmax(0,1fr); align-items:center; gap:8px; min-width:0}
+#plateFirstColor {display:block; position:relative; border:1px solid var(--line); background:white; border-radius:8px}
+#plateFirstColor input {display:block; width:100%; height:36px; border:0; padding:4px; background:none; cursor:pointer}
+#plateFirstColor input::-webkit-color-swatch-wrapper {padding:0}
+#plateFirstColor input::-webkit-color-swatch {border:1px solid #0001; border-radius:5px}
+#plateFirstColor input::-moz-color-swatch {border:1px solid #0001; border-radius:5px}
+#filamentWarnings,#materialCaution {border-radius:8px; font-size:13px; padding:10px 12px; color:#804513; background:#fff1de}
+#filamentDialog {
+  width:min(940px,96vw); height:min(766px,94dvh); max-height:none; max-width:none;
+  padding:0; color:var(--text); border:none; border-radius:17px; background:white;
+  box-shadow:0 24px 96px #090f2136; font:14px/1.45 var(--font); overflow:hidden;
+}
+#filamentDialog::backdrop {background:#1218238c; backdrop-filter:blur(4px)}
+#filamentDialog[open] {display:grid; grid-template-rows:auto minmax(0,1fr)}
+#filamentDialog [hidden],#filamentWarnings[hidden] {display:none!important}
+#filamentDialog :is(input:not([type=checkbox]),select) {width:100%; height:37px; min-width:0; font-size:14px}
+#filamentDialog input[type=color] {padding:2px; cursor:pointer}
+.material-head {padding:14px 20px; justify-content:space-between; border-bottom:1px solid var(--border)}
+.material-head h2 {margin:0; font-size:19px; line-height:1.2; letter-spacing:-.03em}
+.material-head>div .ui-icon {color:var(--accent); width:23px; height:23px}
+.material-layout {display:grid; grid-template-columns:minmax(245px,33%) minmax(0,1fr); min-height:0}
+.material-list {display:grid; gap:11px; grid-template-rows:auto auto auto minmax(0,1fr) auto; background:#f7f8fa;
+  min-height:0; min-width:0; border-right:1px solid var(--border); padding:18px 15px}
+#materialScope {display:flex; gap:2px; border-radius:9px; background:#e9ecf0; padding:3px}
+#materialScope button {flex:1 0 auto; padding:6px; border:0; background:none; color:var(--quiet); font-size:13px;
+  font-weight:630; border-radius:7px; cursor:pointer}
+#materialScope button[aria-pressed=true] {background:white; color:var(--text); box-shadow:0 1px 3px #16213420}
+#materialScope span {font-weight:480; margin-left:3px; font-variant-numeric:tabular-nums}
+#materialRows,#materialEditor {overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#cdd2db transparent}
+.material-row {display:flex; gap:11px; width:100%; text-align:left; color:var(--text); background:none; padding:10px;
+  font-size:14px; align-items:center; border-radius:8px; border:1px solid transparent; cursor:pointer}
+.material-dot {flex:0 0 15px; height:15px; border-radius:50%; box-shadow:inset 0 0 0 1px #0002,0 0 0 3px white}
+.material-row span+span {min-width:0}
+.material-row strong, .material-row small {display:block; text-overflow:ellipsis; white-space:nowrap; overflow:hidden}
+.material-row strong {font-weight:640}
+.material-row small {color:var(--quiet); margin-top:1px}
+.material-row:hover {background:#edf0f4}
+.material-row[aria-pressed=true] {border-color:#f5beaa; background:#fff0ea; color:var(--accent-2)}
+.material-import {border-top:1px solid var(--border); padding-top:14px}
+.material-import .btn {width:100%; background:#fff}
+.material-import p {margin:9px 0 0; font-size:12px}
+.material-edit {display:grid; min-width:0; min-height:0; grid-template-rows:minmax(0,1fr) auto auto}
+#materialEditor {grid-row:1; padding:22px 24px 10px}
+.material-summary {margin:0 0 22px; gap:18px}
+.material-summary h3 {font-size:clamp(16px,2vw,21px); letter-spacing:-.035em; overflow-wrap:anywhere; margin:0}
+#materialKind {font-weight:620; color:var(--accent-2); font-size:13px}
+#materialReel {
+  width:52px; height:52px; border-radius:50%; flex:none; position:relative;
+  border:3px solid #343943; box-shadow:3px 3px 0 #161c26, 5px 6px 6px #0002;
+  background:radial-gradient(circle,#fff 0 12%,#333944 13% 25%,transparent 26%),
+    repeating-radial-gradient(circle,#0002 0 1px,#fff2 1px 2px,transparent 2px 3px),var(--spool);
+}
+.material-name-field,.material-field {display:grid; gap:5px}
+.material-compat {color:var(--quiet); margin:12px 0 15px; font-size:13px}
+#materialPrinters {display:grid; gap:5px; padding:10px; grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}
+#materialPrinters label {display:flex; gap:7px; align-items:center}
+.material-controls {position:sticky; top:-22px; display:grid; grid-template-columns:1.15fr 1fr; gap:10px;
+  padding:12px 0; background:#fff; z-index:1}
+#filamentDialog summary {cursor:pointer}
+#materialFields details {border-top:1px solid var(--border); padding:13px 0}
+#materialFields summary {font-size:15px; font-weight:680; letter-spacing:-.02em}
+#materialFields summary::marker {color:var(--quiet)}
+.material-field {grid-template-columns:minmax(0,1.45fr) minmax(0,1fr); gap:18px; align-items:center; margin-top:10px}
+.material-field span {overflow-wrap:anywhere}
+#materialStatus {grid-row:2; font-size:13px; padding:10px 20px; background:#edf8f3; color:#17543d; overflow-wrap:anywhere}
+#materialStatus.error {background:#fff0eb; color:#9d2b14}
+.material-actions {grid-row:3; border-top:1px solid var(--border); padding:15px 20px; justify-content:flex-end}
+#materialDelete {margin-right:auto; border:0; color:var(--danger)}
+@media(max-width:720px) {
+  #filamentDialog {width:100vw; height:100dvh; border-radius:0}
+  .material-head {padding:9px 14px}
+  .material-layout {grid-template-columns:1fr; grid-template-rows:auto minmax(0,1fr)}
+  .material-list {grid-template-columns:1.1fr 1fr; grid-template-rows:auto auto auto; padding:10px 12px; gap:7px;
+    border-bottom:1px solid var(--border); border-right:none}
+  #materialRows {display:flex; grid-area:3/1/4/-1; gap:6px; min-height:45px}
+  .material-row {flex:none; padding:6px 8px; background:white; width:auto; max-width:76vw; gap:7px}
+  #materialRows .hint {margin:0}
+  #materialScope button {font-size:12px; padding:4px 2px}
+  .material-import {padding:0; border:0; grid-area:2/2}
+  .material-import .btn {min-height:34px; padding:4px; font-size:12px; gap:5px}
+  .material-import p {display:none}
+  #materialEditor {padding:15px 14px}
+  #materialReel {width:38px; height:38px}
+  .material-summary {margin-bottom:12px; gap:13px}
+  .material-controls {top:-15px; gap:6px}
+  .material-actions {gap:6px; padding:10px 12px max(10px,env(safe-area-inset-bottom))}
+  .material-actions .btn {padding:7px 10px; font-size:13px}
+  #materialStatus {padding:7px 12px}
+}
+@media(max-height:520px) {
+  #filamentDialog {height:100dvh; width:100vw; border-radius:0}
+  .material-layout {display:block; overflow:auto}
+  .material-list {display:grid; grid-template-columns:1fr 1fr; grid-template-rows:auto auto auto; padding:8px}
+  #materialRows {grid-area:3/1/4/-1; display:flex; min-height:60px}
+  .material-import {grid-area:2/2; padding:0; border:0}
+  .material-import p {display:none}
+  .material-row {width:auto; flex:none}
+  .material-edit {display:block}
+  #materialEditor {overflow:visible}
+  .material-controls {position:static}
+}

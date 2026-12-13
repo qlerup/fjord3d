@@ -58,6 +58,7 @@ from functools import lru_cache
 
 import slicer_options
 import slice_materials
+import filament_profiles
 import slice_geometry
 from tracking_providers import TrackingLookupResult, fetch_tracking, normalize_tracking_number
 
@@ -2302,14 +2303,15 @@ def _collect_printer_profile_bed_sizes(profile_root: str = "") -> dict[str, dict
             profile_dirs.append(("discovered", discovered_machine_dir))
 
     beds: dict[str, dict[str, float]] = {}
-    for _source, machine_dir in profile_dirs:
+    for machine_dir in dict.fromkeys(path for _, path in profile_dirs):
         files = _list_slicer_profile_files(machine_dir, {".json"})
         for profile_path in files:
             payload = _read_profile_json_payload(profile_path)
             if not _profile_payload_is_usable(payload, "machine"):
                 continue
 
-            bed_size = _extract_printer_bed_size_mm(payload)
+            effective = slice_materials.machine_settings(profile_path, _read_profile_json_payload)
+            bed_size = _extract_printer_bed_size_mm(effective)
             if not bed_size:
                 continue
 
@@ -3136,7 +3138,10 @@ def _pick_profile_json(
         # Exact Studio selections should not require decoding 2,000 other
         # presets, or fuzzy matching against a different printer variant.
         name = str(requested_name or "").strip()
-        exact_file = profile_dir / (name + ".json")
+        # Studio stores a slash in display names as either a space or a dash.
+        exact_file = profile_dir / (name.replace("/", " ") + ".json")
+        if "/" in name and not exact_file.is_file():
+            exact_file = profile_dir / (name.replace("/", "-") + ".json")
         exact = name and not fallback_first and exact_file.parent == profile_dir
         if exact and exact_file.is_file():
             files = [exact_file]
@@ -3386,7 +3391,7 @@ def _resolve_selected_profile_jsons(
 
     machine_json = ""
     process_json = ""
-    filament_json = ""
+    filament_json = getattr(_slice_context, "filaments", {}).get(filament_profile, "")
 
     strict_machine = bool(str(printer_profile or "").strip()) or not auto_pick_when_blank
     strict_process = bool(str(print_profile or "").strip()) or not auto_pick_when_blank
@@ -3510,14 +3515,18 @@ def _inherited_slicer_profile_path(
     profile_dirs: list[Path],
 ) -> Optional[Path]:
     requested = str(inherits_name or "").strip()
-    if not requested:
+    if not requested or "\\" in requested or ":" in requested:
         return None
 
     filename = requested if requested.lower().endswith(".json") else f"{requested}.json"
+    names = [filename.replace("/", " "), filename.replace("/", "-")] if "/" in filename else [filename]
     for profile_dir in [current_path.parent, *profile_dirs]:
-        candidate = profile_dir / filename
-        if candidate.exists() and candidate.is_file():
-            return candidate
+        for disk_name in names:
+            candidate = profile_dir / disk_name
+            if candidate.is_file():
+                if "/" in requested and (_read_profile_json_payload(candidate) or {}).get("name") != requested:
+                    continue
+                return candidate
 
     for profile_dir in [current_path.parent, *profile_dirs]:
         candidate = _pick_profile_json(profile_dir, requested, fallback_first=False)
@@ -3575,6 +3584,26 @@ def _resolve_effective_slicer_profile_payload(
             parent_payload = _walk(parent_path, depth + 1)
             merged_payload = _deep_merge_process_profile_payload(merged_payload, parent_payload)
 
+        # Studio applies the base, each included template in order, then
+        # the preset itself. The CLI cannot resolve includes after relocation.
+        if normalized_kind == "filament" and isinstance(payload.get("include"), list):
+            for name in payload.pop("include"):
+                if not isinstance(name, str) or not re.fullmatch(r"fdm_filament_template_\w+", name):
+                    raise ValueError("Ugyldig filamentskabelon")
+                template = next((folder / (name + ".json") for folder in profile_dirs
+                                 if (folder / (name + ".json")).is_file()), None)
+                contents = _read_profile_json_payload(template) if template else None
+                if not contents or contents.get("type") != "filament" or contents.get("name") != name:
+                    raise ValueError(f"Mangler filamentskabelon {name}")
+                chain.append(str(template))
+                merged_payload.update({k: v for k, v in contents.items()
+                                       if k not in {"name", "type", "instantiation", "from", "inherits", "include"}})
+        # Studio 02.09.00.89 ships an invalid "V" token in this one override.
+        # Ignore that token, preserving the numeric value from Bambu ASA @base.
+        if (normalized_kind == "filament" and payload.get("name") == "Bambu ASA @BBL X1 0.6 nozzle"
+                and payload.get("textured_plate_temp_initial_layer") == ["V"]
+                and "textured_plate_temp_initial_layer" in merged_payload):
+            payload.pop("textured_plate_temp_initial_layer")
         # Flatten included machine scripts before moving the profile outside BBL.
         if normalized_kind == "machine" and isinstance(payload.get("include"), list):
             for name in payload.pop("include"):
@@ -4421,7 +4450,8 @@ def _build_modern_profile_args(
     explicit_filament_mapping_overrides = _has_explicit_filament_mapping_overrides()
 
     effective_load_settings = str(load_settings_override or "").strip() or _effective_bambustudio_load_settings()
-    effective_load_filaments = _effective_bambustudio_load_filaments()
+    effective_load_filaments = (getattr(_slice_context, "filaments", {}).get(filament_profile)
+                                or _effective_bambustudio_load_filaments())
 
     machine_json = ""
     process_json = ""
@@ -4554,7 +4584,7 @@ def _normalize_slice_nozzle_flow(value: Any) -> str:
     normalized = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
     if normalized == "normal":
         normalized = "standard"
-    return normalized if normalized in {"", "standard", "high_flow"} else ""
+    return normalized if normalized in slice_materials.FLOW_NAMES else ""
 
 
 def _normalize_slice_print_nozzle(value: Any) -> str:
@@ -5105,7 +5135,9 @@ def _build_support_override_load_settings(
         normalized = text.lower().replace("-", "_").replace(" ", "_")
         if normalized in {"standard", "normal"}:
             return "Standard"
-        if normalized in {"high_flow", "highflow"}:
+        if normalized in slice_materials.FLOW_NAMES:
+            return slice_materials.flow_name(normalized)
+        if normalized == "highflow":
             return "High Flow"
         return text
 
@@ -5757,13 +5789,15 @@ def _validate_selected_slice_profiles(
     print_profile: str,
     filament_profile: str,
     overrides: Optional[dict] = None,
+    private: Optional[dict] = None,
 ) -> str:
     machine_json, process_json, filament_json = _resolve_selected_profile_jsons(
         executable,
         printer_profile,
         print_profile,
-        filament_profile,
+        "" if private else filament_profile,
         prefer_uploaded=False,
+        auto_pick_when_blank=not bool(private),
     )
 
     if printer_profile and not machine_json:
@@ -5774,7 +5808,7 @@ def _validate_selected_slice_profiles(
             return f'Printprofil "{print_profile}" findes ikke eller er ikke kompatibel med printer "{printer_profile}".'
         return f'Printprofil "{print_profile}" blev ikke fundet.'
 
-    if filament_profile and not filament_json:
+    if not private and filament_profile and not filament_json:
         if printer_profile and print_profile:
             return (
                 f'Filamentprofil "{filament_profile}" findes ikke eller er ikke kompatibel med '
@@ -5786,6 +5820,13 @@ def _validate_selected_slice_profiles(
             return f'Filamentprofil "{filament_profile}" findes ikke eller er ikke kompatibel med printprofil "{print_profile}".'
         return f'Filamentprofil "{filament_profile}" blev ikke fundet.'
 
+    if overrides and _slice_printer_uses_dual_nozzle(printer_profile):
+        side = str(overrides.get("print_extruder_id", ""))
+        if side in {"1", "2"}:
+            profile = private or (_read_profile_json_payload(Path(filament_json)) if filament_json else {})
+            if not slice_materials.printable_mask(profile or {}) & int(side):
+                allowed = "højre" if side == "1" else "venstre"
+                return f"Filamentprofilen understøtter kun {allowed} ekstruder på denne printer."
     if overrides:
         if not process_json:
             return "Vælg en printprofil for at ændre procesindstillinger."
@@ -6213,17 +6254,18 @@ def _slice_machine_catalog(data):
     return slice_materials.catalog(Path(root), data, _read_profile_json_payload) if root else {}
 
 
-def _prepare_plate(body, source, printer, process, filament, overrides):
+def _prepare_plate(body, source, printer, process, filament, overrides, private=None):
     request_plate = body.get("plate")
     if request_plate is None:
         return None
     if body.get("print_nozzle"):
         raise ValueError("Ved flere filamenter vælges dyser via filamenterne.")
     profiles = _read_bambustudio_profiles()
-    plan = slice_materials.prepare(request_plate, printer, _slice_machine_catalog(profiles),
-                                   filament, process, overrides)
+    catalog = filament_profiles.extend(_slice_machine_catalog(profiles),
+                                       (filament_profiles.describe(p) for p in (private or {}).values()))
+    plan = slice_materials.prepare(request_plate, printer, catalog, filament, process, overrides)
     exe = _resolve_bambustudio_executable()
-    machine_path, _, _ = _resolve_selected_profile_jsons(exe, printer, process, filament)
+    machine_path, _, _ = _resolve_selected_profile_jsons(exe, printer, process, "", auto_pick_when_blank=False)
     machine = _read_profile_json_payload(Path(machine_path))
     if not machine:
         raise ValueError("Printerprofilen kunne ikke læses.")
@@ -6236,6 +6278,12 @@ def _prepare_plate(body, source, printer, process, filament, overrides):
             default = right
         if not request_plate["rows"][i].get("flow"):
             item["flow"] = default or "standard"
+        variant = catalog[item["machine"]]
+        item["supported_flows"] = variant["flows"]
+        available = variant["filament_flows"].get(item["profile"])
+        if available and item["flow"] not in available:
+            raise ValueError(f'F{i+1} understøtter ikke {slice_materials.flow_name(item["flow"])}.')
+    plan.update(printer=printer, process=process)
     slice_materials.routing(plan, machine)
     if not plan["roles"] and not plan.get("paint"):
         extra = []
@@ -6248,13 +6296,20 @@ def _prepare_plate(body, source, printer, process, filament, overrides):
                 if type(fid) is not int or not 0 < fid < 2**63:
                     raise ValueError("Ugyldigt filnummer.")
                 row = conn.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
-                if (not row or not user_can_access_file(current_user, row, "upload")
-                        or not str(row["filename"]).lower().endswith(".stl")):
-                    raise ValueError("Vælg en tilgængelig STL-fil for hvert filament.")
-                if layout:
-                    item["path"] = str(file_disk_path(row).resolve())
+                if not row or not user_can_access_file(current_user, row, "upload"):
+                    raise ValueError("Vælg en tilgængelig fil for hvert filament.")
+                # Copies of a project must use the selected plate's extracted mesh.
+                # Never pass the original project or a client-supplied path to Studio.
+                if fid == source["id"] and str(row["filename"]).lower().endswith(".3mf"):
+                    path = None
+                elif str(row["filename"]).lower().endswith(".stl"):
+                    path = str(file_disk_path(row).resolve())
                 else:
-                    extra.append(str(file_disk_path(row).resolve()))
+                    raise ValueError("Vælg en STL-fil eller en kopi af den valgte plade.")
+                if layout:
+                    item["path"] = path
+                else:
+                    extra.append(path)
         plan["extra"] = extra
     return plan
 
@@ -6266,6 +6321,10 @@ def _slice_material_plate(executable, plan, settings, source, output, manual=Fal
     root = _find_bambu_profile_root(executable)
     filaments = []
     for row in plan["rows"]:
+        private = getattr(_slice_context, "filaments", {}).get(row["profile"])
+        if private:
+            filaments.append(private)
+            continue
         raw = _pick_profile_json(root / "filament", row["profile"], fallback_first=False)
         if not raw:
             raise ValueError("Filamentprofilen findes ikke længere.")
@@ -6492,13 +6551,15 @@ def _slice_stl_to_gcode(
                     break
         except Exception:
             continue
-    if not plate and "high_flow" in (normalized_nozzle_left_flow, normalized_nozzle_right_flow):
+    if not plate and slice_materials.has_special_flow(normalized_nozzle_left_flow, normalized_nozzle_right_flow):
         machine_path, _, _ = _resolve_selected_profile_jsons(
             executable, printer_profile_value, print_profile_value, filament_profile_value)
         cli_override_args = slice_materials.single_flow_args(
             _read_profile_json_payload(Path(machine_path)),
             [normalized_nozzle_left_flow, normalized_nozzle_right_flow],
             2 if resolved_preferred_extruder_id == 2 else 1)
+    if not plate and getattr(_slice_context, "color", ""):
+        cli_override_args.append("--filament-colour=" + _slice_context.color)
     if normalized_support_mode == "off":
         normalized_support_type = ""
         normalized_support_style = ""
@@ -8277,11 +8338,19 @@ def _process_slice_job_payload(payload: Dict[str, Any]) -> None:
     _slice_context.job = (file_id, job_id)
     try:
         with tempfile.TemporaryDirectory(prefix="fjord3d-slice-") as workdir:
+            _slice_context.filaments = {}
+            _slice_context.color = payload.get("filament_color", "")
+            if payload.get("private_filaments"):
+                root = _find_bambu_profile_root(_resolve_bambustudio_executable())
+                _slice_context.filaments = filament_profiles.materialize(
+                    Path(workdir), payload["private_filaments"], root)
             _run_slice_job(payload, file_id, job_id, Path(workdir))
     except Exception as exc:
         _set_file_slice_state(file_id, "error", str(exc), actor=actor, job_id=job_id)
     finally:
         del _slice_context.job
+        _slice_context.__dict__.pop("filaments", None)
+        _slice_context.__dict__.pop("color", None)
         with closing(get_conn()) as conn:
             row = conn.execute("SELECT slice_status FROM files WHERE id=? AND slice_job_id=?",
                                (file_id, job_id)).fetchone()
@@ -8388,6 +8457,13 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
             model = slice_geometry.project_mesh(source_path, plate=payload.get("source_plate", 1))
             source_path = workdir / "import.stl"
             model.export(source_path)
+            plan = payload.get("plate")
+            if plan and "extra" in plan:
+                plan["extra"] = [str(source_path) if path is None else path for path in plan["extra"]]
+                if plan.get("layout"):
+                    for item in plan["layout"]["objects"][1:]:
+                        if item["path"] is None:
+                            item["path"] = str(source_path)
         _, folder_abs = folder_abs_path(folder_path)
         base_name = Path(str(row["filename"] or "model.stl")).stem
         print_file_name = sanitize_filename(f"{base_name}.gcode.3mf")
@@ -8445,7 +8521,8 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
         if not fast_slice and not payload.get("plate"):
             slice_materials.verify_single(output_path, printer_profile, print_profile, filament_profile,
                                           [nozzle_left_flow, nozzle_right_flow],
-                                          int(process_overrides.get("print_extruder_id") or 0))
+                                          int(process_overrides.get("print_extruder_id") or 0),
+                                          payload.get("filament_color", ""))
         # No job can be canceled once it has claimed publication. Canceled
         # and superseded jobs only ever write into their private directory.
         if not _set_file_slice_state(file_id, "publishing", actor=requested_by, job_id=job_id):
@@ -8582,6 +8659,8 @@ def enqueue_slice_job(
     plate: Optional[dict] = None,
     geometry: Optional[dict] = None,
     source_plate: int = 1,
+    private_filaments: Optional[dict] = None,
+    filament_color: str = "",
 ) -> Optional[str]:
     fid = int(file_id)
     job_id = secrets.token_hex(16)
@@ -8612,6 +8691,8 @@ def enqueue_slice_job(
             "plate": plate,
             "geometry": geometry,
             "source_plate": source_plate,
+            "private_filaments": private_filaments,
+            "filament_color": filament_color,
             "file_id": fid,
             "requested_by": str(requested_by or ""),
             "fast_slice": bool(fast_slice),
@@ -9094,8 +9175,8 @@ def _render_triangles_thumbnail(triangles: Any, output_png: Path, *, size_px: in
     safe_size_px = max(96, int(size_px or THUMB_SIZE_PX))
     fig = plt.figure(figsize=(safe_size_px / 100.0, safe_size_px / 100.0), dpi=100)
     ax = fig.add_subplot(111, projection="3d")
-    fig.patch.set_facecolor((0.06, 0.09, 0.13, 1.0))
-    ax.set_facecolor((0.06, 0.09, 0.13, 1.0))
+    fig.patch.set_facecolor("none")
+    ax.set_facecolor("none")
     ax.set_axis_off()
 
     # Directional light similar to viewer; use smoothed per-face normals.
@@ -9132,8 +9213,9 @@ def _render_triangles_thumbnail(triangles: Any, output_png: Path, *, size_px: in
     ax.set_ylim(center[1] - half, center[1] + half)
     ax.set_zlim(center[2] - half, center[2] + half)
     ax.view_init(elev=24, azim=-38)
-    dims = np.maximum(maxs - mins, 1e-6)
-    ax.set_box_aspect((float(dims[0]), float(dims[1]), float(dims[2])))
+    # All three limits have the same span. Applying model dimensions a
+    # second time squashed flat parts and exaggerated the height of tall ones.
+    ax.set_box_aspect((1.0, 1.0, 1.0))
 
     fig.tight_layout(pad=0.0)
     fig.savefig(str(output_png), dpi=100)
@@ -9883,6 +9965,11 @@ def init_db() -> None:
     with closing(get_conn()) as conn:
         conn.executescript(
             """
+            CREATE TABLE IF NOT EXISTS user_filaments (
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL, payload TEXT NOT NULL, revision TEXT NOT NULL,
+                PRIMARY KEY (user_id, name)
+            );
             CREATE TABLE IF NOT EXISTS lan_printers (
                 serial TEXT PRIMARY KEY, model TEXT NOT NULL, config BLOB NOT NULL
             );
@@ -17348,12 +17435,23 @@ def api_files_list():
     if folder and not permission_allows(permission_for_user_folder(current_user, folder), "view"):
         return jsonify({"ok": False, "error": "Ingen adgang til mappe"}), 403
 
+    recent = False
     with closing(get_conn()) as conn:
         if folder:
             rows = conn.execute(
                 "SELECT * FROM files WHERE folder_path=? ORDER BY uploaded_at DESC, id DESC",
                 (folder,),
             ).fetchall()
+            # The top-level library has folders only. Keep the existing listing
+            # protocol for ordinary folders, shared links and non-admin accounts.
+            if not rows and current_user.is_admin and request.args.get("recent") == "1":
+                recent = True
+                rows = conn.execute(
+                    "SELECT * FROM files WHERE folder_path LIKE ? ESCAPE '\\' "
+                    "ORDER BY uploaded_at DESC, id DESC LIMIT 24",
+                    (f"{_sql_like_escape(folder)}/%",),
+                ).fetchall()
+                rows = [r for r in rows if not _is_print_ready_project_files_folder_path(r["folder_path"])]
         else:
             rows = conn.execute(
                 "SELECT * FROM files ORDER BY uploaded_at DESC, id DESC LIMIT 1000"
@@ -17387,7 +17485,7 @@ def api_files_list():
 
     zip_jobs = list_zip_jobs_for_folder(folder)
 
-    return jsonify({"ok": True, "folder": folder, "items": items, "zip_jobs": zip_jobs})
+    return jsonify({"ok": True, "folder": folder, "items": items, "zip_jobs": zip_jobs, "recent": recent})
 
 
 def _sql_like_escape(value: str) -> str:
@@ -17559,7 +17657,78 @@ def api_file_content(file_id: int):
     return send_file(path, mimetype=mimetype, as_attachment=False)
 
 
-def _import_studio_project(path, plate=1):
+def _studio_plate_materials(path, plate, raw, machines, machine):
+    """Resolve only the chosen plate's palette. Reject lossy substitutions."""
+    error = slice_geometry.ProjectError
+    materials = raw.get("filament_settings_id")
+    colors = raw.get("filament_colour")
+    volumes = raw.get("filament_volume_map", [])
+    sizes = raw.get("filament_diameter_map", [])
+    if not all(isinstance(v, list) for v in (materials, colors, volumes, sizes)) or not materials:
+        raise error("3MF-projektet mangler filamentprofiler eller farver. Vælg materialer manuelt.")
+
+    paint = {}
+    mesh = slice_geometry.project_mesh(path, paint, plate)
+    faces = set(paint.values())
+    if len(paint) < len(mesh.faces):
+        faces.add(1)
+    roles = {}
+    for key in slice_materials.ROLES:
+        value = str(raw.get(key, 0))
+        if not re.fullmatch(r"[0-9]{1,3}", value):
+            raise error("Ugyldig filamentfordeling i 3MF-projektet.")
+        roles[key] = int(value)
+    assigned = {n for n in roles.values() if n}
+    if len(faces) > 1 and assigned:
+        raise error("Pladen kombinerer malede flader og særskilte filamentopgaver. Brug Bambu Studio for at bevare begge.")
+    if assigned:
+        default = min(faces)
+        roles = {k: v or default for k, v in roles.items()}
+        used = sorted(set(roles.values()))
+    else:
+        used = sorted(faces)
+    if not used or len(used) > min(9, machine["capacity"]) or max(used) > len(materials):
+        raise error("Pladens filamenter passer ikke til printeren eller projektets palette.")
+    remap = {n: i for i, n in enumerate(used, 1)}
+    if assigned:
+        roles = {k: remap[n] for k, n in roles.items()}
+        paint = {}
+    else:
+        roles = {}
+        paint = {face: remap[n] for face, n in paint.items() if remap[n] > 1}
+        if len(paint) > 250000:
+            raise error("Pladen har mere end 250.000 malede trekanter.")
+
+    variants = {m["diameter"]: name for name, m in machines.items() if m["model"] == machine["model"]}
+    rows = []
+    for n in used:
+        i = n - 1
+        size = str(sizes[i]) if i < len(sizes) else machine["diameter"]
+        variant = machines.get(variants.get(size))
+        profile = materials[i]
+        if not isinstance(profile, str) or not variant or profile not in variant["filaments"]:
+            raise error(f"F{n} mangler en kompatibel filamentprofil. Importér profilen eller vælg materialet manuelt.")
+        if i >= len(colors) or not isinstance(colors[i], str) or not re.fullmatch("#[0-9a-fA-F]{6}", colors[i]):
+            raise error(f"F{n} har ingen gyldig filamentfarve.")
+        flow = slice_materials.FLOW_IDS.get(str(volumes[i])) if i < len(volumes) else "standard"
+        flows = variant.get("filament_flows", {}).get(profile, [])
+        dual = len(variant.get("limits", [])) == 2
+        sides = variant.get("filament_sides", {}).get(profile, 3)
+        mask = (2 if rows else 1) if dual and len(used) > 1 else 3
+        supported = variant.get("flows", [])
+        if (not flow or (flows and flow not in flows) or not sides & mask or
+                (supported and not any(flow in group and sides & mask & (1 << side)
+                                       for side, group in enumerate(supported)))):
+            raise error(f"F{n} passer ikke til den valgte dyse og flowtype.")
+        if rows and size != rows[0]["diameter"] and not (variant.get("mixed") and machine.get("mixed")):
+            raise error("Printeren understøtter ikke pladens kombination af dysestørrelser.")
+        if rows and variant.get("limits") == [1] and flow != rows[0]["flow"]:
+            raise error("Alle filamenter på den samme dyse skal bruge samme flowtype.")
+        rows.append(dict(profile=profile, color=colors[i], diameter=size, flow=flow))
+    return variants[rows[0]["diameter"]], rows, paint, roles
+
+
+def _import_studio_project(path, plate=1, private=()):
     # Accept only references to installed presets and scalar process fields.
     # No uploaded machine commands, archive paths or action scripts.
     with zipfile.ZipFile(path) as archive:
@@ -17569,31 +17738,23 @@ def _import_studio_project(path, plate=1):
         raw = json.loads(archive.read(name))
     if not isinstance(raw, dict) or not isinstance(raw.get("printer_settings_id"), str):
         return {}
-    machines = _slice_machine_catalog(_read_bambustudio_profiles())
+    machines = filament_profiles.extend(_slice_machine_catalog(_read_bambustudio_profiles()), private)
     printer = raw["printer_settings_id"]
     machine = machines.get(printer)
     if not machine:
         return {}
+    printer, rows, paint, roles = _studio_plate_materials(path, plate, raw, machines, machine)
+    changed_diameter = printer != raw["printer_settings_id"]
+    machine = machines[printer]
     process = raw.get("print_settings_id")
+    warning = ""
     if process not in machine["processes"]:
         process = machine["process"]
-    colors = raw.get("filament_colour", [])
-    volumes = raw.get("filament_volume_map", [])
-    materials = raw.get("filament_settings_id", [])
-    if not isinstance(volumes, list):
-        volumes = []
-    if not isinstance(colors, list) or not isinstance(materials, list):
-        return {}
-    rows = []
-    for i, profile in enumerate(materials[:9]):
-        variant = next((v for v in machines.values()
-                        if v["model"] == machine["model"] and profile in v["filaments"]), None)
-        if (not variant or i >= len(colors) or not isinstance(colors[i], str)
-                or not re.fullmatch("#[0-9a-fA-F]{6}", colors[i])):
-            break
-        high = i < len(volumes) and str(volumes[i]) == "1"
-        rows.append(dict(profile=profile, color=colors[i], diameter=variant["diameter"],
-                         flow="high_flow" if high else "standard"))
+        warning = "Printprofilen blev ikke fundet. Kontrollér den valgte standardprofil."
+    if changed_diameter:
+        # Process values from a different nozzle can damage the result.
+        warning = "Pladen bruger en anden dysestørrelse. Kontrollér den tilhørende standardprofil."
+        raw = {}
     settings = {k: v for k, v in raw.items() if k in slicer_options.EDITABLE and k != "process_notes"
                 and isinstance(v, (int, float, str, bool))}
     supplied = set(settings)
@@ -17608,18 +17769,8 @@ def _import_studio_project(path, plate=1):
         except ValueError:
             continue
         overrides[key] = value
-    paint = {}
-    if 1 < len(rows) <= machine["capacity"] and rows[0]["diameter"] == machine["diameter"]:
-        mesh = slice_geometry.project_mesh(path, paint, plate)
-        # A plate can reference a non-contiguous subset of the project palette.
-        used = sorted(set(paint.values()) | ({1} if len(paint) < len(mesh.faces) else set()))
-        if used and max(used) <= len(rows) and rows[used[0]-1]["diameter"] == machine["diameter"]:
-            rows = [rows[n-1] for n in used]
-            remap = {n: i for i, n in enumerate(used, 1)}
-            paint = {face: remap[n] for face, n in paint.items() if remap[n] > 1}
-        if len(paint) > 250000 or set(paint.values()) != set(range(2, len(rows) + 1)):
-            paint = {}
-    return dict(printer=printer, process=process, rows=rows, paint=paint, settings=overrides)
+    return dict(printer=printer, process=process, rows=rows, paint=paint, roles=roles,
+                settings=overrides, warning=warning)
 
 
 @app.get("/api/files/<int:file_id>/slice-preview/<kind>")
@@ -17638,7 +17789,9 @@ def api_slice_preview(file_id, kind):
                                             for g in slice_geometry.plates(path)])
         plate = int(request.args.get("plate", 1))
         if kind == "project":
-            return jsonify(ok=True, project=_import_studio_project(path, plate))
+            with closing(get_conn()) as conn:
+                private = filament_profiles.list_profiles(conn, int(current_user.id))
+            return jsonify(ok=True, project=_import_studio_project(path, plate, private))
         if kind == "model":
             data = slice_geometry.project_mesh(path, plate=plate).export(file_type="stl")
             return send_file(io.BytesIO(data), mimetype="model/stl")
@@ -17648,6 +17801,8 @@ def api_slice_preview(file_id, kind):
                 if info.file_size > 128 * 1024 * 1024:
                     return jsonify(ok=False, error="Lagvisning understøtter op til 128 MB G-kode."), 413
                 return send_file(io.BytesIO(archive.read(info)), mimetype="text/plain")
+    except slice_geometry.ProjectError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
     except Exception:
         return jsonify(ok=False, error="3MF-filen kunne ikke forhåndsvises."), 400
     return jsonify(ok=False, error="Ukendt visning."), 404
@@ -18213,14 +18368,17 @@ def api_slice_profiles():
     data = _read_bambustudio_profiles()
     printer_bed_map = _load_slicer_printer_bed_map()
     last_selection = _load_user_slice_selection(int(current_user.id))
+    with closing(get_conn()) as conn:
+        private = filament_profiles.list_profiles(conn, int(current_user.id))
     return jsonify(
         {
             "ok": True,
             "profiles": {
                 "printers": data.get("printers", []),
-                "machines": _slice_machine_catalog(data),
+                "machines": filament_profiles.extend(_slice_machine_catalog(data), private),
                 "print_profiles": data.get("print_profiles", []),
-                "filament_profiles": data.get("filament_profiles", []),
+                "filament_profiles": data.get("filament_profiles", []) + [p["name"] for p in private],
+                "private_filaments": private,
                 "printer_beds": data.get("printer_beds", {}),
                 "printer_bed_map": printer_bed_map,
             },
@@ -18521,6 +18679,16 @@ def api_file_slice(file_id: int):
     if status_now in {"queued", "processing", "publishing"}:
         return jsonify(ok=True, queued=True, already_running=True, job_id=row["slice_job_id"])
 
+    with closing(get_conn()) as conn:
+        private = filament_profiles.snapshot(conn, int(current_user.id), filament_profile, body.get("plate"))
+    primary = private.get(filament_profile)
+    if primary and printer_profile not in primary["compatible_printers"]:
+        return jsonify(ok=False, error="Din filamentprofil passer ikke til denne printer og dysestørrelse."), 400
+    color = body.get("filament_color", "") if body.get("plate") is None else ""
+    if primary and not color and body.get("plate") is None:
+        color = filament_profiles.describe(primary)["color"]
+    if not isinstance(color, str) or (color and not re.fullmatch(r"#[a-fA-F0-9]{6}", color)):
+        return jsonify(ok=False, error="Vælg en gyldig filamentfarve."), 400
     validation_error = ""
     if not fast_slice:
         try:
@@ -18530,6 +18698,7 @@ def api_file_slice(file_id: int):
                 print_profile,
                 filament_profile,
                 process_overrides,
+                private=primary,
             )
         except Exception as exc:
             validation_error = f"Kunne ikke validere slicer-profiler: {exc}"
@@ -18538,12 +18707,16 @@ def api_file_slice(file_id: int):
         return jsonify({"ok": False, "error": validation_error}), 400
 
     try:
-        plate = _prepare_plate(body, row, printer_profile, print_profile, filament_profile, process_overrides)
-        if not plate and "high_flow" in (nozzle_left_flow, nozzle_right_flow):
-            machine_path, _, _ = _resolve_selected_profile_jsons(
-                _resolve_bambustudio_executable(), printer_profile, print_profile, filament_profile)
-            slice_materials.single_flow_args(_read_profile_json_payload(Path(machine_path)),
-                                             [nozzle_left_flow, nozzle_right_flow], 2 if print_nozzle == "right" else 1)
+        plate = _prepare_plate(body, row, printer_profile, print_profile, filament_profile, process_overrides, private)
+        if not plate and printer_profile and filament_profile:
+            machine_path, _, material_path = _resolve_selected_profile_jsons(
+                _resolve_bambustudio_executable(), printer_profile, print_profile,
+                "" if primary else filament_profile, auto_pick_when_blank=False)
+            selected_flow = nozzle_right_flow if print_nozzle == "right" else nozzle_left_flow
+            slice_materials.require_variant(primary or _read_profile_json_payload(Path(material_path)) or {}, selected_flow)
+            if slice_materials.has_special_flow(nozzle_left_flow, nozzle_right_flow):
+                slice_materials.single_flow_args(_read_profile_json_payload(Path(machine_path)),
+                                                 [nozzle_left_flow, nozzle_right_flow], 2 if print_nozzle == "right" else 1)
         if not plate and printer_profile and nozzle_left_diameter:
             size = re.search(r" (\d+\.\d+) nozzle$", printer_profile)
             if size and (nozzle_left_diameter != size[1] or
@@ -18611,7 +18784,7 @@ def api_file_slice(file_id: int):
     if print_profile:
         profile_details.append(f"print={print_profile}")
     if filament_profile:
-        profile_details.append(f"filament={filament_profile}")
+        profile_details.append("filament=privat" if primary else f"filament={filament_profile}")
     if abs(rotation_x_degrees) >= 1e-6 or abs(rotation_y_degrees) >= 1e-6 or abs(rotation_z_degrees) >= 1e-6:
         profile_details.append(
             f"rotation=({rotation_x_degrees},{rotation_y_degrees},{rotation_z_degrees})deg"
@@ -18672,6 +18845,8 @@ def api_file_slice(file_id: int):
         plate=plate,
         geometry=geometry,
         source_plate=source_plate,
+        private_filaments=private,
+        filament_color=color.upper(),
     )
     return jsonify(
         {
@@ -23798,6 +23973,7 @@ except Exception as exc:
 import sys
 import printer_api
 printer_api.register(sys.modules[__name__])
+filament_profiles.register(sys.modules[__name__])
 
 from hub_session_guard import install as install_hub_session_guard
 app.extensions['hub_session_call'] = lambda *args, **kwargs: _hub_api(*args, **kwargs)

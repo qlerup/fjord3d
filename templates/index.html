@@ -1,5 +1,10 @@
-﻿{% extends "base.html" %}
+{% extends "base.html" %}
 {% block title %}Fjord3D{% endblock %}
+{% block head %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='library.css', v=app_build) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='studio.css', v=app_build) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='filaments.css', v=app_build) }}">
+{% endblock %}
 {% block body %}
 <div id="bootstrap" class="hidden"
      data-username="{{ username }}"
@@ -11,28 +16,28 @@
 
 <div class="app-shell">
   <aside class="sidebar">
-    <div class="logo">
-      <img class="logo-image" src="{{ url_for('static', filename='logos/logos/fjord3D-logo-horizontal-transparent.png', v='brand-20261005') }}" alt="Fjord3D">
-      <div class="logo-sub">By Glerup</div>
-    </div>
-
-    <nav id="sidebarNav" class="nav">
-      <button class="nav-item active" data-tab="files">Mapper</button>
+    <div class="sidebar-brand">{{ brand() }}</div>
+    <nav id="sidebarNav" class="nav" aria-label="Hovedmenu">
+      <div class="nav-heading">Værksted</div>
+      <button class="nav-item active" data-tab="files">{{ icon("library") }}<span>Bibliotek</span></button>
       <button class="nav-item nav-item-with-count" data-tab="print-ready">
-        <span class="nav-item-label">Projekter klar til print</span>
+        {{ icon("printer") }}<span class="nav-item-label">Klar til print</span>
         <span id="printReadyNavBadge" class="nav-count-badge hidden" aria-label="Aktive projekter">0</span>
       </button>
-      <button class="nav-item" data-tab="finished-projects">Færdige projekter</button>
-      <button class="nav-item admin-only" data-tab="settings">Indstillinger</button>
-      <button class="nav-item" data-tab="tracking">Tracking</button>
-      <button class="nav-item admin-only" data-tab="rejected-file-types">Afviste filtyper</button>
+      <button class="nav-item" data-tab="finished-projects">{{ icon("archive") }}<span>Færdige projekter</span></button>
+      <button class="nav-item" data-tab="tracking">{{ icon("truck") }}<span>Forsendelser</span></button>
+      <div class="nav-heading admin-only">Administration</div>
+      <button class="nav-item admin-only" data-tab="rejected-file-types">{{ icon("reject") }}<span>Afviste filtyper</span></button>
+      <button class="nav-item admin-only" data-tab="settings">{{ icon("settings") }}<span>Indstillinger</span></button>
     </nav>
-
     <div class="sidebar-footer">
-      <div class="sidebar-user">Bruger: <strong>{{ username }}</strong></div>
-      <div class="sidebar-links">
-        <button id="profileFooterBtn" class="mini-link mini-link-btn" type="button">Profil</button>
-        <a class="mini-link" href="/logout">Log ud</a>
+      <button id="libraryHelp" type="button" class="nav-item">{{ icon("help") }}<span>Brugervejledning</span></button>
+      <div class="sidebar-account">
+        <button id="profileFooterBtn" type="button" title="Profil" aria-label="Profil">
+          <span class="avatar" data-i18n-ignore>{{ username[:1]|upper }}</span>
+          <span class="sidebar-user"><strong data-i18n-ignore>{{ username }}</strong><small>{% if role == 'admin' %}Administrator{% else %}Min profil{% endif %}</small></span>
+        </button>
+        <a class="icon-btn logout-action" href="/logout" title="Log ud" aria-label="Log ud">{{ icon("exit") }}</a>
       </div>
     </div>
   </aside>
@@ -41,7 +46,10 @@
     <section id="tab-files" class="tab-section">
       <div id="mapperShell" class="mapper-shell panel">
         <div class="mapper-topbar">
-          <h3>Mapper</h3>
+          <div class="library-trail">
+            <button id="folderUpBtn" type="button" class="icon-btn" title="Tilbage" aria-label="Tilbage">{{ icon("back") }}</button>
+            <nav id="folderTrail" aria-label="Mappesti"></nav>
+          </div>
           <div class="mapper-tools">
             <div id="thumbTopStatus" class="upload-top-status hidden" aria-live="polite">
               <div class="upload-top-status-head">
@@ -52,20 +60,22 @@
             </div>
             <div id="mapperSearchWrap" class="mapper-search" role="search">
               <div class="mapper-search-field">
+                {{ icon("search") }}
                 <input
                   id="mapperSearchInput"
                   class="mapper-search-input"
                   type="search"
                   autocomplete="off"
-                  placeholder="Søg filnavn..."
+                  placeholder="Søg i biblioteket"
                   aria-label="Søg filnavn i denne mappe og undermapper"
                 >
-                <button id="mapperSearchClearBtn" class="mapper-search-clear" type="button" title="Ryd søgning" aria-label="Ryd søgning">&#10005;</button>
+                <button id="mapperSearchClearBtn" class="mapper-search-clear" type="button" title="Ryd søgning" aria-label="Ryd søgning">{{ icon("x") }}</button>
+                <kbd aria-hidden="true">Ctrl K</kbd>
               </div>
-              <button id="mapperSearchBtn" class="icon-btn mapper-search-toggle" type="button" title="Søg filer" aria-label="Søg filer" aria-expanded="false">&#128269;</button>
+              <button id="mapperSearchBtn" class="icon-btn mapper-search-toggle" type="button" title="Søg filer" aria-label="Søg filer" aria-expanded="false">{{ icon("search") }}</button>
             </div>
             <div class="menu-wrap">
-              <button id="mapperMenuBtn" class="icon-btn" type="button" title="Mapper menu" aria-haspopup="true" aria-expanded="false" aria-controls="mapperMenu">&#8942;</button>
+              <button id="mapperMenuBtn" class="icon-btn" type="button" title="Mapper menu" aria-haspopup="true" aria-expanded="false" aria-controls="mapperMenu">{{ icon("more") }}</button>
               <div id="mapperMenu" class="mapper-menu hidden" role="menu">
                 <button id="mapperMenuSelect" class="menu-item" type="button" data-mapper-action="select" role="menuitem">Vælg mode</button>
                 <button id="mapperMenuShare" class="menu-item admin-only" type="button" data-mapper-action="share" role="menuitem">Del</button>
@@ -79,16 +89,20 @@
         </div>
 
         <div class="mapper-current-row">
+          <div class="library-title">
+            <h1 id="libraryTitle">Modelbibliotek</h1>
+            <p class="hint" id="libraryMeta"></p>
+          </div>
           <div class="mapper-current-actions">
             <span id="mapperSelectSummary" class="mapper-select-summary hidden" aria-live="polite"></span>
-            <button id="mapperDesktopUploadBtn" class="btn primary mapper-desktop-upload-btn" type="button">Upload</button>
-            <button id="mapperAddLinkBtn" class="btn" type="button">Tilføj link</button>
+            <button id="mapperDesktopUploadBtn" class="btn primary mapper-desktop-upload-btn" type="button">{{ icon("upload") }} Upload</button>
+            <button id="mapperAddLinkBtn" class="btn" type="button" title="Tilføj link" aria-label="Tilføj link">{{ icon("link") }} <span>Tilføj link</span></button>
             <button id="mapperSelectPrintReadyBtn" class="btn primary" type="button">Vælg filer til print</button>
             <button id="mapperSelectClearBtn" class="btn hidden" type="button">Fravælg alle</button>
             <button id="mapperSelectDownloadBtn" class="btn hidden" type="button">Download</button>
             <button id="mapperSelectDeleteBtn" class="btn danger hidden" type="button">Slet</button>
             <button id="mapperSelectExitBtn" class="btn hidden" type="button">Afslut vælg</button>
-            <button id="folderUpBtn" class="btn" type="button">Tilbage</button>
+            <button id="libraryNewFolder" class="btn" type="button" title="Opret mappe" aria-label="Opret mappe">{{ icon("newfolder") }}</button>
           </div>
         </div>
 
@@ -107,8 +121,23 @@
 
         <div id="uploadStatus" class="status hidden"></div>
 
+        <div class="library-section-head" id="foldersHeading">
+          <h2>Mapper</h2><span class="section-count" id="folderCount"></span>
+        </div>
         <div id="folderList" class="folder-browser"></div>
 
+        <div class="library-section-head" id="filesHeading">
+          <h2 id="filesCaption">Filer</h2><span class="section-count" id="fileCount"></span>
+          <div class="library-view" role="group" aria-label="Visning">
+            <select id="librarySort" class="select" aria-label="Sortering">
+              <option value="recent">Nyeste først</option>
+              <option value="name">Navn A–Å</option>
+              <option value="size">Største først</option>
+            </select>
+            <button type="button" data-library-view="grid" title="Gitter" aria-label="Gitter" aria-pressed="true">{{ icon("library") }}</button>
+            <button type="button" data-library-view="list" title="Liste" aria-label="Liste" aria-pressed="false">{{ icon("list") }}</button>
+          </div>
+        </div>
         <div id="fileGrid" class="file-grid"></div>
       </div>
     </section>
@@ -116,8 +145,8 @@
     <div id="fileInfoBackdrop" class="file-info-backdrop hidden"></div>
     <aside id="fileInfoDrawer" class="file-info-drawer hidden" aria-hidden="true">
       <div class="file-info-head">
-        <h3>Fil-info</h3>
-        <button id="closeFileInfoBtn" class="icon-btn" type="button" aria-label="Luk fil-info">&#10005;</button>
+        <h3>Filoplysninger</h3>
+        <button id="closeFileInfoBtn" class="icon-btn" type="button" aria-label="Luk fil-info">{{ icon("x") }}</button>
       </div>
       <div class="file-info-body">
         <div id="fileInfoPreview" class="file-info-preview"></div>
@@ -160,7 +189,7 @@
       </div>
       <div class="file-info-actions">
         <a id="fileInfoDownloadLink" class="btn" href="#" target="_blank" rel="noopener">Download</a>
-        <button id="fileInfoSliceBtn" class="btn hidden admin-only" type="button" disabled>Slice STL / 3MF</button>
+        <button id="fileInfoSliceBtn" class="btn hidden admin-only" type="button" disabled>{{ icon("layers") }} Åbn slicer</button>
         <button id="fileInfoOpen3DBtn" class="btn" type="button">Åbn 3D</button>
       </div>
     </aside>
@@ -169,7 +198,7 @@
       <div class="panel">
         <div class="toolbar">
           <h3>Projekter klar til print</h3>
-          <button id="printReadyRefreshBtn" class="icon-btn" type="button" title="Opdater klar til print" aria-label="Opdater klar til print">&#8635;</button>
+          <button id="printReadyRefreshBtn" class="icon-btn" type="button" title="Opdater klar til print" aria-label="Opdater klar til print">{{ icon("refresh") }}</button>
         </div>
         <p class="hint">Projekter der er markeret klar til produktion.</p>
         <div id="printReadyStatus" class="status hidden"></div>
@@ -182,7 +211,7 @@
       <div class="panel">
         <div class="toolbar">
           <h3>Færdige projekter</h3>
-          <button id="finishedProjectsRefreshBtn" class="icon-btn" type="button" title="Opdater færdige projekter" aria-label="Opdater færdige projekter">&#8635;</button>
+          <button id="finishedProjectsRefreshBtn" class="icon-btn" type="button" title="Opdater færdige projekter" aria-label="Opdater færdige projekter">{{ icon("refresh") }}</button>
         </div>
         <p class="hint">Afsluttede projekter som kan sendes til print igen.</p>
         <div id="finishedProjectsStatus" class="status hidden"></div>
@@ -223,7 +252,7 @@
 
       <div class="panel">
         <div class="toolbar">
-          <h3>Tracking</h3>
+          <h3>Forsendelser</h3>
         </div>
         <table class="table compact tracking-table">
           <thead>
@@ -402,7 +431,7 @@
           <div class="toolbar">
             <h3>Logs</h3>
             <button id="logsClearBtn" class="btn small danger" type="button" title="Ryd aktivitetslog" aria-label="Ryd aktivitetslog">Ryd logs</button>
-            <button id="logsRefreshBtn" class="icon-btn" type="button" title="Opdater logs" aria-label="Opdater logs">&#8635;</button>
+            <button id="logsRefreshBtn" class="icon-btn" type="button" title="Opdater logs" aria-label="Opdater logs">{{ icon("refresh") }}</button>
           </div>
           <p class="hint">Aktivitetslog over uploads, thumbnails, slicing, ZIP-job og sletninger.</p>
           <div id="logsStatus" class="status hidden"></div>
@@ -425,22 +454,29 @@
       <div id="settings-panel-slicer" class="settings-subpanel hidden">
         <div class="panel">
           <div class="toolbar">
-            <h3>Slicer profiler</h3>
-            <button id="slicerRefreshBtn" class="icon-btn" type="button" title="Opdater slicer-profiler" aria-label="Opdater slicer-profiler">&#8635;</button>
+            <h3>Slicerprofiler</h3>
+            <button id="slicerRefreshBtn" class="icon-btn" type="button" title="Opdater slicer-profiler" aria-label="Opdater slicer-profiler">{{ icon("refresh") }}</button>
           </div>
-          <p class="hint">Upload profiler her, så de gemmes i den korrekte profilmappe og bruges automatisk i slicing. Du kan trække og slippe flere filer ad gangen i hvert felt.</p>
+          <p class="hint">Printere, processer og filamenter følger med Bambu Studio. Sliceren vælger kompatible profiler ud fra printeren og dysens størrelse.</p>
+          <div class="material-overview">
+            <button type="button" class="btn primary" id="settingsFilaments">{{ icon("layers") }} Filamentbibliotek</button>
+            <span class="hint" id="settingsMaterialCount">Opret en privat profil fra en standardprofil, eller importér fra Bambu Studio.</span>
+          </div>
           <div id="slicerSettingsStatus" class="status hidden"></div>
           <div id="slicerEffectiveInfo" class="hint">Indlæser slicer-status...</div>
         </div>
 
         <div class="panel">
           <div class="toolbar">
-            <h3>Printer pladestørrelser</h3>
+            <h3>Pladestørrelser</h3>
             <button id="slicerBedMapAddBtn" class="btn small" type="button">Tilføj printer</button>
-            <button id="slicerBedMapSaveBtn" class="btn small primary" type="button">Gem mapping</button>
-            <button id="slicerBedMapResetBtn" class="btn small" type="button">Nulstil mapping</button>
+            <button id="slicerBedMapSaveBtn" class="btn small primary" type="button">Gem mål</button>
+            <button id="slicerBedMapResetBtn" class="btn small" type="button">Nulstil mål</button>
           </div>
-          <p class="hint">Vælg producent/model for auto X/Y. Brug Edit til manuel finjustering af pladestørrelse.</p>
+          <label class="bed-model-filter" for="bedModelFilter">Printermodel
+            <select id="bedModelFilter" class="select"></select>
+          </label>
+          <p class="hint">Pladens mål følger automatisk printerprofilen. Brug Redigér til manuelle mål.</p>
           <table class="table compact">
             <thead>
               <tr>
@@ -459,11 +495,9 @@
           </table>
         </div>
 
-        <div class="panel">
-          <div class="toolbar">
-            <h3>Profil uploads</h3>
-          </div>
-
+        <details class="panel legacy-profiles">
+          <summary>Avanceret · fælles profilfiler</summary>
+          <p class="hint">Filer her er fælles for installationen. Brug filamentbiblioteket til private profiler. Disse filer erstatter ikke de indbyggede standardprofiler.</p>
           <div class="slicer-profile-grid">
             <div class="slicer-profile-card" data-slicer-upload-kind="machine">
               <div class="toolbar">
@@ -549,7 +583,7 @@
               </table>
             </div>
           </div>
-        </div>
+        </details>
       </div>
     </section>
 
@@ -558,7 +592,7 @@
         <div class="toolbar">
           <h3>Afviste filtyper</h3>
           <button id="rejectedFileTypesClearBtn" class="btn small danger" type="button">Ryd log</button>
-          <button id="rejectedFileTypesRefreshBtn" class="icon-btn" type="button" title="Opdater afviste filtyper" aria-label="Opdater afviste filtyper">&#8635;</button>
+          <button id="rejectedFileTypesRefreshBtn" class="icon-btn" type="button" title="Opdater afviste filtyper" aria-label="Opdater afviste filtyper">{{ icon("refresh") }}</button>
         </div>
         <p class="hint">Filtyper som er blevet afvist ved upload eller inde i ZIP-filer.</p>
         <div id="rejectedFileTypesStatus" class="status hidden"></div>
@@ -584,19 +618,19 @@
 <!-- Mobile bottom navigation and sidebar backdrop -->
 <nav id="mobileBottomNav" class="mobile-bottom-nav" aria-label="Mobil menu">
   <button class="mobile-nav-item" data-mobile-action="navigate" type="button" aria-label="Åbn navigation">
-    <span class="mobile-nav-icon" aria-hidden="true">☰</span>
+    <span class="mobile-nav-icon" aria-hidden="true">{{ icon("menu") }}</span>
     <span class="mobile-nav-label">Menu</span>
   </button>
   <button class="mobile-nav-item" data-mobile-action="files" type="button" aria-label="Gå til mapper">
-    <span class="mobile-nav-icon" aria-hidden="true">📂</span>
+    <span class="mobile-nav-icon" aria-hidden="true">{{ icon("library") }}</span>
     <span class="mobile-nav-label">Filer</span>
   </button>
   <button class="mobile-nav-item" data-mobile-action="profile" type="button" aria-label="Åbn profil">
-    <span class="mobile-nav-icon" aria-hidden="true">👤</span>
+    <span class="mobile-nav-icon" aria-hidden="true">{{ icon("user") }}</span>
     <span class="mobile-nav-label">Profil</span>
   </button>
   <button class="mobile-nav-item admin-only" data-mobile-action="settings" type="button" aria-label="Indstillinger">
-    <span class="mobile-nav-icon" aria-hidden="true">⚙️</span>
+    <span class="mobile-nav-icon" aria-hidden="true">{{ icon("settings") }}</span>
     <span class="mobile-nav-label">Indstillinger</span>
   </button>
   
@@ -1101,51 +1135,97 @@
   </div>
 </div>
 
-<div id="sliceModal" class="modal slice-studio-modal hidden">
+<dialog id="filamentDialog" aria-labelledby="materialTitle">
+  <header class="material-head">
+    <div>{{ icon("layers") }}<h2 id="materialTitle">Filamentbibliotek</h2></div>
+    <button type="button" id="materialClose" class="icon-btn" aria-label="Luk filamentbibliotek">{{ icon("x") }}</button>
+  </header>
+  <div class="material-layout">
+    <section class="material-list" aria-label="Filamentprofiler">
+      <select class="select" id="materialMachine" aria-label="Filtrér efter printer og dyse" data-i18n-ignore></select>
+      <input id="materialSearch" type="search" class="input" placeholder="Søg efter filament" aria-label="Søg efter filament">
+      <div id="materialScope">
+        <button type="button" data-material-scope="personal">Mine <span id="materialOwnCount"></span></button>
+        <button type="button" data-material-scope="stock">Standard <span id="materialStockCount"></span></button>
+      </div>
+      <div id="materialRows" data-i18n-ignore></div>
+      <div class="material-import">
+        <input type="file" id="materialFiles" accept=".json,application/json" multiple hidden>
+        <button type="button" class="btn" id="materialImport">{{ icon("upload") }} Importér fra Studio</button>
+        <p class="hint">Vælg en eller flere JSON-filer. Egne profiler gemmes kun på din konto.</p>
+      </div>
+    </section>
+    <section class="material-edit" aria-label="Profilindstillinger">
+      <div id="materialEditor">
+        <div class="material-summary">
+          <div id="materialReel" aria-hidden="true"></div>
+          <div><small id="materialKind"></small><h3 id="materialName" data-i18n-ignore></h3></div>
+        </div>
+        <label class="material-name-field">Profilnavn<input class="input" id="materialRename" maxlength="160" autocomplete="off"></label>
+        <details class="material-compat"><summary id="materialCompatibility"></summary><div id="materialPrinters" data-i18n-ignore></div></details>
+        <div id="materialCaution" hidden></div>
+        <div class="material-controls">
+          <select class="select" id="materialVariant" aria-label="Ekstruder og flowtype" data-i18n-ignore></select>
+          <input type="search" class="input" placeholder="Find indstilling" id="materialFilter" aria-label="Find indstilling">
+        </div>
+        <div id="materialFields"></div>
+      </div>
+      <div id="materialStatus" role="status" hidden></div>
+      <footer class="material-actions">
+        <button type="button" class="btn" id="materialDelete">Slet</button>
+        <button type="button" class="btn" id="materialUse">Vælg</button>
+        <button type="button" class="btn primary" id="materialSave">Gem som ny</button>
+      </footer>
+    </section>
+  </div>
+</dialog>
+<div id="sliceModal" class="modal slice-studio-modal hidden" role="dialog" aria-modal="true" aria-labelledby="sliceModalFileName">
   <div class="modal-backdrop"></div>
   <div class="modal-card slice-modal-card">
     <div class="slice-studio-header">
       <div class="slice-studio-title-wrap">
-        <h3>Slice STL / 3MF</h3>
-        <div class="slice-studio-mode-pills" aria-hidden="true">
-          <span class="slice-studio-pill active">Prepare</span>
-          <span class="slice-studio-pill">Preview</span>
-        </div>
+        <button id="sliceModalCloseBtn" class="studio-back" type="button" aria-label="Tilbage til biblioteket" title="Tilbage til biblioteket">{{ icon("back") }}</button>
+        <span class="studio-name">{{ icon("layers") }} Slicer</span>
+        <span id="sliceModalFileName" data-i18n-ignore></span>
       </div>
-      <button id="sliceModalCloseBtn" class="btn" type="button">Luk</button>
+      <button id="showProcess" type="button" title="Skift printprofil">
+        {{ icon("settings") }} <span id="activeProcess"></span>
+      </button>
     </div>
     <div class="slice-studio-layout">
       <aside class="slice-studio-sidebar">
+        <nav class="workspace-tabs" role="tablist" aria-label="Slicer">
+          {% for key, glyph, tab in [('setup','settings','Opsætning'),('objects','box','Objekter'),('process','layers','Proces'),('printer','wifi','Printer')] %}
+          <button type="button" role="tab" id="tab-{{ key }}-workspace" data-workspace="{{ key }}" aria-controls="{{ key }}-workspace" aria-selected="{{ 'true' if key == 'setup' else 'false' }}">
+            {{ icon(glyph) }}<span>{{ tab }}</span>
+          </button>
+          {% endfor %}
+        </nav>
+        <section class="workspace-panel" role="tabpanel" aria-labelledby="tab-setup-workspace" id="setup-workspace">
+          <div class="hint hidden" id="projectInfo">3MF · Printbare objekter importeres samlet med deres indbyrdes placering. Kun kompatible procesværdier og farver på hele trekanter kan hentes.
+            <label>Plade <select class="select" id="sourcePlate"><option value="1">Plade 1</option></select></label>
+            <button type="button" class="btn small" id="importProject">Hent indstillinger fra 3MF</button>
+          </div>
         <div class="slice-studio-card">
-          <p class="hint">Vælg printer og filamentprofil før slicing.</p>
-          <div id="sliceModalFileName" class="metadata-current-file">-</div>
-        </div>
-
-        <div class="slice-studio-card">
-          <div class="slice-studio-card-title">Printer</div>
+          <div class="slice-studio-card-title">{{ icon("printer") }} Printer</div>
           <div class="slice-modal-grid slice-modal-grid-profiles">
             <div class="slice-modal-field">
-              <label for="slicePrinterSelect">Printer</label>
+              <label class="sr-only" for="slicePrinterSelect">Printermodel</label>
               <select id="slicePrinterSelect" class="select"></select>
             </div>
             <div class="slice-modal-field hidden" aria-hidden="true">
               <label for="slicePrintProfileSelect">Printprofil</label>
               <select id="slicePrintProfileSelect" class="select"></select>
             </div>
-            <div class="slice-modal-field">
-              <label>Pladestørrelse</label>
-              <div class="hint">Styres fra Indstillinger → Slicer → Printer pladestørrelser.</div>
-            </div>
           </div>
         </div>
-
         <div class="slice-studio-card">
-          <div class="slice-studio-card-title">Nozzle</div>
+          <div class="slice-studio-card-title">{{ icon("spool") }} Dyser</div>
           <div class="slice-nozzle-grid">
             <div class="slice-nozzle-col">
-              <div class="slice-nozzle-col-title">Left nozzle</div>
+              <div class="slice-nozzle-col-title">Venstre dyse</div>
               <div class="slice-modal-field">
-                <label for="sliceNozzleLeftDiameterSelect">Nozzle diameter</label>
+                <label for="sliceNozzleLeftDiameterSelect">Diameter</label>
                 <select id="sliceNozzleLeftDiameterSelect" class="select">
                   <option value="">Auto / fra profil</option>
                   <option value="0.2">0.2 mm</option>
@@ -1156,19 +1236,22 @@
                 </select>
               </div>
               <div class="slice-modal-field">
-                <label for="sliceNozzleLeftFlowSelect">Flow type</label>
+                <label for="sliceNozzleLeftFlowSelect">Flow</label>
                 <select id="sliceNozzleLeftFlowSelect" class="select">
                   <option value="">Auto / fra profil</option>
                   <option value="standard">Standard</option>
-                  <option value="high_flow">High flow</option>
+                  <option value="high_flow">High Flow</option>
+                  <option value="e3d_high_flow">E3D High Flow</option>
+                  <option value="tpu_high_flow">TPU High Flow</option>
+                  <option value="tpu285">TPU285</option>
                 </select>
               </div>
             </div>
 
             <div class="slice-nozzle-col">
-              <div class="slice-nozzle-col-title">Right nozzle</div>
+              <div class="slice-nozzle-col-title">Højre dyse</div>
               <div class="slice-modal-field">
-                <label for="sliceNozzleRightDiameterSelect">Nozzle diameter</label>
+                <label for="sliceNozzleRightDiameterSelect">Diameter</label>
                 <select id="sliceNozzleRightDiameterSelect" class="select">
                   <option value="">Auto / fra profil</option>
                   <option value="0.2">0.2 mm</option>
@@ -1179,83 +1262,38 @@
                 </select>
               </div>
               <div class="slice-modal-field">
-                <label for="sliceNozzleRightFlowSelect">Flow type</label>
+                <label for="sliceNozzleRightFlowSelect">Flow</label>
                 <select id="sliceNozzleRightFlowSelect" class="select">
                   <option value="">Auto / fra profil</option>
                   <option value="standard">Standard</option>
-                  <option value="high_flow">High flow</option>
+                  <option value="high_flow">High Flow</option>
+                  <option value="e3d_high_flow">E3D High Flow</option>
+                  <option value="tpu_high_flow">TPU High Flow</option>
+                  <option value="tpu285">TPU285</option>
                 </select>
               </div>
             </div>
           </div>
           <div id="nozzleRack" class="plate-controls hidden"></div>
-          <div id="nozzleFlowNote" class="hint hidden" role="status">Vælg Standard til begge dyser, når du kombinerer to størrelser på H2D. High Flow kræver samme diameter.</div>
-          <div class="hint">Printer- og filamentprofiler tilpasses automatisk til dysens størrelse.</div>
+          <div id="nozzleFlowNote" class="hint hidden" role="status">Flowtypen følger den valgte filamentprofil.</div>
+          <div class="hint">Profilerne følger den valgte diameter.</div>
         </div>
 
         <div class="slice-studio-card">
-          <details class="plate-controls" id="profilesBox"><summary>Egne profiler</summary>
-            <select class="select" id="customProfile"></select>
-            <button type="button" class="btn small" id="profileLoad">Indlæs</button>
-            <button type="button" class="btn small" id="profileSave">Gem som…</button>
-            <button type="button" class="btn small" id="profileDelete">Slet</button>
-            <div class="hint">Gem printer, dyser, filamenter og proces i denne browser. Redigér værdierne og gem med samme navn for at opdatere.</div>
-          </details>
-          <details class="plate-controls" id="lanBox"><summary>Printer på LAN</summary>
-            <select class="select" id="lanSerial"></select>
-            <div id="lanStatus" role="status"></div>
-            <div id="lanSlots"></div>
-            <button type="button" class="btn small" id="lanPlan">Tjek printfil og AMS</button>
-            <div id="lanMapping"></div>
-            <button type="button" class="btn small" id="lanSend" disabled>Send og start print…</button>
-            <details><summary>Par eller fjern printer</summary>
-              <div class="hint">Vælg først modellen under Printer. Brug printerens lokale IP og LAN-kode.</div>
-              <input class="input" id="lanHost" placeholder="IPv4" aria-label="IPv4">
-              <input class="input" id="lanId" placeholder="Serienummer" aria-label="Serienummer">
-              <input class="input" id="lanCode" type="password" placeholder="LAN-kode" aria-label="LAN-kode" autocomplete="new-password">
-              <button type="button" class="btn small" id="lanPair">Par printer</button>
-              <button type="button" class="btn small" id="lanForget">Fjern valgt printer</button>
-            </details>
-            <div class="hint" id="lanMessage" role="status"></div>
-          </details>
-          <details id="sliceGeometry">
-            <summary>Flyt, skalér og spejl</summary>
-            <div class="plate-controls">
-              <label>X fra midten (mm)<input type="number" step="0.1" class="input" id="geoX" value="0"></label>
-              <label>Y fra midten (mm)<input type="number" step="0.1" class="input" id="geoY" value="0"></label>
-              <label>Ens skalering<input id="geoLock" type="checkbox" checked></label>
-              {% for axis in ['X','Y','Z'] %}
-              <label>Skala {{ axis }} (%)<input type="number" min="1" max="1000" step="0.1" class="input" id="geoS{{ axis }}" value="100"></label>
-              <label>Spejl {{ axis }}<input type="checkbox" id="geoM{{ axis }}"></label>
-              {% endfor %}
-              <button id="geoReset" type="button" class="btn small">Nulstil placering og skala</button>
-            </div>
-          </details>
-          <div class="hint hidden" id="projectInfo">3MF · Printbare objekter importeres samlet med deres indbyrdes placering. Kun kompatible procesværdier og farver på hele trekanter kan hentes.
-            <label>Plade <select class="select" id="sourcePlate"><option value="1">Plade 1</option></select></label>
-            <button type="button" class="btn small" id="importProject">Hent indstillinger fra 3MF</button>
+          <div class="slice-studio-card-title">{{ icon("layers") }} Filamenter
+            <button type="button" id="editFilaments" class="btn small">Bibliotek</button>
           </div>
-        </div>
-        <div class="slice-studio-card">
-          <div class="slice-studio-card-title">Projektfilamenter</div>
-          <div class="slice-modal-grid slice-modal-grid-profiles">
-            <div class="slice-modal-field">
-              <label for="sliceFilamentProfileSelect">Filamentprofil</label>
-              <select id="sliceFilamentProfileSelect" class="select"></select>
-            </div>
+          <div class="material-primary">
+            <label id="plateFirstColor" title="Farve til filament 1">
+              <span class="sr-only">Farve til filament 1</span><input type="color" value="#ff6832">
+            </label>
+            <label for="sliceFilamentProfileSelect" class="sr-only">Filamentprofil</label>
+            <select id="sliceFilamentProfileSelect" class="select" data-i18n-ignore></select>
           </div>
-          <details id="objectBox" class="plate-controls"><summary>Objekter på pladen</summary>
-            <label><input type="checkbox" id="useObjects"> Brug objektliste i stedet for farvemaling og opgaver</label>
-            <label>Enkelt filament<select id="objectSide" class="select"><option value="left">Venstre dyse</option><option value="right">Højre dyse</option></select></label>
-            <label><input type="checkbox" id="manualObjects"> Manuel placering fra pladens midte i mm</label>
-            <div class="hint">Ellers placerer Studio automatisk. Tomme felter arver processen. 3D-visningen viser kun kildemodellen. Kontrollér placering i lagvisningen.</div>
-            <div id="objectList"></div>
-            <button type="button" class="btn small" id="addObject">+ Objekt</button>
-          </details>
+          <div id="filamentWarnings" role="status" hidden></div>
           <div id="plateControls" class="plate-controls hidden">
-            <label id="plateFirstColor" class="hidden">Farve 1 <input type="color" value="#2583eb"></label>
             <div id="plateRows"></div>
-            <button type="button" class="btn" id="plateAdd">+ Tilføj filament</button>
+            <button type="button" class="btn" id="plateAdd">{{ icon("plus") }} Tilføj filament</button>
             <div id="plateAssignments" class="hidden">
               <label>Fordeling
                 <select class="select" id="plateMode">
@@ -1289,54 +1327,102 @@
           </div>
         </div>
 
+          <div class="slice-studio-card">
+          <details class="plate-controls" id="profilesBox"><summary>Gemte opsætninger</summary>
+            <select class="select" id="customProfile" data-i18n-ignore></select>
+            <button type="button" class="btn small" id="profileLoad">Indlæs</button>
+            <button type="button" class="btn small" id="profileSave">Gem som…</button>
+            <button type="button" class="btn small" id="profileDelete">Slet</button>
+            <div class="hint">Gem printer, dyser, filamenter og proces i denne browser. Redigér værdierne og gem med samme navn for at opdatere.</div>
+          </details>
+          </div>
+        </section>
+        <section class="workspace-panel hidden" role="tabpanel" aria-labelledby="tab-objects-workspace" id="objects-workspace">
+          <div class="slice-studio-card">
+          <details id="sliceGeometry" open>
+            <summary>Flyt, skalér og spejl</summary>
+            <div class="plate-controls">
+              <label>X fra midten (mm)<input type="number" step="0.1" class="input" id="geoX" value="0"></label>
+              <label>Y fra midten (mm)<input type="number" step="0.1" class="input" id="geoY" value="0"></label>
+              <label>Ens skalering<input id="geoLock" type="checkbox" checked></label>
+              {% for axis in ['X','Y','Z'] %}
+              <label>Skala {{ axis }} (%)<input type="number" min="1" max="1000" step="0.1" class="input" id="geoS{{ axis }}" value="100"></label>
+              <label>Spejl {{ axis }}<input type="checkbox" id="geoM{{ axis }}"></label>
+              {% endfor %}
+              <button id="geoReset" type="button" class="btn small">Nulstil placering og skala</button>
+            </div>
+          </details>
+          </div>
+          <div class="slice-studio-card">
+          <details id="objectBox" class="plate-controls"><summary>Objekter på pladen</summary>
+            <label><input type="checkbox" id="useObjects"> Brug objektliste i stedet for farvemaling og opgaver</label>
+            <label>Enkelt filament<select id="objectSide" class="select"><option value="left">Venstre dyse</option><option value="right">Højre dyse</option></select></label>
+            <label><input type="checkbox" id="manualObjects"> Manuel placering fra pladens midte i mm</label>
+            <div class="hint">Ellers placerer Studio automatisk. Tomme felter arver processen. 3D-visningen viser kun kildemodellen. Kontrollér placering i lagvisningen.</div>
+            <div id="objectList"></div>
+            <button type="button" class="btn small" id="addObject">+ Objekt</button>
+          </details>
+          </div>
+        </section>
+        <section class="workspace-panel hidden" role="tabpanel" aria-labelledby="tab-printer-workspace" id="printer-workspace">
+          <div class="slice-studio-card">
+          <details class="plate-controls" id="lanBox"><summary>Printer på LAN</summary>
+            <select class="select" id="lanSerial"></select>
+            <div id="lanStatus" role="status"></div>
+            <div id="lanSlots"></div>
+            <button type="button" class="btn small" id="lanPlan">Tjek printfil og AMS</button>
+            <div id="lanMapping"></div>
+            <button type="button" class="btn small" id="lanSend" disabled>Send og start print…</button>
+            <details><summary>Par eller fjern printer</summary>
+              <div class="hint">Vælg først modellen under Printer. Brug printerens lokale IP og LAN-kode.</div>
+              <input class="input" id="lanHost" placeholder="IPv4" aria-label="IPv4">
+              <input class="input" id="lanId" placeholder="Serienummer" aria-label="Serienummer">
+              <input class="input" id="lanCode" type="password" placeholder="LAN-kode" aria-label="LAN-kode" autocomplete="new-password">
+              <button type="button" class="btn small" id="lanPair">Par printer</button>
+              <button type="button" class="btn small" id="lanForget">Fjern valgt printer</button>
+            </details>
+            <div class="hint" id="lanMessage" role="status"></div>
+          </details>
+          </div>
+        </section>
+        <section class="workspace-panel hidden" role="tabpanel" aria-labelledby="tab-process-workspace" id="process-workspace">
         <div class="slice-studio-card">
-          <div class="slice-studio-card-title">Process settings (redigér profil)</div>
+          <div class="slice-studio-card-title">{{ icon("layers") }} Proces</div>
           <div class="slice-process-profile-head">
             <label for="sliceProcessProfileSelect">Printprofil</label>
             <select id="sliceProcessProfileSelect" class="select"></select>
           </div>
           <div id="sliceProcessTabBar" class="slice-process-tab-bar" role="tablist" aria-label="Process faner">
-            <button class="slice-process-tab active" type="button" role="tab" aria-selected="true" data-slice-process-tab="quality">Quality</button>
-            <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="strength">Strength</button>
-            <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="speed">Speed</button>
+            <button class="slice-process-tab active" type="button" role="tab" aria-selected="true" data-slice-process-tab="quality">Kvalitet</button>
+            <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="strength">Styrke</button>
+            <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="speed">Hastighed</button>
             <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="support">Support</button>
-            <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="others">Others</button>
+            <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="others">Øvrige</button>
             <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="registry">Register</button>
           </div>
           <div class="slice-process-settings-head">
-            <input id="sliceProcessSettingsSearchInput" class="input" type="search" placeholder="Søg i settings...">
-            <button id="sliceProcessSettingsResetBtn" class="btn" type="button">Nulstil ændringer</button>
+            <input id="sliceProcessSettingsSearchInput" class="input" type="search" placeholder="Søg i indstillinger" aria-label="Søg i indstillinger">
+            <button id="sliceProcessSettingsResetBtn" class="btn" type="button">Nulstil</button>
           </div>
           <div id="sliceProcessSettingsMeta" class="hint">Indlæser process settings...</div>
           <div id="sliceProcessSettingsList" class="slice-process-settings-list"></div>
-          <div class="hint">Ændringer bliver sendt som overrides oven på den valgte process-profil ved slicing.</div>
+          <div class="hint">Dine ændringer gælder for denne slicing. Gem dem som en profil under Opsætning.</div>
           <div id="sliceProcessSettingsStatus" class="status hidden"></div>
         </div>
+        </section>
       </aside>
 
       <section class="slice-studio-stage">
         <div class="slice-stage-toolbar" role="toolbar" aria-label="Slicer værktøjer">
-          <div class="slice-stage-tool-strip" aria-label="Top værktøjsmenu">
-            <button id="sliceToolViewBtn" class="slice-stage-tool-btn active" type="button" title="View / orbit" aria-label="View / orbit" aria-pressed="true">
-              <span class="slice-stage-tool-glyph" aria-hidden="true">&#9711;</span>
+          <div class="slice-stage-tool-strip">
+            {% for tool, glyph, label in [('View','orbit','Kamera'),('Rotate','rotate','Rotér'),('Move','move','Flyt'),('Scale','scale','Skalér'),('Mirror','mirror','Spejl'),('Fit','fit','Vis plade')] %}
+            <button id="sliceTool{{ tool }}Btn" type="button" class="slice-stage-tool-btn" title="{{ label }}" aria-label="{{ label }}">
+              {{ icon(glyph) }}<span>{{ label }}</span>
             </button>
-            <button id="sliceToolRotateBtn" class="slice-stage-tool-btn" type="button" title="Rotate" aria-label="Rotate" aria-pressed="false">
-              <span class="slice-stage-tool-glyph" aria-hidden="true">&#8635;</span>
-            </button>
-            <span class="slice-stage-tool-divider" aria-hidden="true"></span>
-            <button class="slice-stage-tool-btn ghost" type="button" title="Move (kommer snart)" aria-label="Move (kommer snart)" disabled>
-              <span class="slice-stage-tool-glyph" aria-hidden="true">&#10022;</span>
-            </button>
-            <button class="slice-stage-tool-btn ghost" type="button" title="Scale (kommer snart)" aria-label="Scale (kommer snart)" disabled>
-              <span class="slice-stage-tool-glyph" aria-hidden="true">&#9633;</span>
-            </button>
-            <button class="slice-stage-tool-btn ghost" type="button" title="Mirror (kommer snart)" aria-label="Mirror (kommer snart)" disabled>
-              <span class="slice-stage-tool-glyph" aria-hidden="true">&#9681;</span>
-            </button>
+            {% endfor %}
           </div>
-
           <div id="sliceRotateQuickPanel" class="slice-stage-rotate-panel hidden">
-            <div class="slice-stage-rotate-title">Rotate (absolute)</div>
+            <div class="slice-stage-rotate-title">Rotation i grader</div>
             <div class="slice-stage-rotate-grid">
               <div class="slice-stage-rotate-col">
                 <label for="sliceRotateXInput">X</label>
@@ -1357,26 +1443,25 @@
             <button id="sliceToolResetRotationBtn" class="btn" type="button">Nulstil rotation</button>
           </div>
 
-          <div id="sliceStageToolHint" class="slice-stage-tool-hint">Vælg Rotate i topbaren for at aktivere ring-gizmo.</div>
+          <div id="sliceStageToolHint" class="slice-stage-tool-hint">Træk for at dreje kameraet</div>
         </div>
         <div class="slice-preview-wrap">
           <div class="slice-preview-canvas-wrap">
+            <div class="stage-machine"><span class="stage-plate" id="stagePlate">01</span><span id="stageMachine"></span></div>
             <canvas id="slicePreviewCanvas" class="slice-preview-canvas" aria-label="Printplade preview"></canvas>
 
             <div id="sliceResultBox" class="slice-result-box hidden" aria-live="polite">
-              <div class="slice-result-head">
-                <div class="slice-result-head-label">Slicing Result</div>
-              </div>
+              <button type="button" id="resultFold" aria-expanded="true" aria-controls="sliceResultBox" title="Vis eller skjul resultat">{{ icon("layers") }} Printfil</button>
               <div id="sliceResultTitle" class="slice-result-title">Total estimation</div>
               <div id="sliceResultFileMeta" class="slice-result-meta">-</div>
               <div class="slice-result-grid">
-                <div class="slice-result-row"><span>Print time</span><strong id="sliceResultPrintTime">-</strong></div>
-                <div class="slice-result-row"><span>Used filament</span><strong id="sliceResultFilamentGrams">-</strong></div>
-                <div class="slice-result-row"><span>Filament cost</span><strong id="sliceResultFilamentCost">-</strong></div>
+                <div class="slice-result-row"><span>Printtid</span><strong id="sliceResultPrintTime">-</strong></div>
+                <div class="slice-result-row"><span>Filament</span><strong id="sliceResultFilamentGrams">-</strong></div>
+                <div class="slice-result-row"><span>Pris</span><strong id="sliceResultFilamentCost">-</strong></div>
               </div>
               <div class="slice-result-actions">
                 <button id="openLayers" class="btn small" type="button">Vis lag</button>
-                <a id="sliceResultDownloadLink" class="btn small" href="#" target="_blank" rel="noopener">Export plate sliced file</a>
+                <a id="sliceResultDownloadLink" class="btn small" href="#" target="_blank" rel="noopener">{{ icon("download") }} Hent .gcode.3mf</a>
               </div>
             </div>
           </div>
@@ -1384,17 +1469,16 @@
             <div id="slicePreviewBed" class="slice-preview-row">Plade: 256 x 256 mm</div>
             <div id="slicePreviewFootprint" class="slice-preview-row">Model footprint: -</div>
             <div id="slicePreviewHeight" class="slice-preview-row">Model Z: -</div>
-            <div class="slice-preview-row slice-preview-hint">Træk for at rotere view, scroll for zoom, højreklik for pan.</div>
+
           </div>
         </div>
       </section>
     </div>
 
-    <div id="sliceModalStatus" class="status hidden"></div>
-
     <div class="slice-studio-footer">
-      <button id="sliceModalCancelBtn" class="btn" type="button">Annuller</button>
-      <button id="sliceModalStartBtn" class="btn primary" type="button" disabled>Slice plate</button>
+      <div id="sliceModalStatus" class="status hidden" role="status"></div>
+      <button id="sliceModalCancelBtn" class="btn" type="button">Luk</button>
+      <button id="sliceModalStartBtn" class="btn primary" type="button" disabled>Slice plade</button>
     </div>
   </div>
 </div>
@@ -1419,13 +1503,13 @@
   <div class="modal-backdrop"></div>
   <div class="modal-card">
     <div class="toolbar">
-      <h3>Vælg Print-Nozzle</h3>
+      <h3>Vælg dyse</h3>
       <button id="sliceNozzlePickCloseBtn" class="btn" type="button">Luk</button>
     </div>
-    <p class="hint">Vælg hvilken nozzle der skal bruges til printet, så slicing matcher H2D nozzle-valg.</p>
+    <p class="hint" id="nozzlePickHelp">Vælg hvilken dyse der skal bruges til printet.</p>
     <div class="toolbar">
-      <button id="sliceNozzlePickLeftBtn" class="btn primary" type="button">Venstre nozzle</button>
-      <button id="sliceNozzlePickRightBtn" class="btn primary" type="button">Højre nozzle</button>
+      <button id="sliceNozzlePickLeftBtn" class="btn primary" type="button">Venstre dyse</button>
+      <button id="sliceNozzlePickRightBtn" class="btn primary" type="button">Højre dyse</button>
       <button id="sliceNozzlePickCancelBtn" class="btn" type="button">Annuller</button>
     </div>
   </div>
@@ -1567,208 +1651,85 @@
   </div>
 </div>
 
-<div id="appOnboardingModal" class="modal hidden">
+{# Role-neutral walkthrough. The mandatory reading periods match the previous guides. #}
+{% set chapters = [
+  ("navigation", "Navigation", "Find rundt i Fjord3D", 17420, [
+    ("library", "Bibliotek", "Åbn Bibliotek for at se dine mapper og modeller. På mobilen finder du dem under Filer."),
+    ("search", "Søg", "Find en fil i den aktuelle mappe og dens undermapper. På computer kan du også trykke Ctrl + K."),
+    ("menu", "Menu", "Brug venstremenuen til at følge dine projekter og forsendelser. På mobilen åbner du Menu nederst på skærmen.")]),
+  ("navigation-profile", "Profil", "Tilpas din konto", 12130, [
+    ("user", "Profil", "Åbn din profil nederst i menuen for at se oplysningerne på din konto."),
+    ("settings", "Indstillinger", "Vælg sprog og tilpas, om vejledningen skal vises ved login. Gem dine ændringer."),
+    ("help", "Vejledning", "Du kan altid åbne Brugervejledning i menuen igen, også når du har slået automatisk visning fra.")]),
+  ("upload", "Upload filer", "Føj modeller til biblioteket", 42420, [
+    ("folder", "Vælg mappe", "Åbn den mappe, hvor filerne skal ligge. Ved en ny upload kan du vælge flere filer på én gang."),
+    ("upload", "Upload", "Vælg Upload eller slip en fil eller mappe i biblioteket. Følg fremdriften, indtil overførslen er færdig."),
+    ("link", "Model-link", "Tilføj et link til hver model, eller gå videre uden et link. Du kan ændre det senere i filens oplysninger.")]),
+  ("upload-create-folder", "Opret mappe", "Hold styr på dine projekter", 11170, [
+    ("folder", "Placering", "Åbn den mappe, som den nye mappe skal ligge i."),
+    ("newfolder", "Opret mappe", "Vælg mappeikonet med et plus, eller vælg Opret mappe i menuen med de tre prikker."),
+    ("check", "Gem", "Skriv et mappenavn, og bekræft. Åbn derefter mappen for at tilføje dine filer.")]),
+  ("file-info", "Filoplysninger", "Se en model og dens oplysninger", 18340, [
+    ("box", "Vælg model", "Åbn filens oplysninger fra kortet eller listen i biblioteket."),
+    ("eye", "3D-visning", "Undersøg modellen i 3D, eller hent filen. Administratorer kan også åbne sliceren herfra."),
+    ("link", "Reference", "Tilføj eller ret model-linket, for eksempel fra MakerWorld eller Printables. Bemærkninger og billeder tilføjes i printprojektet.")]),
+  ("print-ready", "Send til print", "Saml filer til et printprojekt", 36290, [
+    ("check", "Vælg filer", "Tryk på Vælg filer til print. Markér modeller eller hele mapper. Du kan vælge på tværs af mapper."),
+    ("settings", "Tilpas", "Kontrollér antal og størrelse for hver model. Tilføj eventuelt en bemærkning og billeder."),
+    ("printer", "Send", "Gennemgå filerne, og send projektet. Administratoren kan nu se og behandle din bestilling.")]),
+  ("sent-projects", "Mine projekter", "Følg dine printprojekter", 19860, [
+    ("printer", "Klar til print", "Åbn Klar til print i menuen for at finde de projekter, du har sendt."),
+    ("list", "Detaljer", "Åbn et projekt for at se dets filer og aktuelle status."),
+    ("refresh", "Opdater", "Hent den nyeste status med opdateringsknappen. Afsluttede projekter finder du under Færdige projekter.")]),
+  ("tracking", "Forsendelser", "Følg din pakke", 9590, [
+    ("truck", "Forsendelser", "Åbn Forsendelser i menuen, når dit projekt er på vej."),
+    ("box", "Din pakke", "Når afsenderen har delt pakkens oplysninger, vises den her automatisk."),
+    ("pin", "Se status", "Brug pakkenummeret til at følge forsendelsen, og se den seneste hændelse i oversigten.")])
+] %}
+<div id="appOnboardingModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
   <div class="modal-backdrop"></div>
   <div class="modal-card app-onboarding-card">
-    <div class="toolbar app-onboarding-head">
-      <h3>Velkommen til Fjord3D</h3>
-      <a class="btn app-onboarding-lock-logout" href="/logout">Log ud</a>
+    <div class="app-onboarding-head">
+      <img src="{{ url_for('static', filename='fjord.svg', v=app_build) }}" alt="" width="31" height="31">
+      <h3 id="guideTitle">Velkommen til Fjord3D</h3>
+      <a class="btn small app-onboarding-lock-logout" href="/logout">Log ud</a>
     </div>
-    <p class="hint">Vælg en guide i menuen for at se præcis det trin du har brug for.</p>
     <div class="app-onboarding-layout">
-      <nav class="app-onboarding-nav" aria-label="Guide menu">
-        <div class="app-onboarding-nav-group">
-          <div class="app-onboarding-nav-group-title">Kom i gang</div>
-          <button class="app-onboarding-nav-item active" data-guide-panel="navigation" type="button">
-            <span class="app-onboarding-nav-label">Navigation</span>
-            <span class="app-onboarding-nav-meta">Overblik over appens vigtigste områder</span>
-          </button>
-          <button class="app-onboarding-nav-item" data-guide-panel="navigation-profile" type="button">
-            <span class="app-onboarding-nav-label">Profil</span>
-            <span class="app-onboarding-nav-meta">Profilmenu og guideindstillinger</span>
-          </button>
-        </div>
-        <div class="app-onboarding-nav-group">
-          <div class="app-onboarding-nav-group-title">Arbejdsflow</div>
-          <button class="app-onboarding-nav-item" data-guide-panel="upload" type="button">
-            <span class="app-onboarding-nav-label">Upload filer</span>
-            <span class="app-onboarding-nav-meta">Upload filer, hele mapper eller .zip</span>
-          </button>
-          <button class="app-onboarding-nav-item" data-guide-panel="upload-create-folder" type="button">
-            <span class="app-onboarding-nav-label">Opret mappe</span>
-            <span class="app-onboarding-nav-meta">Lav en ny mappe i den aktive visning</span>
-          </button>
-          <button class="app-onboarding-nav-item" data-guide-panel="file-info" type="button">
-            <span class="app-onboarding-nav-label">Filinformation</span>
-            <span class="app-onboarding-nav-meta">Se filinfo og gem model-link pr. fil</span>
-          </button>
-          <button class="app-onboarding-nav-item" data-guide-panel="print-ready" type="button">
-            <span class="app-onboarding-nav-label">Send til print</span>
-            <span class="app-onboarding-nav-meta">Marker filer og afsend projekt</span>
-          </button>
-          <button class="app-onboarding-nav-item" data-guide-panel="sent-projects" type="button">
-            <span class="app-onboarding-nav-label">Vis mine sendte projekter</span>
-            <span class="app-onboarding-nav-meta">Se status på projekter du allerede har sendt</span>
-          </button>
-          <button class="app-onboarding-nav-item" data-guide-panel="tracking" type="button">
-            <span class="app-onboarding-nav-label">Tracking</span>
-            <span class="app-onboarding-nav-meta">Pakkeopfolgning efter produktion</span>
-          </button>
-        </div>
+      <nav class="app-onboarding-nav" aria-label="Vejledning">
+        {% for key, label, title, duration, steps in chapters %}
+        <button class="app-onboarding-nav-item{% if loop.first %} active{% endif %}" data-guide-panel="{{ key }}" type="button">
+          {{ icon(steps[0][0]) }}<span>{{ label }}</span>
+        </button>
+        {% endfor %}
       </nav>
       <div class="app-onboarding-content">
-        <section class="app-onboarding-panel" data-guide-panel="navigation">
-          <div class="app-onboarding-guide-head">Navigation</div>
-          <img
-            class="app-onboarding-guide-gif"
-            src="{{ url_for('static', filename='guide-gifs/navi.gif', v=app_build) }}"
-            alt="Viser standard navigation i Fjord3D"
-          >
-          <div class="app-onboarding-guide-text">
-            <p>Denne video viser den almindelige navigation i Fjord3D:</p>
-            <ul>
-              <li>Venstre menu bruges til at skifte mellem Mapper, Projekter klar til print og Tracking.</li>
-              <li>I Mapper-visningen er hovedområdet din aktive mappe, hvor du kan uploade filer og mapper.</li>
-              <li>Øverst til højre finder du hurtige handlinger som søgning og mapper-menu.</li>
-              <li>Nederst i venstre side finder du Profil og Log ud.</li>
-            </ul>
+        {% for key, label, title, duration, steps in chapters %}
+        <section class="app-onboarding-panel{% if not loop.first %} hidden{% endif %}" data-guide-panel="{{ key }}" data-duration="{{ duration }}">
+          <div class="guide-index">{{ loop.index }} / {{ loop.length }} <span>{{ label }}</span></div>
+          <h3>{{ title }}</h3>
+          <div class="guide-preview" aria-hidden="true">
+            {% for glyph, caption, line in steps %}
+            {% if not loop.first %}{{ icon("next") }}{% endif %}
+            <div class="guide-example">{{ icon(glyph) }}<span>{{ caption }}</span></div>
+            {% endfor %}
           </div>
+          <ol class="guide-instructions">
+            {% for glyph, caption, line in steps %}
+            <li><span>{{ loop.index }}</span><div>{{ line }}</div></li>
+            {% endfor %}
+          </ol>
+          <div class="guide-meter" aria-hidden="true"><span></span></div>
         </section>
-        <section class="app-onboarding-panel hidden" data-guide-panel="navigation-profile">
-          <div class="app-onboarding-guide-head">Profil</div>
-          <img
-            class="app-onboarding-guide-gif"
-            src="{{ url_for('static', filename='guide-gifs/profil-settings.gif', v=app_build) }}"
-            alt="Viser profilmenu og guideindstillinger i Fjord3D"
-            data-fallback-src="{{ url_for('static', filename='guide-gifs/navi.gif', v=app_build) }}"
-          >
-          <div class="app-onboarding-guide-text">
-            <p>Denne video viser hvordan du bruger Profil-menuen i Fjord3D:</p>
-            <ul>
-              <li>Åbn Profil nederst i venstre side for at se dine personlige indstillinger.</li>
-              <li>Her kan du slå automatisk guide til eller fra ved login.</li>
-              <li>Du kan altid starte guiden igen via knappen Vis guide.</li>
-            </ul>
-          </div>
-        </section>
-        <section class="app-onboarding-panel hidden" data-guide-panel="upload">
-          <div class="app-onboarding-guide-head">Upload filer</div>
-          <img
-            class="app-onboarding-guide-gif"
-            src="{{ url_for('static', filename='guide-gifs/upload-filer.gif', v=app_build) }}"
-            alt="Viser upload af filer i Fjord3D"
-            data-fallback-src="{{ url_for('static', filename='guide-gifs/navi.gif', v=app_build) }}"
-          >
-          <div class="app-onboarding-guide-text">
-            <p>Gå til Mapper og upload filer til den mappe du arbejder i.</p>
-            <ul>
-              <li>Brug Upload-knappen eller slip filer direkte i uploadfeltet; statusboksen nederst viser fremdrift og hvornår upload er færdig.</li>
-              <li>Når upload er færdig, åbner en popup med de uploadede filer én ad gangen.</li>
-              <li>Indsæt eventuelt model-link for filen og tryk Næste; du kan også lade feltet være tomt og gå videre.</li>
-              <li>Model-linket kan stadig ændres senere via fil-info på den enkelte fil.</li>
-              <li>Bemærkninger og billeder tilføjes først, når du vælger filerne og sender projektet til print.</li>
-              <li>Tilladte filtyper er: .stl, .step, .zip, .3mf, .obj, .lys og .pwscene.</li>
-            </ul>
-          </div>
-        </section>
-        <section class="app-onboarding-panel hidden" data-guide-panel="upload-create-folder">
-          <div class="app-onboarding-guide-head">Opret mappe</div>
-          <img
-            class="app-onboarding-guide-gif"
-            src="{{ url_for('static', filename='guide-gifs/opret-mappe.gif', v=app_build) }}"
-            alt="Viser hvordan man opretter en mappe i Fjord3D"
-            data-fallback-src="{{ url_for('static', filename='guide-gifs/navi.gif', v=app_build) }}"
-          >
-          <div class="app-onboarding-guide-text">
-            <p>Du kan oprette en ny mappe direkte i din aktive mappevisning.</p>
-            <ul>
-              <li>Skriv mappenavn i feltet Ny mappe.</li>
-              <li>Klik derefter på knappen Opret mappe.</li>
-              <li>Mappen oprettes i den mappe du står i nu.</li>
-            </ul>
-          </div>
-        </section>
-        <section class="app-onboarding-panel hidden" data-guide-panel="file-info">
-          <div class="app-onboarding-guide-head">Tilføj info</div>
-          <img
-            class="app-onboarding-guide-gif"
-            src="{{ url_for('static', filename='guide-gifs/fil-info.gif', v=app_build) }}"
-            alt="Viser hvordan man tilføjer filinformation i Fjord3D"
-            data-fallback-src="{{ url_for('static', filename='guide-gifs/navi.gif', v=app_build) }}"
-          >
-          <div class="app-onboarding-guide-text">
-            <p>Åbn en fil for at se detaljer og tilføje et model-link til den enkelte fil.</p>
-            <ul>
-              <li>Brug model-link feltet til MakerWorld, Printables eller en anden reference for filen.</li>
-              <li>Download, 3D-visning og slicing ligger stadig i fil-info panelet.</li>
-              <li>Bemærkninger, antal, printstørrelse og billeder vælges først, når projektet sendes til print.</li>
-            </ul>
-          </div>
-        </section>
-        <section class="app-onboarding-panel hidden" data-guide-panel="print-ready">
-          <div class="app-onboarding-guide-head">Klar til print</div>
-          <img
-            class="app-onboarding-guide-gif"
-            src="{{ url_for('static', filename='guide-gifs/send-projekt.gif', v=app_build) }}"
-            alt="Viser hvordan man sender et projekt til print i Fjord3D"
-            data-fallback-src="{{ url_for('static', filename='guide-gifs/navi.gif', v=app_build) }}"
-          >
-          <div class="app-onboarding-guide-text">
-            <p>Marker de relevante filer eller mapper til projektet og send dem til produktion via Klar til print flowet.</p>
-            <ul>
-              <li>Du kan vælge filer på tværs af dine mapper i samme projekt.</li>
-              <li>Du kan også vælge hele mapper, hvis alt i mappen skal med.</li>
-              <li>Udfyld antal, bemærkning, større printstørrelse og ekstra billeder pr. fil inden du sender.</li>
-              <li>Kontrollér filvalget inden projektet sendes.</li>
-              <li>Når projektet er sendt, kan admin følge og afslutte det.</li>
-            </ul>
-          </div>
-        </section>
-        <section class="app-onboarding-panel hidden" data-guide-panel="sent-projects">
-          <div class="app-onboarding-guide-head">Vis mine sendte projekter</div>
-          <img
-            class="app-onboarding-guide-gif"
-            src="{{ url_for('static', filename='guide-gifs/tjek-projekter.gif', v=app_build) }}"
-            alt="Viser oversigt over sendte projekter i Fjord3D"
-            data-fallback-src="{{ url_for('static', filename='guide-gifs/navi.gif', v=app_build) }}"
-          >
-          <div class="app-onboarding-guide-text">
-            <p>Du kan altid se de projekter du allerede har sendt via Projekter klar til print.</p>
-            <ul>
-              <li>Listen viser dine sendte projekter og deres nuværende status.</li>
-              <li>Klik på et projekt for at se detaljer og filer.</li>
-              <li>Brug opdater-knappen for at hente nyeste status.</li>
-            </ul>
-          </div>
-        </section>
-        <section class="app-onboarding-panel hidden" data-guide-panel="tracking">
-          <div class="app-onboarding-guide-head">Tracking</div>
-          <img
-            class="app-onboarding-guide-gif"
-            src="{{ url_for('static', filename='guide-gifs/se-tracking.gif', v=app_build) }}"
-            alt="Viser tracking af pakker i Fjord3D"
-            data-fallback-src="{{ url_for('static', filename='guide-gifs/navi.gif', v=app_build) }}"
-          >
-          <div class="app-onboarding-guide-text">
-            <p>Når pakken er pakket og klar til at blive sendt, kommer din tracking automatisk ind i denne sektion.</p>
-            <ul>
-              <li>Du skal ikke selv oprette tracking; den vises automatisk når pakken er klar.</li>
-              <li>Herfra kan du tracke din pakke og følge forsendelsen.</li>
-              <li>Opdateringer vises i tracking-sektionen.</li>
-            </ul>
-          </div>
-        </section>
+        {% endfor %}
       </div>
     </div>
-    <div id="appOnboardingCountdown" class="app-onboarding-countdown hidden" aria-live="polite"></div>
-    <div class="app-onboarding-preferences">
-      <label class="app-onboarding-toggle" for="appOnboardingEnabledChk">
-        <input id="appOnboardingEnabledChk" type="checkbox">
-        <span>Vis guide automatisk ved login</span>
-      </label>
-    </div>
-    <div id="appOnboardingStatus" class="status hidden"></div>
-    <div class="toolbar end">
+    <label class="app-onboarding-toggle" for="appOnboardingEnabledChk">
+      <input id="appOnboardingEnabledChk" type="checkbox">
+      <span>Vis guide automatisk ved login</span>
+    </label>
+    <div class="guide-footer">
+      <div id="appOnboardingCountdown" class="app-onboarding-countdown hidden" aria-hidden="true"></div>
+      <div id="appOnboardingStatus" class="status hidden"></div>
       <button id="appOnboardingDoneBtn" class="btn primary" type="button">Færdig</button>
     </div>
   </div>
@@ -1818,5 +1779,6 @@
 {% block scripts %}
 <script src="https://cdn.jsdelivr.net/npm/tus-js-client@4.2.3/dist/tus.min.js" crossorigin="anonymous"></script>
 <script type="module" src="https://unpkg.com/@google/model-viewer@4.3.1/dist/model-viewer.min.js" integrity="sha384-cprcVQt7wbUl0xngF3PGP6yBB7n4/t+4AoAMG9biiMCGFiWOdzUH10Ie2COTqFNW" crossorigin="anonymous"></script>
+<script src="{{ url_for('static', filename='filaments.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='app.js', v=app_build) }}"></script>
 {% endblock %}

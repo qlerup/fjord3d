@@ -1,26 +1,36 @@
-﻿<!doctype html>
+{% macro icon(name) -%}
+<svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-{{ name }}"/></svg>
+{%- endmacro %}
+{% macro brand() -%}
+<span class="brand" data-i18n-ignore><img src="{{ url_for('static', filename='fjord.svg', v=app_build) }}" alt="" width="34" height="37"><span>Fjord<b>3D</b></span></span>
+{%- endmacro %}
+<!doctype html>
 <html lang="{{ app_lang|default('da') }}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>{% block title %}Fjord3D{% endblock %}</title>
-  <link rel="icon" href="{{ url_for('static', filename='logos/web/favicon.ico', v='brand-20261005') }}" sizes="any">
-  <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='logos/web/favicon-32x32.png', v='brand-20261005') }}">
-  <link rel="icon" type="image/png" sizes="16x16" href="{{ url_for('static', filename='logos/web/favicon-16x16.png', v='brand-20261005') }}">
-  <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='logos/web/apple-touch-icon.png', v='brand-20261005') }}">
-  <link rel="manifest" href="{{ url_for('static', filename='logos/web/site.webmanifest', v='brand-20261005') }}">
-  <meta name="theme-color" content="#002B4C">
+  <link rel="icon" href="{{ url_for('static', filename='logos/web/favicon.ico', v=app_build) }}" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='logos/web/favicon-32x32.png', v=app_build) }}">
+  <link rel="icon" type="image/png" sizes="16x16" href="{{ url_for('static', filename='logos/web/favicon-16x16.png', v=app_build) }}">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='fjord.svg', v=app_build) }}">
+  <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='logos/web/apple-touch-icon.png', v=app_build) }}">
+  <link rel="manifest" href="{{ url_for('static', filename='logos/web/site.webmanifest', v=app_build) }}">
+  <meta name="theme-color" content="#171a20">
   <meta name="application-name" content="Fjord3D">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Fjord3D">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="msapplication-TileColor" content="#002B4C">
-  <meta name="msapplication-config" content="{{ url_for('static', filename='logos/web/browserconfig.xml', v='brand-20261005') }}">
+  <meta name="msapplication-TileColor" content="#171a20">
+  <meta name="msapplication-config" content="{{ url_for('static', filename='logos/web/browserconfig.xml', v=app_build) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css', v=app_build) }}">
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="{{ url_for('static', filename='fonts/dm-sans-latin-wght-normal.woff2', v=app_build) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='fjord.css', v=app_build) }}">
   {% block head %}{% endblock %}
-<link rel="stylesheet" href="/static/hub-session.css?v=email-update1"><script defer src="/static/hub-session.js?v=email-update1"></script>
+<link rel="stylesheet" href="/static/hub-session.css?v={{ app_build }}"><script defer src="/static/hub-session.js?v=email-update1"></script>
 </head>
 <body>
+  {% include "icons.html" %}
   {% block body %}{% endblock %}
   <script
     src="{{ url_for('static', filename='i18n.js', v=app_build) }}"

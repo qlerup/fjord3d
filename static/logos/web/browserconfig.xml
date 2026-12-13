@@ -1,2 +1,2 @@
 <?xml version="1.0" encoding="utf-8"?>
-<browserconfig><msapplication><tile><square150x150logo src="/mstile-150x150.png"/><TileColor>#002B4C</TileColor></tile></msapplication></browserconfig>
+<browserconfig><msapplication><tile><square150x150logo src="/static/logos/web/mstile-150x150.png?v=fjord-20261213"/><TileColor>#171a20</TileColor></tile></msapplication></browserconfig>

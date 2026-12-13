@@ -139,7 +139,10 @@ def status(data):
             index = int(tray["id"])
             if not tray.get("tray_type") or not 0 <= index < 4:
                 continue
-            if uid < 16 and ams.get("tray_exist_bits") and not int(ams["tray_exist_bits"], 16) & (1 << (uid*4 + index)):
+            if not (0 <= uid < 16 or 128 <= uid < 255):
+                continue
+            bits = ams.get("tray_exist_bits")
+            if uid < 16 and bits not in (None, "") and not int(str(bits), 16) & (1 << (uid * 4 + index)):
                 continue
             slots.append(dict(unit=uid, slot=index, material=tray["tray_type"],
                               color=("#" + str(tray.get("tray_color", ""))[:6]).upper(),
@@ -160,10 +163,12 @@ def inspect_plate(file):
     materials = [None] * len(cfg["filament_colour"])
     for f in meta.findall("plate/filament"):
         materials[int(f.get("id")) - 1] = dict(material=f.get("type"), color=f.get("color", "").upper(),
-                                               code=f.get("tray_info_idx", ""), diameter=f.get("nozzle_diameter"))
+                                               code=f.get("tray_info_idx", ""), diameter=f.get("nozzle_diameter"),
+                                               group=int(f.get("group_id", 0)), flow=f.get("volume_type", "Standard"))
     if not any(materials):
         raise ValueError("Ingen materialedata i filen.")
-    return dict(model=cfg["printer_model"], materials=materials, md5=checksum)
+    return dict(model=cfg["printer_model"], materials=materials, md5=checksum,
+                bed=cfg.get("curr_bed_type", ""))
 
 
 def mapping(plate, slots, choices=None):
@@ -175,6 +180,9 @@ def mapping(plate, slots, choices=None):
         compatible = [s for s in slots if s["material"].upper() == material["material"].upper()
                       and (s["unit"], s["slot"]) not in used]
         if choices is not None:
+            if (not isinstance(choices, list) or i >= len(choices) or not isinstance(choices[i], list)
+                    or len(choices[i]) != 2 or not all(type(v) is int for v in choices[i])):
+                raise ValueError(f"Vælg en unik, kompatibel AMS-plads for F{i+1}.")
             compatible = [s for s in compatible if [s["unit"], s["slot"]] == choices[i]]
         else:
             compatible = [s for s in compatible if s["color"] == material["color"] and
@@ -219,9 +227,18 @@ def upload(printer, file, name):
         with ftp.transfercmd("STOR " + name) as channel:
             while chunk := file.read(65536):
                 channel.sendall(chunk)
+            # Finish the TLS data stream before asking for the file length.
+            # Closing the socket directly can reset a transfer on Windows.
+            try:
+                channel.unwrap().close()
+            except (ssl.SSLEOFError, ConnectionResetError):
+                # Some FTPS peers omit the reciprocal close_notify. Still
+                # require both a successful control reply and the exact size.
+                pass
         ftp.voidresp()
-        if ftp.size(name) != file.tell():
-            raise ValueError("Printeren modtog ikke hele filen.")
+        received = ftp.size(name)
+        if received != file.tell():
+            raise ValueError(f"Printeren modtog ikke hele filen ({received} af {file.tell()} byte).")
 
 
 def send(printer, file, plate, choices, expected_slots=None):

@@ -43,11 +43,22 @@ def exercise(app, model, side, diameter, support, sizes=(), objects=False, case=
         trimesh.util.concatenate([stem, top]).export(source)
     row = app.upsert_file_record("", source.name, source, "smoke", None)
     if case:
-        source = app.UPLOAD_ROOT / (case + (".3mf" if case == "project" else ".stl"))
+        project = case.startswith("project")
+        source = app.UPLOAD_ROOT / (case + (".3mf" if project else ".stl"))
         model_mesh = trimesh.creation.box(extents=[24, 16, 10])
-        if case == "project":
+        if project:
             import slice_geometry
             slice_geometry.painted_project(model_mesh, {}, 1, source)
+            if sizes:
+                # The first plate is empty. A copy accidentally opening plate 1
+                # instead of reusing the selected object's mesh must fail.
+                with zipfile.ZipFile(source, "a") as z:
+                    z.writestr("Metadata/model_settings.config",
+                               '<config><plate/><plate><model_instance>'
+                               '<metadata key="object_id" value="1"/>'
+                               '<metadata key="instance_id" value="0"/>'
+                               '</model_instance></plate></config>')
+                selection["source_plate"] = 2
         else:
             model_mesh.export(source)
         row = app.upsert_file_record("", source.name, source, "smoke", None)
@@ -59,7 +70,7 @@ def exercise(app, model, side, diameter, support, sizes=(), objects=False, case=
                      (f" {size} nozzle" if size != "0.4" else ""), color=f"#{i+1:02X}88CC")
                 for i, size in enumerate(sizes)]
         selection["plate"] = dict(rows=rows)
-        if case.startswith("layout"):
+        if case.startswith("layout") or case == "project-layout":
             selection["plate"]["side"] = "right" if case == "layout-right" else "left"
             selection["plate"]["layout"] = dict(manual=case=="layout", objects=[
                 dict(file_id=row["id"], filament=i%len(sizes)+1, x=i*60-30, orient=bool(i),
@@ -89,12 +100,21 @@ def exercise(app, model, side, diameter, support, sizes=(), objects=False, case=
                 assert config["print_settings_id"] == selection["print_profile"], config["print_settings_id"]
                 assert config["filament_settings_id"][0] == selection["filament_profile"]
                 assert archive.read("Metadata/slice_info.config")
-                if case.startswith("layout"):
+                if case.startswith("layout") or case == "project-layout":
                     xml = archive.read("Metadata/model_settings.config")
                     assert b'key="wall_loops" value="5"' in xml and b'key="sparse_infill_density" value="24%"' in xml
                 code = archive.read("Metadata/plate_1.gcode").decode("utf-8")
         finally:
             response.close()
+    if sizes:
+        downloaded = app.UPLOAD_ROOT / item["filename"]
+        project = app._import_studio_project(downloaded)
+        assert [r["profile"] for r in project["rows"]] == [row["profile"] for row in rows]
+        assert [r["diameter"] for r in project["rows"]] == list(sizes)
+        if selection["plate"].get("roles"):
+            assert project["roles"] == selection["plate"]["roles"]
+        elif len(sizes) > 1:
+            assert set(project["paint"].values()) == set(range(2, len(sizes) + 1))
     import slicer_options
     version = ".".join(str(int(v)) for v in slicer_options.STUDIO["version"][1:].split("."))
     header = re.search(r"; BambuStudio ([0-9.]+)", code)
@@ -180,6 +200,8 @@ def main():
         exercise(app, "A1", "", "0.4", False, ("0.4",), case="layout-auto")
         exercise(app, "H2D", "", "0.4", False, ("0.4",), case="layout-right")
         exercise(app, "H2C", "", "0.4", False, ("0.4",), case="layout-right")
+        for case in ("project-layout", "project-objects"):
+            exercise(app, "H3C", "", "0.4", False, ("0.4", "0.6"), objects=True, case=case)
         for case in ("move", "paint", "project"):
             exercise(app, "H3C", "", "0.4", False, ("0.4", "0.6") if case == "paint" else (), case=case)
         for model, sizes, objects in [

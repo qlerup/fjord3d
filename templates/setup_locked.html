@@ -2,8 +2,14 @@
 {% block title %}Recovery kraeves - {{ app_name }}{% endblock %}
 {% block body %}
 <div class="center-screen">
+  <aside class="auth-art" aria-hidden="true">
+    <canvas id="relief"></canvas>
+    <div class="auth-mark">{{ brand() }}</div>
+    <div class="auth-caption" data-i18n-ignore><span>FJORD  /  01</span><span>Ø128 &nbsp; × &nbsp; 184 MM</span></div>
+  </aside>
+  <script defer src="{{ url_for('static', filename='relief.js', v=app_build) }}"></script>
   <div class="login-card">
-    <img class="auth-logo" src="{{ url_for('static', filename='logos/logos/fjord3D-logo-horizontal-transparent.png', v=app_build) }}" alt="Fjord3D">
+    {{ brand() }}
     <h1>Recovery kraeves</h1>
     <p class="hint">{{ app_name }} er allerede initialiseret, men databasen mangler eller er tom.</p>
     <div class="status error">

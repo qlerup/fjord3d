@@ -104,3 +104,59 @@ def test_replaced_spool():
         with pytest.raises(ValueError, match="AMS-indholdet"):
             lan.send(printer, io.BytesIO(), plate, [[0,1]], [dict(snapshot()["slots"][0], color="#123456")])
         upload.assert_not_called()
+
+
+@pytest.mark.parametrize("subtype", ["modifier_part", "negative_part", "support_enforcer", "invalid"])
+def test_selected_plate_does_not_turn_modifiers_into_solids(tmp_path, subtype):
+    source = tmp_path / "source.3mf"
+    slice_geometry.painted_project(trimesh.creation.box(), {}, 1, source)
+    with zipfile.ZipFile(source) as z:
+        child = z.read("3D/3dmodel.model").decode()
+    child = child.replace(' paint_color="4"', "")
+    with zipfile.ZipFile(source, "w") as z:
+        z.writestr("3D/Objects/part.model", child)
+        z.writestr("3D/3dmodel.model", """<model xmlns:p="project">
+            <resources><object id="2"><components><component p:path="Objects/part.model" objectid="1"/>
+            </components></object><object id="3"><components><component p:path="Objects/part.model" objectid="1"/>
+            </components></object></resources><build><item objectid="2"/><item objectid="3"/></build></model>""")
+        z.writestr("Metadata/model_settings.config", f"""<config>
+            <object id="2"><metadata key="extruder" value="4"/><part id="1" subtype="normal_part">
+                <metadata key="extruder" value="2"/></part></object>
+            <object id="3"><part id="1" subtype="{subtype}"/></object>
+            <plate><model_instance><metadata key="object_id" value="2"/></model_instance></plate>
+            <plate><model_instance><metadata key="object_id" value="3"/></model_instance></plate></config>""")
+    paint = {}
+    mesh = slice_geometry.project_mesh(source, paint, 1)
+    assert len(mesh.faces) == 12 and paint == {str(i): 2 for i in range(12)}
+    with pytest.raises(slice_geometry.ProjectError, match="modifikatorer"):
+        slice_geometry.project_mesh(source, plate=2)
+
+
+def test_incomplete_3mf_palette_is_never_silently_substituted(tmp_path):
+    import app
+
+    source = tmp_path / "colors.3mf"
+    slice_geometry.painted_project(trimesh.creation.box(), {"0": 3, "5": 3}, 3, source)
+    machine = dict(model="Test", diameter="0.4", filaments=["PLA"], capacity=3)
+    raw = dict(filament_settings_id=["PLA", "unavailable", "PLA"],
+               filament_colour=["#ff0000", "#00ff00", "#0000ff"])
+    _, rows, paint, roles = app._studio_plate_materials(source, 1, raw, {"M": machine}, machine)
+    assert [r["color"] for r in rows] == ["#ff0000", "#0000ff"]
+    assert paint == {"0": 2, "5": 2} and not roles
+    raw["filament_settings_id"][2] = "unknown"
+    with pytest.raises(slice_geometry.ProjectError, match="F3"):
+        app._studio_plate_materials(source, 1, raw, {"M": machine}, machine)
+
+
+def test_solid_and_sparse_infill_survive_3mf_import(tmp_path):
+    import app
+
+    source = tmp_path / "roles.3mf"
+    slice_geometry.painted_project(trimesh.creation.box(), {}, 1, source)
+    machine = dict(model="Test", diameter="0.4", filaments=["PLA"], capacity=3)
+    raw = dict(filament_settings_id=["PLA", "PLA"], filament_colour=["#ff0000", "#00ff00"],
+               wall_filament="1", sparse_infill_filament=2, solid_infill_filament="2")
+    _, rows, paint, roles = app._studio_plate_materials(source, 1, raw, {"M": machine}, machine)
+    assert len(rows) == 2 and not paint
+    assert roles["wall_filament"] == roles["support_filament"] == 1
+    assert roles["sparse_infill_filament"] == roles["solid_infill_filament"] == 2

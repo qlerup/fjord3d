@@ -1,12 +1,18 @@
-﻿{% extends "base.html" %}
+{% extends "base.html" %}
 {% block title %}Login  -  Fjord3D{% endblock %}
 {% block body %}
 <div class="center-screen">
+  <aside class="auth-art" aria-hidden="true">
+    <canvas id="relief"></canvas>
+    <div class="auth-mark">{{ brand() }}</div>
+    <div class="auth-caption" data-i18n-ignore><span>FJORD  /  01</span><span>Ø128 &nbsp; × &nbsp; 184 MM</span></div>
+  </aside>
+  <script defer src="{{ url_for('static', filename='relief.js', v=app_build) }}"></script>
   {% if force_password_change %}
   <!-- nosemgrep: python.django.security.django-no-csrf-token.django-no-csrf-token - Flask CSRF token is validated in app.py. -->
   <form class="login-card" method="post" action="{{ url_for('login_change_password') }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <img class="auth-logo" src="{{ url_for('static', filename='logos/logos/fjord3D-logo-horizontal-transparent.png', v='brand-20261005') }}" alt="Fjord3D">
+    {{ brand() }}
     <h1>Vælg ny adgangskode</h1>
     <div class="status ok">Første login: Vælg din egen adgangskode for at fortsætte.</div>
     {% if error %}<div class="status error">{{ error }}</div>{% endif %}
@@ -35,21 +41,22 @@
   {% else %}
   <!-- nosemgrep: python.django.security.django-no-csrf-token.django-no-csrf-token - Flask CSRF token is validated in app.py. -->
   <form class="login-card" method="post">
-{% if email_required %}<div class="auth-field"><label for="first-login-email">Email til din FjordHub-konto</label><input id="first-login-email" name="first_login_email" type="email" autocomplete="email" required autofocus value="{{ request.form.get('first_login_email', '') }}"></div>{% endif %}{% if password_required %}<div class="auth-field"><label for="first-login-password">Ny personlig adgangskode</label><input id="first-login-password" name="first_login_password" type="password" autocomplete="new-password" minlength="6" maxlength="128" required></div><div class="auth-field"><label for="first-login-password-confirm">Gentag ny adgangskode</label><input id="first-login-password-confirm" name="first_login_password_confirm" type="password" autocomplete="new-password" minlength="6" maxlength="128" required></div>{% endif %}
+
 
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <img class="auth-logo" src="{{ url_for('static', filename='logos/logos/fjord3D-logo-horizontal-transparent.png', v='brand-20261005') }}" alt="Fjord3D">
-    <h1>Log ind på Fjord3D</h1>
+    {{ brand() }}
+    <h1>Log ind</h1>
     {% if error %}<div class="status error">{{ error }}</div>{% endif %}
     {% if created %}<div class="status ok">Bruger oprettet. Log ind herunder.</div>{% endif %}
 
+    {% if email_required %}<div class="auth-field"><label for="first-login-email">Email til din FjordHub-konto</label><input id="first-login-email" name="first_login_email" type="email" autocomplete="email" required autofocus value="{{ request.form.get('first_login_email', '') }}"></div>{% endif %}{% if password_required %}<div class="auth-field"><label for="first-login-password">Ny personlig adgangskode</label><input id="first-login-password" name="first_login_password" type="password" autocomplete="new-password" minlength="6" maxlength="128" required></div><div class="auth-field"><label for="first-login-password-confirm">Gentag ny adgangskode</label><input id="first-login-password-confirm" name="first_login_password_confirm" type="password" autocomplete="new-password" minlength="6" maxlength="128" required></div>{% endif %}
     <label for="username">Brugernavn</label>
     <input id="username" name="username" type="text" autocomplete="username" required>
 
     <label for="password">Adgangskode</label>
     <input id="password" name="password" type="password" autocomplete="current-password" required>
 
-    <button class="btn primary" type="submit">Log ind</button>
+    <button class="btn primary" type="submit">Log ind {{ icon("next") }}</button>
   </form>
   {% endif %}
 </div>
