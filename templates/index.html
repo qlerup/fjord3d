@@ -1617,6 +1617,18 @@
   </div>
 </div>
 
+<dialog id="folderPreviewDialog" aria-labelledby="folderPreviewTitle" closedby="any">
+  <header>
+    <span class="folder-shape" aria-hidden="true"></span>
+    <h2 id="folderPreviewTitle" data-i18n-ignore></h2>
+    <button id="closeFolderPreview" class="icon-btn" type="button" aria-label="Luk" title="Luk" autofocus>{{ icon("x") }}</button>
+  </header>
+  <div id="folderPreviewGallery" data-i18n-ignore></div>
+  <footer>
+    <button id="openPreviewFolder" class="btn primary" type="button">Åbn mappe {{ icon("next") }}</button>
+  </footer>
+</dialog>
+
 <div id="imagePreviewModal" class="modal hidden">
   <div class="modal-backdrop"></div>
   <div class="modal-card modal-image-preview">
@@ -1764,12 +1776,16 @@
     aria-expanded="false"
     aria-controls="newUploadsOverlayBody"
   >
-    <span class="new-uploads-overlay-pill"><span id="newUploadsOverlayCount">0</span> nye</span>
-    <span id="newUploadsOverlayLabel" class="new-uploads-overlay-label">Nye uploadede filer, ikke set</span>
-    <span id="newUploadsOverlayChevron" class="new-uploads-overlay-chevron" aria-hidden="true">▾</span>
+    <span id="newUploadsOverlayCount" class="new-uploads-overlay-pill">0</span>
+    <span id="newUploadsOverlayLabel" class="new-uploads-overlay-label">Nye uploads</span>
+    {{ icon("next") }}
   </button>
   <div id="newUploadsOverlayBody" class="new-uploads-overlay-body hidden">
-    <div id="newUploadsOverlayMeta" class="new-uploads-overlay-meta">Seneste uploads</div>
+    <div class="new-uploads-overlay-actions">
+      <span id="newUploadsOverlayMeta" class="new-uploads-overlay-meta"></span>
+      <button id="markAllUploadsSeen" class="btn small" type="button">{{ icon("check") }} Marker alle som set</button>
+    </div>
+    <div id="markUploadsError" class="status error hidden" role="alert"></div>
     <ul id="newUploadsOverlayList" class="new-uploads-overlay-list"></ul>
   </div>
 </section>

@@ -32,7 +32,8 @@ user = app.load_user(str(uid))
 folder = app.ensure_user_storage_ready(user)
 source = app.folder_abs_path(folder)[1] / 'Test.stl'
 trimesh.creation.box(extents=[24,18,8]).export(source)
-app.upsert_file_record(folder, source.name, source, user.username, None)
+row = app.upsert_file_record(folder, source.name, source, "uploader", None)
+app._set_file_thumbnail_state(row["id"], "ready", app._generate_thumbnail_file(row, detailed=True))
 import json, zipfile, slice_geometry
 project = source.with_name("Two plates.3mf")
 slice_geometry.painted_project(trimesh.creation.box(extents=[16,12,4]), {}, 1, project)
@@ -186,6 +187,33 @@ G1 X200 Y200 E1"""
     assert result["segments"] == len(second["paths"]) // 8 + 3
 
 
+def check_library_previews(page):
+    preview = page.locator("#folderList .folder-thumbnail img").first
+    expect(preview).to_be_visible()
+    assert preview.bounding_box()["height"] >= 70
+    zoom = page.locator(".folder-tile-zoom").first
+    zoom.press("Enter")
+    dialog = page.locator("#folderPreviewDialog")
+    expect(dialog).to_be_visible()
+    expect(dialog.get_by_text("Test.stl", exact=True)).to_be_visible()
+    expect(dialog.locator("#openPreviewFolder")).to_be_in_viewport()
+    page.keyboard.press("Escape")
+    expect(zoom).to_be_focused()
+
+    page.click("#mapperSelectPrintReadyBtn")
+    page.locator(".folder-tile-main").first.press("Space")
+    expect(preview).to_be_visible()
+    expect(page.locator("#mapperSelectPrintReadyBtn")).to_be_enabled()
+    page.click("#mapperSelectExitBtn")
+
+    expect(page.locator("#newUploadsOverlayCount")).to_have_text("1")
+    page.click("#newUploadsOverlayToggle")
+    page.get_by_role("button", name="Marker alle som set").click()
+    expect(page.locator("#newUploadsOverlay")).to_be_hidden()
+    expect(page.locator(".folder-new-badge, .file-new-badge")).to_have_count(0)
+    assert page.request.get(urljoin(page.url, "/api/files/unseen-summary")).json()["total"] == 0
+
+
 def check_app_icons(page):
     manifest_url = urljoin(page.url, page.locator('link[rel="manifest"]').get_attribute("href"))
     response = page.request.get(manifest_url)
@@ -217,6 +245,7 @@ def verify(url, login):
         page.goto(url + "/" + login)
         page.locator("#appOnboardingDoneBtn").wait_for()
         onboarding(page)
+        check_library_previews(page)
         check_app_icons(page)
         check_layer_toolpaths(page)
         page.set_viewport_size(dict(width=1520, height=950))

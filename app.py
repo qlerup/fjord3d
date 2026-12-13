@@ -9889,6 +9889,8 @@ def _bootstrap_thumbnail_queue() -> None:
 def get_conn() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, timeout=SQLITE_TIMEOUT_SEC)
     conn.row_factory = sqlite3.Row
+    # SQLite's lower() only handles ASCII. Match the file list for names such as Søren.
+    conn.create_function("actor_identity", 1, _normalize_actor_identity, deterministic=True)
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute(f"PRAGMA busy_timeout={int(SQLITE_BUSY_TIMEOUT_MS)}")
     return conn
@@ -12298,35 +12300,6 @@ def _unseen_file_ids_for_rows(conn: sqlite3.Connection, user: User, rows: list[s
     return {file_id for file_id in candidate_ids if file_id not in seen_ids}
 
 
-def _unseen_folder_counts_for_user(conn: sqlite3.Connection, user: User) -> dict[str, int]:
-    if not user.is_admin:
-        return {}
-
-    rows = conn.execute("SELECT id, folder_path, uploaded_by FROM files").fetchall()
-    if not rows:
-        return {}
-
-    unseen_ids = _unseen_file_ids_for_rows(conn, user, rows)
-    if not unseen_ids:
-        return {}
-
-    counts: dict[str, int] = {}
-    for row in rows:
-        file_id = int(row["id"] or 0)
-        if file_id not in unseen_ids:
-            continue
-        folder = normalize_folder_path(str(row["folder_path"] or ""))
-        if not folder or _is_print_ready_project_files_folder_path(folder):
-            continue
-
-        lineage = _ancestor_paths(folder)
-        lineage.append(folder)
-        for path in lineage:
-            counts[path] = int(counts.get(path, 0)) + 1
-
-    return counts
-
-
 def _mark_files_seen_for_user(conn: sqlite3.Connection, user: User, file_ids: Iterable[Any]) -> list[int]:
     wanted_ids = _normalize_unique_positive_ids(file_ids)
     if not wanted_ids:
@@ -12364,24 +12337,38 @@ def _mark_files_seen_for_user(conn: sqlite3.Connection, user: User, file_ids: It
     return [file_id for file_id in wanted_ids if file_id in newly_seen_ids]
 
 
-def _unseen_total_count_for_user(conn: sqlite3.Connection, user: User) -> int:
-    if not user.is_admin:
-        return 0
+_UNSEEN_UPLOADS_SQL = """
+    FROM files f
+    LEFT JOIN user_file_seen s ON s.user_id=:user_id AND s.file_id=f.id
+    WHERE s.file_id IS NULL
+      AND actor_identity(f.uploaded_by) != :actor
+      AND instr('/' || lower(COALESCE(f.folder_path, '')) || '/', :project_folder) = 0
+"""
 
-    actor = _normalize_actor_identity(user.username)
-    excluded_folder_segment = f"/{PRINT_READY_PROJECT_FILES_FOLDER_NAME.lower()}/"
-    row = conn.execute(
-        """
-        SELECT COUNT(*) AS c
-        FROM files f
-        LEFT JOIN user_file_seen s ON s.user_id=? AND s.file_id=f.id
-        WHERE s.file_id IS NULL
-          AND lower(trim(COALESCE(f.uploaded_by, ''))) != ?
-          AND instr('/' || lower(COALESCE(f.folder_path, '')) || '/', ?) = 0
-        """,
-        (int(user.id), actor, excluded_folder_segment),
-    ).fetchone()
-    return int(row["c"] or 0) if row else 0
+
+def _unseen_upload_params(user: User) -> dict[str, Any]:
+    return {
+        "user_id": int(user.id),
+        "actor": _normalize_actor_identity(user.username),
+        "project_folder": f"/{PRINT_READY_PROJECT_FILES_FOLDER_NAME.lower()}/",
+    }
+
+
+def _unseen_folder_counts_for_user(conn: sqlite3.Connection, user: User) -> dict[str, int]:
+    if not user.is_admin:
+        return {}
+
+    rows = conn.execute(
+        f"SELECT f.folder_path, COUNT(*) AS n {_UNSEEN_UPLOADS_SQL} GROUP BY f.folder_path",
+        _unseen_upload_params(user),
+    )
+    counts: dict[str, int] = {}
+    for row in rows:
+        folder = normalize_folder_path(row["folder_path"])
+        if folder:
+            for path in [*_ancestor_paths(folder), folder]:
+                counts[path] = counts.get(path, 0) + row["n"]
+    return counts
 
 
 def _unseen_file_rows_for_user(
@@ -12404,21 +12391,14 @@ def _unseen_file_rows_for_user(
         safe_offset = 0
     safe_offset = max(0, safe_offset)
 
-    actor = _normalize_actor_identity(user.username)
-    excluded_folder_segment = f"/{PRINT_READY_PROJECT_FILES_FOLDER_NAME.lower()}/"
     rows = conn.execute(
-        """
+        f"""
         SELECT f.*
-        FROM files f
-        LEFT JOIN user_file_seen s ON s.user_id=? AND s.file_id=f.id
-        WHERE s.file_id IS NULL
-          AND lower(trim(COALESCE(f.uploaded_by, ''))) != ?
-          AND instr('/' || lower(COALESCE(f.folder_path, '')) || '/', ?) = 0
+        {_UNSEEN_UPLOADS_SQL}
         ORDER BY f.uploaded_at DESC, f.id DESC
-        LIMIT ?
-        OFFSET ?
+        LIMIT :limit OFFSET :offset
         """,
-        (int(user.id), actor, excluded_folder_segment, safe_limit, safe_offset),
+        {**_unseen_upload_params(user), "limit": safe_limit, "offset": safe_offset},
     ).fetchall()
 
     visible: list[sqlite3.Row] = []
@@ -17599,6 +17579,32 @@ def api_files_seen_batch():
     return jsonify({"ok": True, "seen_ids": seen_ids})
 
 
+@app.post("/api/files/seen-all")
+@login_required
+def api_files_seen_all():
+    if not current_user.is_admin:
+        return jsonify({"ok": False, "error": "Kun admin kan markere filer som set"}), 403
+
+    body = request.get_json(silent=True)
+    through_id = body.get("through_id") if isinstance(body, dict) else None
+    if type(through_id) is not int or not 0 < through_id < 2**63:
+        return jsonify({"ok": False, "error": "Ugyldigt fil-id"}), 400
+
+    # IDs increase even when an upload has an older timestamp. Keep newer arrivals unread on retries.
+    with closing(get_conn()) as conn:
+        result = conn.execute(
+            f"""
+            INSERT INTO user_file_seen(user_id, file_id, seen_at)
+            SELECT :user_id, f.id, :stamp
+            {_UNSEEN_UPLOADS_SQL}
+              AND f.id <= :through_id
+            """,
+            {**_unseen_upload_params(current_user), "stamp": now_iso(), "through_id": through_id},
+        )
+        conn.commit()
+        return jsonify({"ok": True, "seen_count": result.rowcount})
+
+
 @app.route("/api/files/unseen-summary", methods=["GET"])
 @login_required
 def api_files_unseen_summary():
@@ -17617,7 +17623,12 @@ def api_files_unseen_summary():
     offset = max(0, requested_offset)
 
     with closing(get_conn()) as conn:
-        total = _unseen_total_count_for_user(conn, current_user)
+        conn.execute("BEGIN")
+        summary = conn.execute(
+            f"SELECT COUNT(*) AS total, COALESCE(MAX(f.id), 0) AS through_id {_UNSEEN_UPLOADS_SQL}",
+            _unseen_upload_params(current_user),
+        ).fetchone()
+        total = summary["total"]
         rows = _unseen_file_rows_for_user(conn, current_user, limit=limit, offset=offset)
 
     items = [
@@ -17629,6 +17640,7 @@ def api_files_unseen_summary():
     return jsonify({
         "ok": True,
         "total": int(total),
+        "through_id": summary["through_id"],
         "items": items,
         "limit": int(limit),
         "offset": int(offset),

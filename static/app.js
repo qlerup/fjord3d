@@ -148,10 +148,11 @@
     excludedFileIds: new Set(),
     folderPreviewCache: Object.create(null),
     folderPreviewLoading: new Set(),
-    folderPreviewRequestToken: 0,
     folderUnseenCounts: Object.create(null),
     fileSeenInFlight: new Set(),
     unseenUploadsTotal: 0,
+    unseenUploadsThroughId: 0,
+    markedSeenThroughId: 0,
     unseenUploads: [],
     unseenUploadsExpanded: readPersistedUnseenUploadsOverlayExpanded(),
     unseenUploadsRequestToken: 0,
@@ -289,11 +290,14 @@
     newUploadsOverlayToggle: document.getElementById("newUploadsOverlayToggle"),
     newUploadsOverlayCount: document.getElementById("newUploadsOverlayCount"),
     newUploadsOverlayLabel: document.getElementById("newUploadsOverlayLabel"),
-    newUploadsOverlayChevron: document.getElementById("newUploadsOverlayChevron"),
     newUploadsOverlayBody: document.getElementById("newUploadsOverlayBody"),
     newUploadsOverlayMeta: document.getElementById("newUploadsOverlayMeta"),
     newUploadsOverlayList: document.getElementById("newUploadsOverlayList"),
+    markAllUploadsSeen: document.getElementById("markAllUploadsSeen"),
+    markUploadsError: document.getElementById("markUploadsError"),
     folderList: document.getElementById("folderList"),
+    folderPreviewDialog: document.getElementById("folderPreviewDialog"),
+    folderPreviewGallery: document.getElementById("folderPreviewGallery"),
     fileGrid: document.getElementById("fileGrid"),
     folderUpBtn: document.getElementById("folderUpBtn"),
     mapperDropZone: document.getElementById("mapperDropZone"),
@@ -3895,9 +3899,6 @@
     if (els.newUploadsOverlayToggle) {
       els.newUploadsOverlayToggle.setAttribute("aria-expanded", state.unseenUploadsExpanded ? "true" : "false");
     }
-    if (els.newUploadsOverlayChevron) {
-      els.newUploadsOverlayChevron.textContent = state.unseenUploadsExpanded ? "▴" : "▾";
-    }
     if (state.unseenUploadsExpanded) {
       window.setTimeout(maybeLoadMoreUnseenUploads, 0);
     }
@@ -3927,15 +3928,10 @@
       els.newUploadsOverlayCount.textContent = String(total);
     }
     if (els.newUploadsOverlayLabel) {
-      els.newUploadsOverlayLabel.textContent = total === 1
-        ? "Ny uploadet fil (ikke set)"
-        : "Nye uploadede filer (ikke set)";
+      els.newUploadsOverlayLabel.textContent = total === 1 ? "Ny upload" : "Nye uploads";
     }
     if (els.newUploadsOverlayMeta) {
-      const shown = items.length;
-      els.newUploadsOverlayMeta.textContent = shown > 0
-        ? `Viser ${shown} af ${total} nye uploads`
-        : `${total} nye uploads`;
+      els.newUploadsOverlayMeta.textContent = `Viser ${items.length} af ${total}`;
     }
     if (els.newUploadsOverlayList) {
       if (!items.length) {
@@ -3950,22 +3946,19 @@
             const folderPath = folderPathRaw || "-";
             const uploadedBy = String((item && item.uploaded_by) || "Ukendt");
             const uploadedAt = formatDateDa(item && item.uploaded_at ? item.uploaded_at : "");
-            const thumbUrl = String((item && item.thumb_url) || "").trim();
-            const contentUrl = String((item && item.content_url) || "").trim();
-            const mimeType = String((item && item.mime_type) || "").toLowerCase();
             const extLabel = String((item && item.ext) || "")
               .replace(".", "")
               .toUpperCase()
               .slice(0, 4) || "FIL";
-            const imageSrc = thumbUrl || (mimeType.startsWith("image/") ? contentUrl : "");
+            const imageSrc = thumbnailUrl(item);
             const thumbHtml = imageSrc
-              ? `<img class="new-uploads-overlay-thumb-img" src="${esc(imageSrc)}" alt="${esc(filename)}" loading="lazy" decoding="async">`
+              ? `<img class="new-uploads-overlay-thumb-img ${meshThumbnailClass(item)}" src="${esc(imageSrc)}" alt="" data-fallback="${esc(extLabel)}" loading="lazy" decoding="async">`
               : `<div class="new-uploads-overlay-thumb-placeholder">${esc(extLabel)}</div>`;
 
             return `
               <li class="new-uploads-overlay-item" data-file-id="${Number(item && item.id ? item.id : 0)}" data-folder-path="${esc(folderPathRaw)}" role="button" tabindex="0" aria-label="Åbn ${esc(filename)} i mappe ${esc(folderPath)}">
                 <div class="new-uploads-overlay-thumb">${thumbHtml}</div>
-                <div class="new-uploads-overlay-details">
+                <div class="new-uploads-overlay-details" data-i18n-ignore>
                   <div class="new-uploads-overlay-file" title="${esc(filename)}">${esc(filename)}</div>
                   <div class="new-uploads-overlay-sub">${esc(uploadedBy)} · ${esc(uploadedAt)}</div>
                   <div class="new-uploads-overlay-sub path" title="${esc(folderPath)}">${esc(folderPath)}</div>
@@ -3987,18 +3980,23 @@
     setUnseenUploadsExpanded(state.unseenUploadsExpanded);
   }
 
+  function resetUnseenUploads() {
+    state.unseenUploadsRequestToken++;
+    state.unseenUploadsTotal = 0;
+    state.unseenUploadsThroughId = 0;
+    state.unseenUploads = [];
+    state.unseenUploadsLoading = false;
+    state.unseenUploadsHasMore = false;
+    state.unseenUploadsNextOffset = 0;
+    state.unseenUploadsPreserveScroll = false;
+    renderUnseenUploadsOverlay();
+  }
+
   async function loadUnseenUploadsSummary(options = {}) {
     const opts = typeof options === "number" ? { limit: options } : (options || {});
     const reset = opts.reset !== false;
     if (state.role !== "admin") {
-      state.unseenUploadsRequestToken = Number((state.unseenUploadsRequestToken || 0) + 1);
-      state.unseenUploadsTotal = 0;
-      state.unseenUploads = [];
-      state.unseenUploadsLoading = false;
-      state.unseenUploadsHasMore = false;
-      state.unseenUploadsNextOffset = 0;
-      state.unseenUploadsPreserveScroll = false;
-      renderUnseenUploadsOverlay();
+      resetUnseenUploads();
       return;
     }
 
@@ -4026,6 +4024,7 @@
 
       const incoming = Array.isArray(data && data.items) ? data.items : [];
       state.unseenUploadsTotal = Math.max(0, Math.floor(Number(data && data.total ? data.total : 0)));
+      state.unseenUploadsThroughId = data.through_id;
       state.unseenUploadsNextOffset = Math.max(
         0,
         Math.floor(Number(data && data.next_offset != null ? data.next_offset : safeOffset + incoming.length) || 0)
@@ -4151,7 +4150,7 @@
 
     const wanted = Array.from(fileIds || [])
       .map((value) => Number(value || 0))
-      .filter((value) => value > 0 && !state.fileSeenInFlight.has(value));
+      .filter((value) => value > state.markedSeenThroughId && !state.fileSeenInFlight.has(value));
     if (!wanted.length) return;
 
     wanted.forEach((id) => state.fileSeenInFlight.add(id));
@@ -4162,7 +4161,7 @@
       });
 
       const seenIds = Array.isArray(data && data.seen_ids)
-        ? data.seen_ids.map((value) => Number(value || 0)).filter((value) => value > 0)
+        ? data.seen_ids.map(Number).filter((value) => value > state.markedSeenThroughId)
         : [];
       if (!seenIds.length) return;
 
@@ -4180,6 +4179,36 @@
     } finally {
       wanted.forEach((id) => state.fileSeenInFlight.delete(id));
     }
+  }
+
+  async function markAllUploadsSeen() {
+    const button = els.markAllUploadsSeen;
+    const throughId = state.unseenUploadsThroughId;
+    if (state.role !== "admin" || button.disabled || !throughId) return;
+
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    showStatus(els.markUploadsError, "");
+    try {
+      await api("/api/files/seen-all", { method: "POST", body: { through_id: throughId } });
+    } catch {
+      showStatus(els.markUploadsError, "Kunne ikke markere alle som set. Prøv igen.", "error");
+      return;
+    } finally {
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+    }
+
+    state.markedSeenThroughId = Math.max(state.markedSeenThroughId, throughId);
+    resetUnseenUploads();
+    state.folderUnseenCounts = Object.create(null);
+    for (const file of state.files) {
+      if (file.id <= throughId) file.is_new = false;
+    }
+    renderFiles();
+    renderFolderBrowser();
+    // Load fresh folder counts and the first page in case more files arrived.
+    loadFolders().catch(() => loadUnseenUploadsSummary().catch(() => {}));
   }
 
   function uiIcon(name) {
@@ -4312,38 +4341,38 @@
     }
     els.folderList.classList.remove("hidden");
     els.folderList.innerHTML = children
-      .map((child) => {
+      .map((child, index) => {
         const permission = {manage:"Administration", upload:"Kan uploade", view:"Kun visning"}[child.permission] || "";
         const subfolders = listDirectChildren(child.path).length;
         const detail = subfolders ? subfolders + (subfolders === 1 ? " undermappe" : " undermapper") : permission;
-        const isSelected = isFolderEffectivelySelected(String(child.path || ""));
-        const previewHtml = folderTilePreviewHtml(child.path);
+        const isSelected = isFolderEffectivelySelected(child.path);
+        const nameId = `folderName-${index}`;
         const unseenCount = Math.max(0, Number(child.unseen_count || 0));
         const unseenBadge = state.role === "admin" && unseenCount > 0
-          ? `<span class="folder-new-badge" title="${unseenCount} nye filer">${unseenCount}</span>`
+          ? `<span class="folder-new-badge">${unseenCount} ${unseenCount === 1 ? "ny" : "nye"}</span>`
           : "";
         return `
-          <div class="folder-tile ${isSelected ? "selected" : ""}" data-folder="${esc(child.path)}" role="button" tabindex="0">
-            <span class="select-mark ${isSelected ? "selected" : ""}"></span>
-            ${unseenBadge}
-            <div class="folder-shape" aria-hidden="true"></div>
-            <div class="folder-tile-preview">${previewHtml}</div>
-            <div class="folder-tile-name" title="${esc(child.name)}"><span class="hover-scroll-text">${esc(child.name)}</span></div>
-            <div class="folder-tile-meta">${esc(detail || "Mappe")}</div>
-            <div class="folder-tile-actions">
-              <button class="btn small folder-tile-open" type="button" data-folder-open="${esc(child.path)}">Åbn</button>
-            </div>
-          </div>
+          <article class="folder-tile ${isSelected ? "selected" : ""}" data-folder="${esc(child.path)}">
+            <button type="button" class="folder-tile-main" ${state.selectMode ? `aria-pressed="${isSelected}"` : ""}>
+              <span class="folder-shape" aria-hidden="true"></span>
+              <span class="select-mark ${isSelected ? "selected" : ""}" aria-hidden="true"></span>
+              <span class="folder-tile-name" id="${nameId}" data-i18n-ignore title="${esc(child.name)}"><span class="hover-scroll-text">${esc(child.name)}</span></span>
+              <span class="folder-tile-meta"><span>${esc(detail || "Mappe")}</span>${unseenBadge}</span>
+              <span class="folder-tile-preview" aria-hidden="true">${folderTilePreviewHtml(state.folderPreviewCache[child.path])}</span>
+            </button>
+            ${state.selectMode
+              ? `<button class="btn small folder-tile-open" type="button" aria-describedby="${nameId}">Åbn</button>`
+              : `<button class="icon-btn folder-tile-zoom" type="button" title="Vis større billeder" aria-label="Vis større billeder" aria-describedby="${nameId}" aria-haspopup="dialog">${uiIcon("fit")}</button>`}
+          </article>
         `;
       })
       .join("");
 
     bindHoverMarqueeCards(els.folderList, ".folder-tile", ".folder-tile-name");
-
-    ensureFolderTilePreviews(folder, children).catch(() => {});
+    for (const child of children) loadFolderTilePreview(child.path);
   }
 
-  function filePreviewUrlForFolderTile(file) {
+  function thumbnailUrl(file) {
     if (!file || typeof file !== "object") return "";
     const thumb = String(file.thumb_url || "").trim();
     if (thumb) return thumb;
@@ -4355,79 +4384,66 @@
   }
 
   function buildFolderPreviewEntry(files) {
-    const items = Array.isArray(files) ? files : [];
-    const seen = new Set();
-    const urls = [];
-    items.forEach((file) => {
-      const url = filePreviewUrlForFolderTile(file);
-      if (!url || seen.has(url)) return;
-      seen.add(url);
-      urls.push(url);
-    });
-    return {
-      urls: urls.slice(0, 4),
-      itemCount: items.length,
-      loadedAt: Date.now(),
-    };
-  }
-
-  function folderTilePreviewHtml(folderPath) {
-    const key = String(folderPath || "").trim();
-    const entry = key ? state.folderPreviewCache[key] : null;
-    const urls = Array.isArray(entry && entry.urls) ? entry.urls.filter(Boolean) : [];
-    if (!urls.length) {
-      const loadingClass = key && state.folderPreviewLoading.has(key) ? " loading" : "";
-      return `<div class="folder-tile-preview-empty${loadingClass}">${uiIcon("next")}</div>`;
+    const previews = [];
+    for (const file of files) {
+      const url = thumbnailUrl(file);
+      if (!url || previews.some(item => item.url === url)) continue;
+      previews.push({ url, name: fileDisplayName(file), imageClass: meshThumbnailClass(file) });
+      if (previews.length === 4) break;
     }
-
-    const variant = urls.length === 1 ? "v1" : (urls.length <= 3 ? "v2" : "v4");
-    const maxCells = variant === "v1" ? 1 : (variant === "v2" ? 2 : 4);
-    const cells = urls
-      .slice(0, maxCells)
-      .map((url) => `<img src="${esc(url)}" alt="" loading="lazy" decoding="async">`)
-      .join("");
-
-    return `<div class="folder-tile-preview-mosaic"><div class="folder-tile-grid ${variant}">${cells}</div></div>`;
+    return previews;
   }
 
-  async function ensureFolderTilePreviews(parentFolder, children) {
-    const expectedParent = String(parentFolder || "");
-    const activeFolder = currentFolder() || state.homeFolder || "";
-    if (activeFolder !== expectedParent) return;
+  function folderTilePreviewHtml(previews) {
+    if (!previews) return '<span class="folder-preview-loading"></span>';
+    if (!previews.length) return `<span class="folder-preview-empty">${uiIcon("box")} Ingen forhåndsvisning</span>`;
+    return previews.map(item => `
+      <span class="folder-thumbnail" data-i18n-ignore title="${esc(item.name)}">
+        <img class="${item.imageClass}" src="${esc(item.url)}" alt="" loading="lazy" decoding="async">
+      </span>`).join("");
+  }
 
-    const targetPaths = (Array.isArray(children) ? children : [])
-      .map((child) => String(child && child.path ? child.path : "").trim())
-      .filter(Boolean);
+  async function loadFolderTilePreview(path) {
+    if (state.folderPreviewCache[path] || state.folderPreviewLoading.has(path)) return;
+    state.folderPreviewLoading.add(path);
+    try {
+      const data = await api(`/api/folders/preview?folder=${encodeURIComponent(path)}`);
+      state.folderPreviewCache[path] ??= buildFolderPreviewEntry(data.items || []);
+    } catch {
+      // Leave failures out of the cache so revisiting the folder retries the request.
+    } finally {
+      state.folderPreviewLoading.delete(path);
+    }
+    const strip = els.folderList.querySelector(`[data-folder="${CSS.escape(path)}"] .folder-tile-preview`);
+    if (strip) strip.innerHTML = folderTilePreviewHtml(state.folderPreviewCache[path] || []);
+  }
 
-    const missing = targetPaths.filter((path) => {
-      const inCache = Object.prototype.hasOwnProperty.call(state.folderPreviewCache, path);
-      return !inCache && !state.folderPreviewLoading.has(path);
-    });
-    if (!missing.length) return;
+  function showFolderPreview(tile) {
+    const path = tile.dataset.folder;
+    const previews = state.folderPreviewCache[path];
+    if (!previews?.length) return;
+    document.getElementById("folderPreviewTitle").textContent = tile.querySelector(".folder-tile-name").textContent;
+    els.folderPreviewGallery.innerHTML = previews.map(item => `
+      <figure>
+        <div class="folder-thumbnail"><img class="${item.imageClass}" src="${esc(item.url)}" alt=""></div>
+        <figcaption>${esc(item.name)}</figcaption>
+      </figure>`).join("");
+    els.folderPreviewDialog.dataset.path = path;
+    els.folderPreviewDialog.showModal();
+  }
 
-    const requestToken = ++state.folderPreviewRequestToken;
-    const jobs = missing.map(async (path) => {
-      state.folderPreviewLoading.add(path);
-      try {
-        const data = await api(`/api/folders/preview?folder=${encodeURIComponent(path)}`);
-        const files = Array.isArray(data.items) ? data.items : [];
-        state.folderPreviewCache[path] = buildFolderPreviewEntry(files);
-      } catch (_err) {
-        state.folderPreviewCache[path] = { urls: [], itemCount: 0, failed: true, loadedAt: Date.now() };
-      } finally {
-        state.folderPreviewLoading.delete(path);
-      }
-    });
-
-    await Promise.allSettled(jobs);
-
-    const stillSameFolder = (currentFolder() || state.homeFolder || "") === expectedParent;
-    if (stillSameFolder && requestToken === state.folderPreviewRequestToken) {
-      renderFolderBrowser();
+  async function openLibraryFolder(path) {
+    els.folderSelect.value = path;
+    state.currentFolder = els.folderSelect.value;
+    try {
+      await loadFiles();
+    } catch (err) {
+      showStatus(els.uploadStatus, err.message, "error");
     }
   }
 
   async function loadFolders() {
+    const seenThroughId = state.markedSeenThroughId;
     const data = await api("/api/folders");
     state.folders = Array.isArray(data.items) ? data.items : [];
     const unseenRaw = data && data.unseen_counts && typeof data.unseen_counts === "object"
@@ -4441,18 +4457,8 @@
         unseenMap[path] = count;
       }
     });
-    state.folderUnseenCounts = unseenMap;
-    if (state.role === "admin") {
-      loadUnseenUploadsSummary().catch(() => {});
-    } else {
-      state.unseenUploadsTotal = 0;
-      state.unseenUploads = [];
-      state.unseenUploadsLoading = false;
-      state.unseenUploadsHasMore = false;
-      state.unseenUploadsNextOffset = 0;
-      state.unseenUploadsPreserveScroll = false;
-      renderUnseenUploadsOverlay();
-    }
+    if (seenThroughId === state.markedSeenThroughId) state.folderUnseenCounts = unseenMap;
+    loadUnseenUploadsSummary().catch(() => {});
 
     const options = state.folders.map((f) => f.path);
     if (!state.currentFolder) {
@@ -4530,6 +4536,10 @@
     return urls.slice(0, 20);
   }
 
+  function meshThumbnailClass(file) {
+    return [".stl", ".obj"].includes(fileNormalizedExt(file)) ? "mesh-thumb" : "";
+  }
+
   function filePreviewHtml(file, options = {}) {
     const displayName = fileDisplayName(file);
     const interactive = !!(options && options.interactive);
@@ -4558,7 +4568,7 @@
     }
 
     if (file.thumb_url) {
-      const mesh = [".stl", ".obj"].includes(fileNormalizedExt(file)) ? "mesh-thumb" : "";
+      const mesh = meshThumbnailClass(file);
       return `<img class="${mesh}" src="${esc(file.thumb_url)}" alt="${esc(displayName)}" loading="lazy">`;
     }
     if (file.external_cover_url && allowLinkPreview) {
@@ -12306,6 +12316,7 @@
       if (state.currentInfoFileId) {
         closeFileInfoDrawer();
       }
+      updateSelectModeUi();
       syncThumbPoller();
       updateThumbTopStatus();
       updateStats();
@@ -12324,7 +12335,7 @@
         const id = Number(file.id || 0);
         const isSelected = isFileEffectivelySelected(file);
         const sliceBadge = sliceBadgeHtml(file);
-        const isNew = state.role === "admin" && !!file.is_new;
+        const isNew = state.role === "admin" && !!file.is_new && id > state.markedSeenThroughId;
         const newBadge = isNew ? '<span class="file-new-badge" title="Ny fil">Ny</span>' : "";
         const typeBadge = fileTypeBadgeHtml(file);
         const displayName = fileDisplayName(file);
@@ -12691,10 +12702,7 @@
     state.zipJobs = Array.isArray(data.zip_jobs) ? data.zip_jobs : [];
     const folderKey = String(folder || "");
     const currentFolderPreview = buildFolderPreviewEntry(state.files);
-    const previewUrls = Array.isArray(currentFolderPreview.urls)
-      ? currentFolderPreview.urls.filter(Boolean)
-      : [];
-    if (previewUrls.length) {
+    if (currentFolderPreview.length) {
       state.folderPreviewCache[folderKey] = currentFolderPreview;
     }
     renderFiles();
@@ -18662,50 +18670,41 @@
       });
     }
 
-    if (els.folderList) {
-      els.folderList.addEventListener("click", async (event) => {
-        const openBtn = event.target.closest("[data-folder-open]");
-        if (openBtn && els.folderSelect) {
-          event.stopPropagation();
-          els.folderSelect.value = openBtn.dataset.folderOpen || "";
-          state.currentFolder = els.folderSelect.value;
-          await loadFiles();
-          return;
-        }
-        const btn = event.target.closest("[data-folder]");
-        if (!btn || !els.folderSelect) return;
-        if (state.selectMode) {
-          toggleFolderSelection(btn.dataset.folder || "");
-          cleanupPrintReadyExclusions();
-          renderFolderBrowser();
-          renderFiles();
-          updateSelectModeUi();
-          return;
-        }
-        els.folderSelect.value = btn.dataset.folder || "";
-        state.currentFolder = els.folderSelect.value;
-        await loadFiles();
-      });
+    els.folderList.addEventListener("click", (event) => {
+      const tile = event.target.closest("[data-folder]");
+      if (!tile) return;
+      if (event.target.closest(".folder-tile-zoom")) return showFolderPreview(tile);
+      const path = tile.dataset.folder;
+      if (!state.selectMode || event.target.closest(".folder-tile-open")) return openLibraryFolder(path);
 
-      els.folderList.addEventListener("keydown", async (event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        if (event.target.closest("[data-folder-open]")) return;
-        const tile = event.target.closest("[data-folder]");
-        if (!tile || !els.folderSelect) return;
-        event.preventDefault();
-        if (state.selectMode) {
-          toggleFolderSelection(tile.dataset.folder || "");
-          cleanupPrintReadyExclusions();
-          renderFolderBrowser();
-          renderFiles();
-          updateSelectModeUi();
-          return;
-        }
-        els.folderSelect.value = tile.dataset.folder || "";
-        state.currentFolder = els.folderSelect.value;
-        await loadFiles();
-      });
-    }
+      toggleFolderSelection(path);
+      cleanupPrintReadyExclusions();
+      const selected = isFolderEffectivelySelected(path);
+      tile.classList.toggle("selected", selected);
+      tile.querySelector(".select-mark").classList.toggle("selected", selected);
+      tile.querySelector(".folder-tile-main").setAttribute("aria-pressed", String(selected));
+      renderFiles();
+    });
+
+    els.folderList.addEventListener("error", (event) => {
+      const image = event.target;
+      if (!image.matches(".folder-thumbnail img")) return;
+      const path = image.closest("[data-folder]").dataset.folder;
+      const remaining = state.folderPreviewCache[path].filter(item => item.url !== image.getAttribute("src"));
+      state.folderPreviewCache[path] = remaining;
+      const strip = image.closest(".folder-tile-preview");
+      image.parentElement.remove();
+      if (!remaining.length) strip.innerHTML = folderTilePreviewHtml([]);
+    }, true);
+
+    els.folderPreviewGallery.addEventListener("error", (event) => {
+      if (event.target.matches("img")) event.target.parentElement.innerHTML = uiIcon("box");
+    }, true);
+    document.getElementById("closeFolderPreview").onclick = () => els.folderPreviewDialog.close();
+    document.getElementById("openPreviewFolder").onclick = () => {
+      els.folderPreviewDialog.close();
+      openLibraryFolder(els.folderPreviewDialog.dataset.path);
+    };
 
     if (els.mapperSelectExitBtn) {
       els.mapperSelectExitBtn.addEventListener("click", () => toggleSelectMode(false));
@@ -19066,7 +19065,17 @@
       });
     }
 
+    els.markAllUploadsSeen.addEventListener("click", markAllUploadsSeen);
+
     if (els.newUploadsOverlayList) {
+      els.newUploadsOverlayList.addEventListener("error", (event) => {
+        const image = event.target;
+        if (!image.matches(".new-uploads-overlay-thumb-img")) return;
+        const label = document.createElement("span");
+        label.className = "new-uploads-overlay-thumb-placeholder";
+        label.textContent = image.dataset.fallback;
+        image.replaceWith(label);
+      }, true);
       const onOpenUnseenOverlayItem = async (target) => {
         const item = target && target.closest
           ? target.closest(".new-uploads-overlay-item[data-file-id]")
