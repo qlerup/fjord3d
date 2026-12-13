@@ -17,6 +17,11 @@
 
   const TEXT = {
     en: {
+      "Lagvisning": "Layer view",
+      "Farver efter": "Color by",
+      "Linjetype": "Line type",
+      "Vis bevægelser": "Show travel",
+      "Store print vises med tynde linjer i 3D.": "Large prints use thin lines in 3D.",
       "Hovedmenu": "Main menu",
       "Værksted": "Workshop",
       "Bibliotek": "Library",
@@ -490,6 +495,11 @@
       "Ændringer gemt. Udfyld begge kodefelter for at gemme adgangskode.": "Changes saved. Fill in both password fields to save the password.",
     },
     fr: {
+      "Lagvisning": "Aperçu des couches",
+      "Farver efter": "Couleurs par",
+      "Linjetype": "Type de ligne",
+      "Vis bevægelser": "Afficher les déplacements",
+      "Store print vises med tynde linjer i 3D.": "Les grandes impressions utilisent des lignes fines en 3D.",
       "Hovedmenu": "Menu principal",
       "Værksted": "Atelier",
       "Bibliotek": "Bibliothèque",

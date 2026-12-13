@@ -5493,50 +5493,121 @@
       sceneView=null;
     }
     function buildScene() {
-      const {THREE,OrbitControls}=state.threeModules;
-      const scene=new THREE.Scene(), camera=new THREE.PerspectiveCamera(42,1,.05,10000);
-      const renderer=new THREE.WebGLRenderer({canvas:view,antialias:true,alpha:true});
+      const {THREE, OrbitControls} = state.threeModules;
+      const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(42,1,.05,10000);
+      const renderer = new THREE.WebGLRenderer({canvas:view,antialias:true,alpha:true});
       renderer.setSize(1100,1100,false);
-      const controls=new OrbitControls(camera,view);
-      const height=data.layers.at(-1).z;
-      const span=Math.max(data.maxX-data.minX,data.maxY-data.minY,height,5);
-      const cx=(data.minX+data.maxX)/2, cy=(data.minY+data.maxY)/2;
       camera.up.set(0,0,1);
+      const controls = new OrbitControls(camera,view);
+      const height = data.layers.at(-1).z;
+      const sx = data.maxX-data.minX, sy = data.maxY-data.minY;
+      const span = Math.max(sx,sy,height,5);
+      const cx = (data.minX+data.maxX)/2, cy = (data.minY+data.maxY)/2;
       controls.target.set(cx,cy,height/2);
-      camera.position.copy(controls.target).add(new THREE.Vector3(span,-span*1.35,span));
+      const direction = new THREE.Vector3(.85,-1.4,1.15).normalize();
+      camera.position.copy(controls.target).addScaledVector(direction,Math.max(1.43*Math.hypot(sx,sy,height),6));
+      controls.minDistance=.5;
+      controls.maxDistance=span*10;
       controls.update();
-      const geometry=new THREE.BufferGeometry(), material=new THREE.LineBasicMaterial({vertexColors:true});
-      const length=data.layers.reduce((n,l)=>n+l.paths.length,0);
-      const coords=new Float32Array(length), colors=new Uint8Array(length);
-      const ends=[], moves=plateEl("showMoves").checked, byTool=plateEl("layerScheme").value==="filament";
-      const cache=new Map();
-      let k=0;
+      controls.saveState();
+      const grid = new THREE.GridHelper(span*1.35,20,0x596778,0x3e495e);
+      grid.rotation.x=Math.PI/2;
+      grid.position.set(cx,cy,-.08);
+      grid.material.transparent=true;
+      grid.material.opacity=.48;
+      scene.add(grid);
+
+      // For small and medium prints, draw flattened beads at the widths and
+      // heights reported by Studio. Large jobs retain the lighter line view.
+      const solid = data.segments <= (matchMedia("(pointer:coarse)").matches ? 45000 : 130000);
+      const moves = plateEl("showMoves").checked, byTool = plateEl("layerScheme").value === "filament";
+      const cache = new Map(), ends = [];
+      let count=0, lineCount=0;
+      for (const {paths:p} of data.layers) {
+        for (let j=0;j<p.length;j+=data.stride) {
+          if (solid && p[j+5]) count++;
+          else if (p[j+5] || moves) lineCount++;
+        }
+      }
+      const coords = new Float32Array(lineCount*6), colors = new Uint8Array(lineCount*6);
+      const geometry = new THREE.BufferGeometry(), material = new THREE.LineBasicMaterial({vertexColors:true});
+      const transform = new THREE.Object3D();
+      let beads=null;
+      if (count) {
+        const profile = new THREE.CylinderGeometry(.5,.5,1,8);
+        const resin = new THREE.MeshPhongMaterial({shininess:22, specular:0x262626});
+        beads = new THREE.InstancedMesh(profile,resin,count);
+        beads.frustumCulled=false;
+        const key = new THREE.DirectionalLight(0xfffaf4,2.4);
+        key.position.set(-2,-3,5);
+        const fill = new THREE.DirectionalLight(0xcbe1ff,1.25);
+        fill.position.set(1,3,2);
+        scene.add(beads,key,fill,new THREE.AmbientLight(0xffffff,1.35));
+      }
+      let k=0, n=0;
       for (const {z,paths:p} of data.layers) {
-        for (let j=0;j<p.length;j+=6) {
-          const t=p[j+4],f=p[j+5];
+        for (let j=0;j<p.length;j+=data.stride) {
+          const t=p[j+4], f=p[j+5];
           if (!moves && !f) continue;
           const hex=!f ? palette[0] : byTool ? data.colors[t] || palette[1] : palette[1+(f-1)%8];
-          if (!cache.has(hex)) cache.set(hex,new THREE.Color(hex).toArray().map(c=>Math.round(c*255)));
+          if (!cache.has(hex)) {
+            const color = new THREE.Color(hex);
+            if (color.r+color.g+color.b < .04) color.addScalar(.022);
+            cache.set(hex,color);
+          }
           const color=cache.get(hex);
-          for (let v=j;v<j+4;v+=2) {
-            colors.set(color,k);
-            coords[k++]=p[v]; coords[k++]=p[v+1]; coords[k++]=z;
+          const dx=p[j+2]-p[j], dy=p[j+3]-p[j+1];
+          if (beads && f) {
+            const w=p[j+6], h=p[j+7];
+            transform.position.set(p[j]+dx/2,p[j+1]+dy/2,z-h/2);
+            transform.rotation.z=Math.atan2(-dx,dy);
+            transform.scale.set(w,Math.hypot(dx,dy)+Math.min(.04,w/8),h);
+            transform.updateMatrix();
+            beads.setMatrixAt(n,transform.matrix);
+            beads.setColorAt(n++,color);
+          } else {
+            const shade = f ? .50+.30*Math.abs(Math.sin(Math.atan2(dy,dx)+.6))+.20*z/Math.max(height,.1) : .6;
+            for (let v=j;v<j+4;v+=2) {
+              colors[k]=Math.round(color.r*shade*255); coords[k++]=p[v];
+              colors[k]=Math.round(color.g*shade*255); coords[k++]=p[v+1];
+              colors[k]=Math.round(color.b*shade*255); coords[k++]=z;
+            }
           }
         }
-        ends.push(k/3);
+        ends.push([n,k/3]);
       }
-      geometry.setAttribute("position",new THREE.BufferAttribute(coords.subarray(0,k),3));
-      geometry.setAttribute("color",new THREE.BufferAttribute(colors.subarray(0,k),3,true));
-      scene.add(new THREE.LineSegments(geometry,material));
+      if (k) {
+        geometry.setAttribute("position",new THREE.BufferAttribute(coords,3));
+        geometry.setAttribute("color",new THREE.BufferAttribute(colors,3,true));
+        scene.add(new THREE.LineSegments(geometry,material));
+      }
       const render=()=>renderer.render(scene,camera);
       controls.addEventListener("change",render);
       return {
-        draw(i) { geometry.setDrawRange(0,ends[i]); render(); },
-        dispose() { controls.dispose(); geometry.dispose(); material.dispose(); renderer.dispose(); }
+        solid,
+        reset() { controls.reset(); render(); },
+        draw(i) {
+          if (beads) beads.count=ends[i][0];
+          geometry.setDrawRange(0,ends[i][1]);
+          render();
+        },
+        dispose() {
+          controls.dispose();
+          grid.geometry.dispose();
+          grid.material.dispose();
+          if (beads) { beads.geometry.dispose(); beads.material.dispose(); beads.dispose(); }
+          geometry.dispose();
+          material.dispose();
+          renderer.dispose();
+        }
       };
     }
+    plateEl("layerReset").onclick = () => sceneView?.reset();
     toggle.onchange=async()=>{
-      if (toggle.checked) await ensureThreeModules();
+      if (toggle.checked) {
+        try { await ensureThreeModules(); }
+        catch { toggle.checked=false; }
+      }
       draw();
     };
 
@@ -5554,6 +5625,8 @@
       }
       canvas.style.display=toggle.checked ? "none" : "block";
       view.classList.toggle("hidden",!toggle.checked);
+      plateEl("layerReset").hidden = !toggle.checked;
+      plateEl("layerApprox").hidden = !toggle.checked || sceneView?.solid;
       const layer = data.layers[range.valueAsNumber-1];
       const byTool = plateEl("layerScheme").value === "filament";
       const paths = layer.paths, legend = new Map();
@@ -5564,13 +5637,14 @@
       ctx.scale(scale,-scale);
       ctx.translate(-(data.minX+data.maxX)/2, -(data.minY+data.maxY)/2);
       ctx.lineCap = "round";
-      for (let j=0; j<paths.length; j+=6) {
+      for (let j=0; j<paths.length; j+=data.stride) {
         const tool=paths[j+4], feature=paths[j+5];
         if (!feature && !plateEl("showMoves").checked) continue;
         const color = !feature ? palette[0] : byTool ? data.colors[tool] || palette[1] : palette[1+(feature-1)%8];
         legend.set(!feature ? "Bevægelse" : byTool ? "F"+(tool+1) : data.features[feature], color);
+        if (toggle.checked) continue;
         ctx.strokeStyle = color;
-        ctx.lineWidth = feature ? Math.max(1/scale, 0.32) : 0.8/scale;
+        ctx.lineWidth = feature ? Math.max(1/scale, paths[j+6]) : 0.8/scale;
         ctx.beginPath();
         ctx.moveTo(paths[j],paths[j+1]);
         ctx.lineTo(paths[j+2],paths[j+3]);
@@ -5578,6 +5652,7 @@
       }
       ctx.restore();
       plateEl("layerTitle").textContent = "Lag " + range.value + " / " + range.max + " · Z " + layer.z + " mm";
+      range.setAttribute("aria-valuetext",plateEl("layerTitle").textContent);
       plateEl("layerLegend").replaceChildren(...Array.from(legend, ([name, color]) => {
         const item = document.createElement("span");
         const chip = document.createElement("canvas");
@@ -5595,6 +5670,10 @@
     dialog.onclose = () => { stop(); disposeScene(); worker?.terminate(); data = null; };
     plateEl("openLayers").onclick = () => {
       dialog.showModal();
+      play.disabled = range.disabled = toggle.disabled = true;
+      view.classList.add("hidden");
+      plateEl("layerReset").hidden = plateEl("layerApprox").hidden = true;
+      canvas.style.display = "block";
       ctx.clearRect(0,0,1100,1100);
       plateEl("layerLegend").replaceChildren();
       plateEl("layerTitle").textContent = "Læser G-kode…";
@@ -5603,6 +5682,8 @@
       worker.onmessage = event => {
         if (event.data.error) { plateEl("layerTitle").textContent = event.data.error; return; }
         data = event.data;
+        play.disabled = range.disabled = data.layers.length <= 1;
+        toggle.disabled = false;
         range.max = data.layers.length;
         range.value = 1;
         draw();

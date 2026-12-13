@@ -1483,21 +1483,34 @@
   </div>
 </div>
 
-<dialog id="layerDialog" data-worker="{{ url_for('static', filename='slice-layers.js', v=app_build) }}">
-  <div class="toolbar"><strong id="layerTitle">G-kode</strong><button class="btn" type="button" id="closeLayers">Luk</button></div>
-  <div>
-    <label><input type="checkbox" id="layer3d"> 3D</label>
-    <button class="btn small" id="layerPlay" type="button">Afspil</button>
-    <select class="select" id="layerSpeed" aria-label="Afspilningshastighed"><option value="500">2 lag/s</option><option value="100">10 lag/s</option><option value="25">40 lag/s</option></select>
+<dialog id="layerDialog" aria-labelledby="layerTitle" data-worker="{{ url_for('static', filename='slice-layers.js', v=app_build) }}">
+  <header class="layer-head">
+    <strong id="layerTitle">G-kode</strong>
+    <button class="icon-btn" type="button" aria-label="Luk" title="Luk" id="closeLayers">{{ icon("x") }}</button>
+  </header>
+  <div class="layer-viewport">
+    <canvas class="hidden" id="layerScene" aria-label="3D-værktøjsbaner"></canvas>
+    <canvas width="1100" height="1100" id="toolpaths" aria-label="Værktøjsbaner for valgt lag"></canvas>
+    <button class="icon-btn" id="layerReset" type="button" title="Vis plade" aria-label="Vis plade" hidden>{{ icon("fit") }}</button>
   </div>
-  <canvas class="hidden" id="layerScene" aria-label="3D-værktøjsbaner"></canvas>
-  <canvas width="1100" height="1100" id="toolpaths" aria-label="Værktøjsbaner for valgt lag"></canvas>
-  <label>Lag <input type="range" min="1" max="1" id="layerRange" value="1"></label>
-  <div class="toolbar">
-    <select class="select" id="layerScheme"><option value="filament">Filament</option><option value="feature">Linjetype</option></select>
-    <label><input id="showMoves" type="checkbox"> Vis bevægelser</label>
+  <div class="layer-panel">
+    <div class="layer-row">
+      <strong>Lagvisning</strong>
+      <label class="layer-check"><input type="checkbox" id="layer3d"> 3D</label>
+    </div>
+    <input type="range" min="1" max="1" id="layerRange" value="1" aria-label="Lag">
+    <div class="layer-row">
+      <button class="btn primary" id="layerPlay" type="button">Afspil</button>
+      <select class="select" id="layerSpeed" aria-label="Afspilningshastighed"><option value="500">2 lag/s</option><option value="100">10 lag/s</option><option value="25">40 lag/s</option></select>
+    </div>
+    <div class="layer-colors">
+      <label for="layerScheme">Farver efter</label>
+      <select class="select" id="layerScheme"><option value="filament">Filament</option><option value="feature">Linjetype</option></select>
+    </div>
+    <label class="layer-check"><input id="showMoves" type="checkbox"> Vis bevægelser</label>
+    <div id="layerLegend"></div>
+    <p id="layerApprox" class="hint" hidden>Store print vises med tynde linjer i 3D.</p>
   </div>
-  <div id="layerLegend"></div>
 </dialog>
 <div id="sliceNozzlePickModal" class="modal hidden">
   <div class="modal-backdrop"></div>

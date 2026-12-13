@@ -3,9 +3,19 @@ function decode(text) {
   const layers = [], features = ["Travel"], colors = [];
   let tool = 0, feature = 1, x = 0, y = 0, e = 0, xyzRelative = false, eRelative = false;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  let layer = null, paths = [], segments = 0;
+  // Segments contain x0,y0,x1,y1,tool,feature,width,height, all in mm.
+  // Studio emits changes mid-layer, especially for variable-width walls.
+  const stride = 8;
+  let layer = null, paths = [], segments = 0, width = 0.4, height = 0.2;
+  function dimension(raw, fallback) {
+    const n = Number(raw.slice(raw.indexOf(":")+1));
+    return Number.isFinite(n) && n > 0 && n <= 10 ? n : fallback;
+  }
   function flush() {
-    if (layer && paths.length) layers.push({ z: layer.z, paths: new Float32Array(paths) });
+    if (layer && paths.length) {
+      const z = layer.z ?? Number(((layers.at(-1)?.z || 0) + height).toFixed(5));
+      layers.push({ z, paths: new Float32Array(paths) });
+    }
     paths = [];
   }
   function line(nx, ny, print) {
@@ -15,7 +25,7 @@ function decode(text) {
         minX = Math.min(x, nx, minX); minY = Math.min(y, ny, minY);
         maxX = Math.max(x, nx, maxX); maxY = Math.max(y, ny, maxY);
       }
-      paths.push(x, y, nx, ny, tool, print ? feature : 0);
+      paths.push(x, y, nx, ny, tool, print ? feature : 0, print ? width : 0, print ? height : 0);
     }
     x = nx; y = ny;
   }
@@ -25,9 +35,14 @@ function decode(text) {
       if (raw.startsWith("; filament_colour =")) {
         colors.push(...raw.slice(raw.indexOf("=")+1).trim().split(";").map(c => /^#[0-9a-f]{6}/i.test(c) ? c.slice(0,7) : "#56bfee"));
       } else if (raw.startsWith("; CHANGE_LAYER")) {
-        flush(); layer = { z: "?" };
+        flush(); layer = { z: null };
       } else if (layer && raw.startsWith("; Z_HEIGHT:")) {
-        layer.z = raw.split(":")[1].trim();
+        const z = Number(raw.split(":")[1].trim());
+        if (Number.isFinite(z) && z >= 0) layer.z = z;
+      } else if (raw.startsWith("; LAYER_HEIGHT:")) {
+        height = dimension(raw, height);
+      } else if (raw.startsWith("; LINE_WIDTH:")) {
+        width = dimension(raw, width);
       } else if (raw.startsWith("; FEATURE:")) {
         const name = raw.slice(10).trim();
         if (!features.includes(name)) features.push(name);
@@ -67,7 +82,7 @@ function decode(text) {
   }
   flush();
   if (!layers.length || !Number.isFinite(minX)) throw new Error("Ingen printbaner fundet.");
-  return { layers, colors, features, minX, minY, maxX, maxY };
+  return { layers, colors, features, minX, minY, maxX, maxY, stride, segments };
 }
 
 self.onmessage = async ({ data }) => {

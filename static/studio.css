@@ -203,19 +203,42 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 .slice-result-actions .btn {flex:1; white-space:nowrap; padding:9px}
 .slice-result-actions #sliceResultDownloadLink {background:var(--ink); color:#fff; flex:2; border-color:transparent}
 #layerDialog {
-  background:white; color:var(--text); width:min(94vw,calc(100dvh - 230px),860px); min-width:min(94vw,425px);
-  max-width:94vw; max-height:95dvh; border:0; border-radius:16px; padding:20px; box-shadow:var(--shadow);
+  background:white; color:var(--text); width:min(95vw,calc(93dvh + 158px),1180px);
+  max-width:95vw; max-height:96dvh; border:0; border-radius:16px; padding:16px; box-shadow:var(--shadow);
+  grid-template-columns:minmax(0,1fr) clamp(215px,22vw,255px); gap:12px 18px; align-items:start;
 }
+#layerDialog[open] {display:grid}
 #layerDialog::backdrop {background:#080d18bf; backdrop-filter:blur(4px)}
-#layerDialog .toolbar,#layerDialog>div:nth-child(2) {display:flex; align-items:center; flex-wrap:wrap; gap:9px; margin-bottom:12px}
-#layerDialog .toolbar {justify-content:space-between}
-#layerDialog .select {width:auto; min-height:34px; padding:6px 9px; font-size:13px}
-#layerDialog .btn {min-height:34px; padding:7px 12px}
-#layerTitle {font-size:16px}
-#layerScene,#toolpaths {display:block; width:100%; aspect-ratio:1; background:#171d29; border-radius:10px}
-#layerDialog>label {display:flex; align-items:center; gap:13px; margin:9px 0}
-#layerRange {min-width:0; flex:1; cursor:pointer}
-#layerLegend {display:flex; gap:7px 14px; flex-wrap:wrap; font-size:12px}
+.layer-head,.layer-row,.layer-check,.layer-colors {display:flex; align-items:center; gap:9px}
+.layer-head,.layer-row,.layer-colors {justify-content:space-between}
+.layer-head {grid-column:1/-1; padding-left:4px}
+#layerTitle {font-size:16px; font-variant-numeric:tabular-nums}
+.layer-viewport {position:relative; min-width:0; aspect-ratio:1; width:100%; align-self:center}
+#layerScene,#toolpaths {display:block; width:100%; height:100%; background:#171d29; border-radius:11px}
+#layerReset {position:absolute; bottom:12px; right:12px; background:#282f3e; border-color:#465061; color:white}
+#layerReset[hidden],#layerApprox[hidden] {display:none}
+#layerReset:hover {background:#394457}
+.layer-panel {display:grid; gap:14px; align-content:start; padding:10px 6px 6px 0; min-width:0; font-size:14px}
+.layer-check {cursor:pointer; min-height:30px}
+#layerRange {min-width:0; width:100%; margin:0; cursor:pointer}
+#layerDialog .select {width:auto; min-width:0; min-height:36px; padding:6px 9px; font-size:13px}
+#layerPlay {min-height:36px; padding:7px 12px; flex:1}
+.layer-colors {padding-top:16px; border-top:1px solid var(--border)}
+#layerLegend {display:flex; gap:8px 14px; flex-wrap:wrap; font-size:13px; overflow-wrap:anywhere}
+#layerLegend span {display:flex; align-items:center; gap:7px}
+#layerLegend canvas {border-radius:3px; outline:1px solid #0002; flex:none}
+@media(max-width:735px) and (min-height:571px), (max-width:589px) {
+  #layerDialog {width:min(94vw,calc(95dvh - 275px)); min-width:min(94vw,315px); grid-template-columns:1fr; gap:8px}
+  .layer-panel {padding:0; gap:8px}
+  .layer-colors {padding-top:9px}
+  #layerTitle {font-size:14px}
+  #layerLegend {font-size:12px}
+}
+@media(min-width:590px) and (max-height:570px) {
+  #layerDialog {grid-template-columns:1fr 240px; padding:9px 13px; gap:5px 15px; width:min(95vw,calc(93dvh + 235px))}
+  .layer-panel {gap:6px; padding:0}
+  .layer-colors {padding-top:8px}
+}
 #sliceNozzlePickModal {z-index:10030}
 @media(min-width:881px) and (max-width:1280px) {
   #sliceModal .slice-modal-card {--side:370px}
@@ -300,7 +323,4 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
   .slice-preview-row {padding:0 5px}
 }
 
-#layerDialog .toolbar {flex-direction:row}
-#layerDialog .toolbar button {width:auto; flex:none}
-#layerDialog .toolbar h3 {margin:0}
 #lanMapping label {gap:6px; grid-template-columns:1fr}

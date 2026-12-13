@@ -142,6 +142,50 @@ def private_presets(page):
     expect(page.locator("#sliceFilamentProfileSelect option", has_text="QA - Green")).to_have_count(1)
 
 
+def check_layer_toolpaths(page):
+    # Exercise the actual browser worker with variable dimensions and travel.
+    program = """; filament_colour = #112233;#778899
+G90
+M83
+; CHANGE_LAYER
+; Z_HEIGHT: 0.18
+; LAYER_HEIGHT: 0.18
+; FEATURE: Inner wall
+; LINE_WIDTH: 0.48
+G1 X20 Y0 E1
+; LINE_WIDTH: 0.51
+G1 X20 Y20 E1
+G1 X0 Y20
+T1
+; CHANGE_LAYER
+; LAYER_HEIGHT: 0.24
+; FEATURE: Outer wall
+G2 X20 Y20 I10 J0 E2
+; MACHINE_END_GCODE_START
+G1 X200 Y200 E1"""
+    page.route("**/qa/sample.gcode", lambda r: r.fulfill(content_type="text/plain", body=program))
+    result = page.evaluate("""() => new Promise((resolve,reject) => {
+        const worker = new Worker(document.getElementById("layerDialog").dataset.worker);
+        worker.onerror = err => reject(Error(err.message));
+        worker.onmessage = ({data}) => {
+            worker.terminate();
+            if (data.error) return reject(Error(data.error));
+            resolve({...data,layers:data.layers.map(l => ({z:l.z,paths:Array.from(l.paths)}))});
+        };
+        worker.postMessage("/qa/sample.gcode");
+    })""")
+    first, second = result["layers"]
+    assert result["stride"] == 8
+    assert result["colors"] == ["#112233", "#778899"]
+    assert first["z"] == 0.18 and second["z"] == 0.42
+    assert len(first["paths"]) == 24
+    assert [round(first["paths"][i], 2) for i in (6, 7, 14, 15)] == [0.48, 0.18, 0.51, 0.18]
+    assert first["paths"][-3:] == [0, 0, 0]
+    assert second["paths"][-6:-3] == [20, 20, 1]
+    assert len(second["paths"]) > 8 and result["maxX"] == 20
+    assert result["segments"] == len(second["paths"]) // 8 + 3
+
+
 def check_app_icons(page):
     manifest_url = urljoin(page.url, page.locator('link[rel="manifest"]').get_attribute("href"))
     response = page.request.get(manifest_url)
@@ -174,6 +218,7 @@ def verify(url, login):
         page.locator("#appOnboardingDoneBtn").wait_for()
         onboarding(page)
         check_app_icons(page)
+        check_layer_toolpaths(page)
         page.set_viewport_size(dict(width=1520, height=950))
         page.click('[data-tab="settings"]')
         page.click('[data-settings-tab="slicer"]')
@@ -311,7 +356,18 @@ def verify(url, login):
         page.click("#layerPlay")
         expect(page.locator("#layerTitle")).to_contain_text("Lag 7 /")
         page.click("#layerPlay")
-        assert_fit(page, ["#layerDialog"])
+        page.click("#layerReset")
+        page.select_option("#layerScheme","feature")
+        # Mixed-diameter layers include passes that only prime a nozzle.
+        # Move to the first model layer before checking the wall legend.
+        page.locator("#layerRange").evaluate("e=>{e.value=2;e.dispatchEvent(new Event('input'))}")
+        expect(page.locator("#layerLegend")).to_contain_text("wall",ignore_case=True)
+        page.check("#showMoves")
+        for w,h in ((320,700),(390,844),(844,390),(1024,768),(1440,900)):
+            page.set_viewport_size(dict(width=w,height=h))
+            assert_fit(page, ["#layerDialog",".layer-panel"])
+            expect(page.locator("#layerLegend")).to_be_in_viewport()
+            expect(page.locator("#layerReset")).to_be_in_viewport()
         page.click("#closeLayers")
         print(len(models), "models,", page.inner_text("#layerTitle"))
         page.click("#sliceModalCloseBtn")
