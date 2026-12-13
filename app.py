@@ -13,6 +13,7 @@ import os
 import queue as queue_mod
 import re
 import secrets
+import signal
 import shutil
 import sqlite3
 import struct
@@ -363,8 +364,7 @@ THUMB_DETAIL_WORKER_STARTED = False
 THUMB_DEFER_LOCK = threading.Lock()
 THUMB_DEFER_TOKENS: dict[str, float] = {}
 SLICE_QUEUE: "queue_mod.Queue[Dict[str, Any]]" = queue_mod.Queue()
-SLICE_QUEUE_LOCK = threading.Lock()
-SLICE_QUEUED_IDS: set[int] = set()
+_slice_context = threading.local()
 SLICE_WORKER_LOCK = threading.Lock()
 SLICE_WORKER_STARTED = False
 ZIP_EXTRACT_QUEUE: "queue_mod.Queue[Dict[str, Any]]" = queue_mod.Queue()
@@ -1894,31 +1894,38 @@ def _set_file_slice_state(
     status: str,
     error: str = "",
     actor: str = "system",
-) -> None:
-    safe_status = str(status or "").strip().lower() or "none"
+    *,
+    job_id: str,
+) -> bool:
+    # Serialize job admission, cancellation and the publication claim across workers.
+    safe_status = status
     safe_error = str(error or "").strip()
     with closing(get_conn()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
-            "SELECT folder_path, filename, slice_status, slice_error FROM files WHERE id=?",
+            "SELECT folder_path, filename, slice_status, slice_error, slice_job_id FROM files WHERE id=?",
             (int(file_id),),
         ).fetchone()
         prev_status = str(row["slice_status"] or "").strip().lower() if row else ""
         prev_error = str(row["slice_error"] or "").strip() if row else ""
 
+        if row is None:
+            return False
+        if status == "queued":
+            if prev_status in {"queued", "processing", "publishing"}:
+                return False
+        elif row["slice_job_id"] != job_id or prev_status not in {
+            "processing": {"queued"},
+            "publishing": {"processing"},
+            "ready": {"publishing"},
+            "canceled": {"queued", "processing"},
+            "error": {"queued", "processing", "publishing"},
+        }[status]:
+            return False
+
         conn.execute(
-            """
-            UPDATE files
-            SET slice_status=?,
-                slice_error=?,
-                slice_updated_at=?
-            WHERE id=?
-            """,
-            (
-                safe_status,
-                safe_error[:1000] or None,
-                now_iso(),
-                int(file_id),
-            ),
+            "UPDATE files SET slice_status=?, slice_error=?, slice_updated_at=?, slice_job_id=? WHERE id=?",
+            (status, safe_error[:1000] or None, now_iso(), job_id, file_id),
         )
 
         status_changed = prev_status != safe_status
@@ -1926,6 +1933,8 @@ def _set_file_slice_state(
         if row is not None and (status_changed or error_changed):
             message = {
                 "queued": "Slice sat i kø",
+                "canceled": "Slicing annulleret",
+                "publishing": "Gemmer printfil",
                 "processing": "Slicing startet",
                 "ready": "Slicing færdig",
                 "none": "Slice nulstillet",
@@ -1944,6 +1953,7 @@ def _set_file_slice_state(
             )
 
         conn.commit()
+        return True
 
 
 def _split_profile_env_list(raw_value: str) -> list[str]:
@@ -2680,13 +2690,33 @@ def _adopt_sliced_3mf_archive(source_3mf: Path, output_3mf: Path, *, source_mode
 
 def _run_bambu_with_runtime_fallback(command: list[str], executable: str) -> tuple[subprocess.CompletedProcess[str], str]:
     def _run_slice_cmd(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=BAMBUSTUDIO_ATTEMPT_TIMEOUT_SEC,
-        )
+        _check_slice_job()
+        deadline = time.monotonic() + BAMBUSTUDIO_ATTEMPT_TIMEOUT_SEC
+        # The Docker launcher runs Xvfb, a shell and Studio. Terminate the
+        # entire session so a canceled job cannot keep consuming CPU.
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, start_new_session=(os.name == "posix")) as child:
+            try:
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(cmd, BAMBUSTUDIO_ATTEMPT_TIMEOUT_SEC)
+                    try:
+                        stdout, stderr = child.communicate(timeout=min(remaining, 0.25))
+                        _check_slice_job()
+                        return subprocess.CompletedProcess(cmd, child.returncode, stdout, stderr)
+                    except subprocess.TimeoutExpired:
+                        _check_slice_job()
+            except BaseException:
+                if os.name == "posix":
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    child.kill()
+                child.communicate()
+                raise
 
     def _resolve_exec_candidate(raw: str) -> str:
         value = str(raw or "").strip()
@@ -2699,6 +2729,8 @@ def _run_bambu_with_runtime_fallback(command: list[str], executable: str) -> tup
 
     try:
         proc = _run_slice_cmd(command)
+    except SliceCanceled:
+        raise
     except subprocess.TimeoutExpired:
         raise RuntimeError("BambuStudio timeout")
     except FileNotFoundError:
@@ -2727,6 +2759,8 @@ def _run_bambu_with_runtime_fallback(command: list[str], executable: str) -> tup
             alt_cmd = [candidate, *command[1:]]
             try:
                 alt_proc = _run_slice_cmd(alt_cmd)
+            except SliceCanceled:
+                raise
             except Exception:
                 continue
 
@@ -4464,7 +4498,7 @@ def _normalize_slice_nozzle_diameter(value: Any) -> str:
     # Keep to common desktop FDM nozzle sizes used by Bambu profiles.
     allowed = {0.2, 0.4, 0.6, 0.8, 1.0}
     rounded = round(parsed, 1)
-    if rounded not in allowed:
+    if parsed != rounded or rounded not in allowed:
         return ""
     return f"{rounded:.1f}"
 
@@ -5612,6 +5646,11 @@ def _build_support_override_load_settings(
             else:
                 tokens = slicer_options.PROFILE_TOKENS.get(key, {})
                 incoming = tokens.get(str(incoming), incoming)
+                kind = slicer_options.RULES.get(key, (None,))[0]
+                if kind == "FloatOrPercent":
+                    incoming = str(incoming)
+                elif kind == "Percent":
+                    incoming = str(incoming).removesuffix("%") + "%"
                 next_value = _coerce_process_override_value_like(existing, incoming)
             if current_value != next_value:
                 patched_payload[key] = next_value
@@ -5664,6 +5703,7 @@ def _validate_selected_slice_profiles(
     printer_profile: str,
     print_profile: str,
     filament_profile: str,
+    overrides: Optional[dict] = None,
 ) -> str:
     machine_json, process_json, filament_json = _resolve_selected_profile_jsons(
         executable,
@@ -5693,6 +5733,19 @@ def _validate_selected_slice_profiles(
             return f'Filamentprofil "{filament_profile}" findes ikke eller er ikke kompatibel med printprofil "{print_profile}".'
         return f'Filamentprofil "{filament_profile}" blev ikke fundet.'
 
+    if overrides:
+        if not process_json:
+            return "Vælg en printprofil for at ændre procesindstillinger."
+        resolved, _ = _resolve_effective_process_profile_payload(executable, process_json, machine_json)
+        settings, _ = _extract_effective_process_settings_from_payload(resolved)
+        allowed = set(settings) | set(slicer_options.OPTIONS) | {
+            "filament_map_mode", "filament_map", "filament_nozzle_map", "filament_map_2",
+            "filament_volume_map", "curr_bed_type", "print_extruder_id", "printer_extruder_id",
+            "extruder_nozzle_count", "extruder_nozzle_volume_type",
+        }
+        for key in overrides:
+            if key not in allowed:
+                return f"Profilen understøtter ikke indstillingen {key}."
     return ""
 
 
@@ -6758,6 +6811,8 @@ def _slice_stl_to_gcode(
 
                 if proc.returncode != 0:
                     details_lower = details.lower()
+                    if "param values in 3mf/config error" in details_lower or "invalid value " in details_lower:
+                        raise ValueError(f"Bambu Studio afviste indstillingerne: {details[:500]}")
                     legacy_profile_option_unsupported = (
                         label.startswith("legacy-")
                         and any(
@@ -8015,83 +8070,55 @@ def _latest_slice_debug_record_for_file(file_id: int, row: Any) -> Optional[dict
     }
 
 
-# ---- Slice cancel + status helpers and endpoints ----
-try:
-    from threading import Lock
-    from typing import Set, Dict
-except Exception:  # pragma: no cover
-    Lock = None  # type: ignore
-    Set = set  # type: ignore
-    Dict = dict  # type: ignore
-
-# Best-effort in-memory state (resets on restart)
-SLICE_CANCELLED: Set[int] = set()
-SLICER_STATS: Dict[str, int] = {"total": 0, "completed": 0, "processing": 0, "errors": 0}
-SLICER_PROCESSING_IDS: Set[int] = set()
-SLICER_LOCK = Lock() if Lock else None  # type: ignore
+# Transient progress counters for the current queue. Ownership lives in SQLite.
+SLICER_STATS = dict(completed=0, errors=0, canceled=0)
+SLICER_LOCK = threading.Lock()
 
 
-def _slice_stats_mark_started(file_id: int) -> None:
-    if not SLICER_LOCK:
+class SliceCanceled(Exception):
+    pass
+
+
+def _check_slice_job() -> None:
+    job = getattr(_slice_context, "job", None)
+    if job is None:
         return
-    with SLICER_LOCK:  # type: ignore
-        SLICER_STATS["total"] += 1
-        SLICER_STATS["processing"] += 1
-        SLICER_PROCESSING_IDS.add(int(file_id))
-
-
-def _slice_stats_mark_success(file_id: int) -> None:
-    if not SLICER_LOCK:
-        return
-    with SLICER_LOCK:  # type: ignore
-        SLICER_STATS["processing"] = max(0, SLICER_STATS.get("processing", 0) - 1)
-        SLICER_STATS["completed"] = SLICER_STATS.get("completed", 0) + 1
-        SLICER_PROCESSING_IDS.discard(int(file_id))
-
-
-def _slice_stats_mark_error(file_id: int) -> None:
-    if not SLICER_LOCK:
-        return
-    with SLICER_LOCK:  # type: ignore
-        SLICER_STATS["processing"] = max(0, SLICER_STATS.get("processing", 0) - 1)
-        SLICER_STATS["errors"] = SLICER_STATS.get("errors", 0) + 1
-        SLICER_PROCESSING_IDS.discard(int(file_id))
-
-
-def _slice_is_cancelled(file_id: int) -> bool:
-    if not SLICER_LOCK:
-        return False
-    with SLICER_LOCK:  # type: ignore
-        return int(file_id) in SLICE_CANCELLED
-
-
-def _slice_cancel_mark(file_id: int) -> None:
-    if not SLICER_LOCK:
-        return
-    with SLICER_LOCK:  # type: ignore
-        SLICE_CANCELLED.add(int(file_id))
-
-
-def _slice_cancel_clear(file_id: int) -> None:
-    if not SLICER_LOCK:
-        return
-    with SLICER_LOCK:  # type: ignore
-        SLICE_CANCELLED.discard(int(file_id))
+    with closing(get_conn()) as conn:
+        if not conn.execute(
+            "SELECT 1 FROM files WHERE id=? AND slice_job_id=? AND slice_status='processing'", job
+        ).fetchone():
+            raise SliceCanceled("Slicing annulleret")
 
 
 def _process_slice_job_payload(payload: Dict[str, Any]) -> None:
-    # Hook: mark slice started for status bar
+    file_id = int(payload["file_id"])
+    actor = payload.get("requested_by") or "system"
+    job_id = payload.get("job_id")
+    if not job_id:
+        # Synchronous jobs (including the image smoke test) use the same transitions.
+        job_id = secrets.token_hex(16)
+        if not _set_file_slice_state(file_id, "queued", actor=actor, job_id=job_id):
+            return
+    if not _set_file_slice_state(file_id, "processing", actor=actor, job_id=job_id):
+        return
+    _slice_context.job = (file_id, job_id)
     try:
-        f_id = int(payload.get("file_id") or 0)
-    except Exception:
-        f_id = 0
-    if f_id:
-        _slice_cancel_clear(f_id)
-        _slice_stats_mark_started(f_id)
-        if _slice_is_cancelled(f_id):
-            _slice_stats_mark_error(f_id)
-            raise RuntimeError("Slice canceled by user")
-    file_id = int(payload.get("file_id") or 0)
+        with tempfile.TemporaryDirectory(prefix="fjord3d-slice-") as workdir:
+            _run_slice_job(payload, file_id, job_id, Path(workdir))
+    except Exception as exc:
+        _set_file_slice_state(file_id, "error", str(exc), actor=actor, job_id=job_id)
+    finally:
+        del _slice_context.job
+        with closing(get_conn()) as conn:
+            row = conn.execute("SELECT slice_status FROM files WHERE id=? AND slice_job_id=?",
+                               (file_id, job_id)).fetchone()
+        outcome = row["slice_status"] if row else "canceled"
+        counter = {"ready": "completed", "canceled": "canceled"}.get(outcome, "errors")
+        with SLICER_LOCK:
+            SLICER_STATS[counter] += 1
+
+
+def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> None:
     requested_by = str(payload.get("requested_by") or "").strip()
     fast_slice = bool(payload.get("fast_slice"))
     printer_profile = str(payload.get("printer_profile") or "").strip()
@@ -8117,6 +8144,7 @@ def _process_slice_job_payload(payload: Dict[str, Any]) -> None:
     process_overrides = _normalize_slice_process_overrides(payload.get("process_overrides"))
     slice_debug_trace: list[dict[str, Any]] = []
     slice_error_text = ""
+    canceled = False
     folder_path = ""
     target_name = ""
     _record_slice_debug_event(
@@ -8176,10 +8204,7 @@ def _process_slice_job_payload(payload: Dict[str, Any]) -> None:
                 "ext": ext,
             },
         )
-        _set_file_slice_state(file_id, "error", "Slicing understøtter kun STL", actor=requested_by or "system")
-        return
-
-    _set_file_slice_state(file_id, "processing", "", actor=requested_by or "system")
+        raise ValueError("Slicing understøtter kun STL")
 
     output_path: Optional[Path] = None
     source_path_for_debug: Optional[Path] = None
@@ -8189,7 +8214,7 @@ def _process_slice_job_payload(payload: Dict[str, Any]) -> None:
         _, folder_abs = folder_abs_path(folder_path)
         base_name = Path(str(row["filename"] or "model.stl")).stem
         print_file_name = sanitize_filename(f"{base_name}.gcode.3mf")
-        output_path = _unique_sliced_target(folder_abs, print_file_name)
+        output_path = workdir / print_file_name
         _record_slice_debug_event(
             slice_debug_trace,
             "worker-slice-start",
@@ -8237,6 +8262,13 @@ def _process_slice_job_payload(payload: Dict[str, Any]) -> None:
             },
         )
 
+        # No job can be canceled once it has claimed publication. Canceled
+        # and superseded jobs only ever write into their private directory.
+        if not _set_file_slice_state(file_id, "publishing", actor=requested_by, job_id=job_id):
+            raise SliceCanceled()
+        target = _unique_sliced_target(folder_abs, print_file_name)
+        shutil.move(str(output_path), str(target))
+        output_path = target
         creator = requested_by or str(row["uploaded_by"] or "slicer")
         upsert_file_record(
             folder_path=folder_path,
@@ -8262,8 +8294,10 @@ def _process_slice_job_payload(payload: Dict[str, Any]) -> None:
             except Exception:
                 pass
 
-        _set_file_slice_state(file_id, "ready", "", actor=requested_by or "system")
-        _slice_stats_mark_success(file_id)
+        _set_file_slice_state(file_id, "ready", actor=requested_by or "system", job_id=job_id)
+    except SliceCanceled:
+        canceled = True
+        return
     except Exception as exc:
         slice_error_text = str(exc)
         _record_slice_debug_event(
@@ -8278,15 +8312,14 @@ def _process_slice_job_payload(payload: Dict[str, Any]) -> None:
                 output_path.unlink(missing_ok=True)
         except Exception:
             pass
-        _set_file_slice_state(file_id, "error", slice_error_text, actor=requested_by or "system")
-        _slice_stats_mark_error(file_id)
+        _set_file_slice_state(file_id, "error", slice_error_text, actor=requested_by or "system", job_id=job_id)
     finally:
         should_write_debug = bool(slice_error_text) or BAMBUSTUDIO_SLICE_DEBUG_ALWAYS
         if should_write_debug:
             debug_payload = {
                 "file_id": file_id,
                 "requested_by": requested_by,
-                "status": "error" if slice_error_text else "ready",
+                "status": "canceled" if canceled else "error" if slice_error_text else "ready",
                 "error": slice_error_text,
                 "folder_path": folder_path,
                 "target": target_name,
@@ -8315,37 +8348,15 @@ def _process_slice_job_payload(payload: Dict[str, Any]) -> None:
 def _slice_worker_loop() -> None:
     while True:
         payload = SLICE_QUEUE.get()
-        file_id_for_cleanup = 0
         try:
-            if isinstance(payload, dict):
-                file_id_for_cleanup = int(payload.get("file_id") or 0)
-                _process_slice_job_payload(payload)
-        except Exception as exc:
-            try:
-                fid = int((payload or {}).get("file_id") or 0)
-                if fid > 0:
-                    _slice_stats_mark_error(fid)
-                    _set_file_slice_state(fid, "error", f"slice worker error: {exc}", actor="system")
-            except Exception:
-                pass
+            _process_slice_job_payload(payload)
+        except Exception:
+            app.logger.exception("Slice worker failed")
         finally:
-            with SLICE_QUEUE_LOCK:
-                if file_id_for_cleanup > 0:
-                    SLICE_QUEUED_IDS.discard(file_id_for_cleanup)
             SLICE_QUEUE.task_done()
-            # Reset accumulated stats when no jobs remain so a new batch
-            # starts with clean counters instead of accumulating old totals.
-            try:
-                if SLICER_LOCK:
-                    with SLICER_LOCK:  # type: ignore
-                        if SLICER_STATS.get("processing", 0) <= 0 and SLICE_QUEUE.empty():
-                            SLICER_STATS["total"] = 0
-                            SLICER_STATS["completed"] = 0
-                            SLICER_STATS["processing"] = 0
-                            SLICER_STATS["errors"] = 0
-                            SLICER_PROCESSING_IDS.clear()
-            except Exception:
-                pass
+            if SLICE_QUEUE.empty():
+                with SLICER_LOCK:
+                    SLICER_STATS.update(completed=0, errors=0, canceled=0)
 
 
 def _start_slice_worker_if_needed() -> None:
@@ -8379,12 +8390,11 @@ def enqueue_slice_job(
     bed_depth_mm: float = 0.0,
     process_overrides: Optional[dict[str, Any]] = None,
     fast_slice: bool = False,
-) -> bool:
+) -> Optional[str]:
     fid = int(file_id)
-    with SLICE_QUEUE_LOCK:
-        if fid in SLICE_QUEUED_IDS:
-            return False
-        SLICE_QUEUED_IDS.add(fid)
+    job_id = secrets.token_hex(16)
+    if not _set_file_slice_state(fid, "queued", actor=requested_by, job_id=job_id):
+        return None
     _start_slice_worker_if_needed()
     normalized_rotation_x = _normalize_rotation_degrees(rotation_x_degrees)
     normalized_rotation_y = _normalize_rotation_degrees(rotation_y_degrees)
@@ -8406,6 +8416,7 @@ def enqueue_slice_job(
     normalized_process_overrides = _normalize_slice_process_overrides(process_overrides or {})
     SLICE_QUEUE.put(
         {
+            "job_id": job_id,
             "file_id": fid,
             "requested_by": str(requested_by or ""),
             "fast_slice": bool(fast_slice),
@@ -8428,7 +8439,7 @@ def enqueue_slice_job(
             "process_overrides": normalized_process_overrides,
         }
     )
-    return True
+    return job_id
 
 
 def _score_3mf_thumbnail_candidate(name: str) -> tuple[int, str]:
@@ -9773,6 +9784,7 @@ def init_db() -> None:
                 printed_at TEXT,
                 printed_by TEXT,
                 slice_status TEXT DEFAULT 'none',
+                slice_job_id TEXT,
                 slice_error TEXT,
                 slice_updated_at TEXT,
                 upload_client_id TEXT,
@@ -10023,6 +10035,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE files ADD COLUMN printed_by TEXT")
         if "slice_status" not in file_cols:
             conn.execute("ALTER TABLE files ADD COLUMN slice_status TEXT DEFAULT 'none'")
+        if "slice_job_id" not in file_cols:
+            conn.execute("ALTER TABLE files ADD COLUMN slice_job_id TEXT")
         if "slice_error" not in file_cols:
             conn.execute("ALTER TABLE files ADD COLUMN slice_error TEXT")
         if "slice_updated_at" not in file_cols:
@@ -12855,6 +12869,7 @@ def serialize_file_row(
         "printed_by": str(row["printed_by"] or ""),
         "can_slice": bool(can_slice),
         "slice_status": slice_status,
+        "slice_job_id": row["slice_job_id"] if "slice_job_id" in row.keys() else None,
         "slice_error": str(row["slice_error"] or ""),
         "slice_updated_at": str(row["slice_updated_at"] or ""),
         "upload_client_id": str(row["upload_client_id"] or ""),
@@ -16211,24 +16226,39 @@ def api_health():
 
 
 @app.get("/api/slice/status")
+@login_required
 def api_slice_status():
-    return jsonify(
-        {
-            "ok": True,
-            "data": {
-                "stats": dict(SLICER_STATS),
-                "processing_ids": sorted(list(SLICER_PROCESSING_IDS)),
-            }
-        }
-    )
+    if not current_user.is_admin:
+        return jsonify({"ok": False, "error": "Kun admin"}), 403
+    with closing(get_conn()) as conn:
+        active = conn.execute(
+            "SELECT id, slice_status, slice_job_id FROM files WHERE slice_status IN ('queued','processing')"
+        ).fetchall()
+    with SLICER_LOCK:
+        stats = dict(SLICER_STATS)
+    processing = [row["id"] for row in active if row["slice_status"] == "processing"]
+    stats["processing"] = len(processing)
+    stats["queued"] = len(active) - len(processing)
+    stats["total"] = stats["completed"] + stats["errors"] + stats["canceled"] + len(active)
+    return jsonify(ok=True, data={"stats": stats, "processing_ids": processing,
+                                  "jobs": {row["id"]: row["slice_job_id"] for row in active}})
 
 
 @app.post("/api/files/<int:file_id>/slice/cancel")
+@login_required
 def api_slice_cancel(file_id: int):
-    _slice_cancel_mark(int(file_id))
-    _slice_stats_mark_error(int(file_id))
-    _set_file_slice_state(int(file_id), "error", "Stoppet af bruger", actor="system")
-    return jsonify({"canceled": True, "file_id": int(file_id)})
+    if not current_user.is_admin:
+        return jsonify(ok=False, error="Kun admin kan stoppe slicing"), 403
+    with closing(get_conn()) as conn:
+        row = conn.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
+    if row is None:
+        return jsonify(ok=False, error="Filen findes ikke"), 404
+    if not user_can_access_file(current_user, row, "upload"):
+        return jsonify(ok=False, error="Ingen adgang til filen"), 403
+    job_id = request.args.get("job_id") or row["slice_job_id"]
+    if not _set_file_slice_state(file_id, "canceled", actor=current_user.username, job_id=job_id):
+        return jsonify(ok=False, error="Jobbet er afsluttet, erstattet eller ved at blive gemt"), 409
+    return jsonify(ok=True, canceled=True, file_id=file_id)
 
 
 @app.route("/setup", methods=["GET", "POST"])
@@ -17462,7 +17492,7 @@ def api_file_slice_result(file_id: int):
         candidate_rows.append(row)
 
     output_rows = _slice_output_rows_for_source_row(source_row, candidate_rows)
-    output_row = output_rows[0] if output_rows else None
+    output_row = output_rows[0] if output_rows and source_row["slice_status"] == "ready" else None
 
     item: Optional[dict[str, Any]] = None
     if output_row is not None:
@@ -18090,7 +18120,26 @@ def api_file_slice(file_id: int):
     if SLICING_DISABLED:
         return jsonify({"ok": False, "error": "Slicing er midlertidigt slået fra"}), 503
 
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify(ok=False, error="Forventede et JSON-objekt"), 400
+    try:
+        slicer_options.validate_overrides(body.get("process_overrides", {}))
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    for field, normalize in (
+        ("support_type", _normalize_slice_support_type),
+        ("support_style", _normalize_slice_support_style),
+        ("nozzle_left_flow", _normalize_slice_nozzle_flow),
+        ("nozzle_right_flow", _normalize_slice_nozzle_flow),
+        ("nozzle_left_diameter", _normalize_slice_nozzle_diameter),
+        ("nozzle_right_diameter", _normalize_slice_nozzle_diameter),
+        ("print_nozzle", _normalize_slice_print_nozzle),
+    ):
+        if body.get(field) not in (None, "") and not normalize(body[field]):
+            return jsonify(ok=False, error=f"Ugyldigt valg for {field}"), 400
+    if str(body.get("support_mode", "auto")).lower() not in {"auto", "on", "off"}:
+        return jsonify(ok=False, error="Ugyldig support_mode"), 400
     # Fast slice is deprecated in UI; always run the full slice flow.
     fast_slice = False
     printer_profile = str(body.get("printer_profile") or "").strip()[:200]
@@ -18115,8 +18164,11 @@ def api_file_slice(file_id: int):
     bed_width_mm = _normalize_bed_size_mm(body.get("bed_width_mm"))
     bed_depth_mm = _normalize_bed_size_mm(body.get("bed_depth_mm"))
     process_overrides = _normalize_slice_process_overrides(body.get("process_overrides"))
-    if slicer_options.BLOCKED.intersection(process_overrides):
-        return jsonify({"ok": False, "error": "Efterbehandlingsscripts understøttes ikke på serveren."}), 400
+    selected_type = support_type or process_overrides.get("support_type")
+    selected_style = support_style or process_overrides.get("support_style")
+    if selected_type and selected_style and selected_style != "default":
+        if selected_type.startswith("tree") != selected_style.startswith("tree_"):
+            return jsonify(ok=False, error="support_style passer ikke til support_type"), 400
 
     if fast_slice:
         printer_profile = ""
@@ -18158,8 +18210,8 @@ def api_file_slice(file_id: int):
         return jsonify({"ok": False, "error": "Kun STL filer kan slices"}), 400
 
     status_now = str(row["slice_status"] or "none").strip().lower() or "none"
-    if status_now in {"queued", "processing"}:
-        return jsonify({"ok": True, "queued": True, "already_running": True})
+    if status_now in {"queued", "processing", "publishing"}:
+        return jsonify(ok=True, queued=True, already_running=True, job_id=row["slice_job_id"])
 
     validation_error = ""
     if not fast_slice:
@@ -18169,6 +18221,7 @@ def api_file_slice(file_id: int):
                 printer_profile,
                 print_profile,
                 filament_profile,
+                process_overrides,
             )
         except Exception as exc:
             validation_error = f"Kunne ikke validere slicer-profiler: {exc}"
@@ -18257,8 +18310,7 @@ def api_file_slice(file_id: int):
         file_id=int(file_id),
     )
 
-    _set_file_slice_state(int(file_id), "queued", "", actor=str(current_user.username or ""))
-    enqueue_slice_job(
+    queued = enqueue_slice_job(
         int(file_id),
         str(current_user.username or ""),
         printer_profile=printer_profile,
@@ -18284,6 +18336,8 @@ def api_file_slice(file_id: int):
         {
             "ok": True,
             "queued": True,
+            "already_running": not queued,
+            "job_id": queued,
             "profiles": {
                 "printer_profile": printer_profile,
                 "print_profile": print_profile,

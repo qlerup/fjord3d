@@ -136,6 +136,7 @@
     slicePlateAssets: null,
     slicePlateLoadToken: 0,
     sliceResultWatchSourceId: 0,
+    sliceResultJobId: null,
     sliceResultWatchTimer: null,
     sliceResultFetchToken: 0,
     infoDrawerHideTimer: null,
@@ -4711,7 +4712,7 @@
   function normalizedSliceStatus(file) {
     if (!canUseSlicerForFile(file)) return "none";
     const status = String(file.slice_status || "none").trim().toLowerCase();
-    if (status === "queued" || status === "processing" || status === "ready" || status === "error") {
+    if (["queued", "processing", "publishing", "ready", "error", "canceled"].includes(status)) {
       return status;
     }
     return "none";
@@ -4723,16 +4724,18 @@
     if (status === "none") return "";
 
     const meta = {
-      queued: { cls: "queued", text: "Slice i kø" },
+      queued: { cls: "queued", text: "Stop slice i kø" },
+      publishing: { cls: "processing", text: "Gemmer printfil…" },
+      canceled: { cls: "queued", text: "Slice annulleret" },
       processing: { cls: "processing", text: "Slicer…" },
       ready: { cls: "ready", text: "Slice klar" },
       error: { cls: "error", text: "Slice fejl" },
     }[status];
     if (!meta) return "";
     const fileId = Number(file.id || 0);
-    const disabledAttr = SLICE_ACTIONS_DISABLED || status === "queued" ? "disabled" : "";
+    const disabledAttr = SLICE_ACTIONS_DISABLED || status === "publishing" ? "disabled" : "";
     const titleAttr = SLICE_ACTIONS_DISABLED ? `title="${esc(SLICE_DISABLED_TITLE)}"` : "";
-    const action = status === "processing" ? "stop-slice" : "open-slice";
+    const action = ["processing", "queued"].includes(status) ? "stop-slice" : "open-slice";
     if (!fileId) {
       return `<span class="file-slice-badge ${meta.cls}">${esc(meta.text)}</span>`;
     }
@@ -4740,7 +4743,8 @@
   }
 
   function sliceButtonLabelForStatus(status) {
-    if (status === "queued") return "Slicer i kø";
+    if (status === "queued") return "Stop slice i kø";
+    if (status === "publishing") return "Gemmer printfil…";
     if (status === "processing") return "Stop slice";
     if (status === "ready") return "Slice igen";
     if (status === "error") return "Prøv slicing igen";
@@ -5868,9 +5872,9 @@
       return !!rawValue;
     }
     if (valueType === "number") {
-      const n = Number(rawValue);
-      if (Number.isFinite(n)) return n;
-      return Number(baseValue || 0);
+      const text = String(rawValue).trim();
+      const n = Number(text);
+      return text && Number.isFinite(n) ? n : text;
     }
     return String(rawValue == null ? "" : rawValue);
   }
@@ -6259,7 +6263,7 @@
     sparse_infill_acceleration: [50, 75, 100],
     support_type: ["tree(auto)", "normal(auto)"],
     support_style: [...SLICE_SUPPORT_STYLE_ALL_VALUES],
-    support_ironing_pattern: ["rectilinear", "zig-zag"],
+    support_ironing_pattern: ["rectilinear", "concentric"],
     support_filament_raft_base: ["default"],
     support_filament_raft_interface: ["default"],
     base_pattern: ["default", "rectilinear", "grid", "honeycomb", "lightning", "hollow"],
@@ -7878,17 +7882,12 @@
       rawOptions.push(...optionsByKey[canonical]);
     }
     if (isSupportStyleField) {
-      rawOptions.push(...supportStyleValues);
-      if (Array.isArray(optionsByKey.support_style)) {
-        rawOptions.push(...optionsByKey.support_style);
-      }
-      if (Array.isArray(SLICE_PROCESS_FALLBACK_SETTING_OPTIONS.support_style)) {
-        rawOptions.push(...SLICE_PROCESS_FALLBACK_SETTING_OPTIONS.support_style);
-      }
+      supportStyleValues.forEach(pushOption);
+    } else {
+      rawOptions.forEach(pushOption);
+      pushOption(baseValue);
+      if (hasOverride) pushOption(currentValue);
     }
-    rawOptions.forEach(pushOption);
-    pushOption(baseValue);
-    if (hasOverride) pushOption(currentValue);
     const forceSelectInput = isSupportStyleField || isSupportFilamentField || canonical === "slicing_mode";
     const forcePlainInput = (meta && meta.category && meta.category.tab === "speed") || new Set([
       "bridge_flow",
@@ -8217,9 +8216,11 @@
     if (canonical === "enable_support_ironing" && !isSliceProcessSupportEnabled(base, overrides)) {
       next = false;
     }
-    if (canonical === "raft_layers") {
-      const n = Number(next);
-      next = Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+    if (canonical === "support_type") {
+      const style = overrides.support_style ?? base.support_style;
+      if (style && !supportStyleValuesForType(next).includes(style)) {
+        overrides.support_style = "default";
+      }
     }
     if (sliceProcessValueEquals(base[name], next)) {
       delete overrides[name];
@@ -8667,10 +8668,9 @@
     }
   }
 
-  async function cancelSliceJob(fileId) {
-    try {
-      await fetch(`/api/files/${fileId}/slice/cancel`, { method: "POST" });
-    } catch (_err) {}
+  async function cancelSliceJob(fileId, jobId = fileById(fileId)?.slice_job_id) {
+    const query = jobId ? "?job_id=" + encodeURIComponent(jobId) : "";
+    return api("/api/files/" + fileId + "/slice/cancel" + query, { method: "POST" });
   }
 
   function ensureSliceStatusBar() {
@@ -8702,6 +8702,7 @@
   }
 
   async function pollSliceStatusLoop() {
+    if (state.role !== "admin") return;
     const bar = ensureSliceStatusBar();
     updateSliceStatusBarPosition(bar);
     
@@ -8712,10 +8713,10 @@
       return;
     }
     const stats = (data && data.data && data.data.stats) || { total: 0, completed: 0, processing: 0, errors: 0 };
-    const ids = (data && data.data && data.data.processing_ids) || [];
+    const jobs = Object.entries(data.data.jobs || {});
 
     // Hide if nothing actively processing
-    if (stats.processing === 0) {
+    if (!jobs.length) {
       bar.style.display = "none";
       setTimeout(pollSliceStatusLoop, 3000);
       return;
@@ -8727,7 +8728,7 @@
     const text = `Slicing: ${stats.completed}/${stats.total} • behandler: ${stats.processing} • fejl: ${stats.errors}`;
     bar.innerHTML = `<span>${text}</span>`;
 
-    if (ids.length) {
+    if (jobs.length) {
       const btn = document.createElement("button");
       btn.textContent = "Stop alle";
       btn.style.marginLeft = "10px";
@@ -8740,8 +8741,12 @@
       btn.style.fontWeight = "600";
       btn.onmouseenter = () => { btn.style.background = "#e74c3c"; };
       btn.onmouseleave = () => { btn.style.background = "#c0392b"; };
-      btn.onclick = () => {
-        ids.forEach((id) => cancelSliceJob(id));
+      btn.onclick = async () => {
+        btn.disabled = true;
+        const results = await Promise.allSettled(jobs.map(([id, token]) => cancelSliceJob(id, token)));
+        const failed = results.find(result => result.status === "rejected");
+        if (failed) showStatus(els.uploadStatus, failed.reason.message, "error");
+        await loadFiles();
       };
       bar.appendChild(btn);
     }
@@ -9819,6 +9824,8 @@
 
   function stopSliceResultWatch() {
     state.sliceResultWatchSourceId = 0;
+    state.sliceResultJobId = null;
+    if (els.sliceModalCancelBtn) els.sliceModalCancelBtn.textContent = "Annuller";
     clearSliceResultWatchTimer();
   }
 
@@ -9962,7 +9969,14 @@
       return;
     }
 
+    if (state.sliceResultWatchSourceId !== sourceId) return;
     const sourceFile = fileById(sourceId);
+    if (state.sliceResultJobId && sourceFile?.slice_job_id && sourceFile.slice_job_id !== state.sliceResultJobId) {
+      stopSliceResultWatch();
+      resetSliceModalStartButtonIdle();
+      showStatus(els.sliceModalStatus, "Et nyt job har overtaget filen.", "ok");
+      return;
+    }
     if (!sourceFile) {
       showStatus(els.sliceModalStatus, "Filen kunne ikke findes efter slicing.", "error");
       stopSliceResultWatch();
@@ -9971,13 +9985,19 @@
     }
 
     const status = normalizedSliceStatus(sourceFile);
-    if (status === "queued" || status === "processing") {
-      showStatus(els.sliceModalStatus, "Slicing i gang...", "ok");
+    if (["queued", "processing", "publishing"].includes(status)) {
+      showStatus(els.sliceModalStatus, status === "publishing" ? "Gemmer printfil…" : "Slicing i gang...", "ok");
       scheduleSliceResultWatchTick(2500);
       return;
     }
 
     stopSliceResultWatch();
+
+    if (status === "canceled") {
+      showStatus(els.sliceModalStatus, "Slicing annulleret.", "ok");
+      resetSliceModalStartButtonIdle();
+      return;
+    }
 
     if (status === "error") {
       const errorMessage = String(sourceFile.slice_error || "Slicing fejlede.").trim() || "Slicing fejlede.";
@@ -10000,11 +10020,13 @@
     resetSliceModalStartButtonIdle();
   }
 
-  function startSliceResultWatch(sourceFileId) {
+  function startSliceResultWatch(sourceFileId, jobId) {
     const sourceId = Number(sourceFileId || 0);
     if (!sourceId) return;
     stopSliceResultWatch();
     state.sliceResultWatchSourceId = sourceId;
+    state.sliceResultJobId = jobId;
+    if (els.sliceModalCancelBtn) els.sliceModalCancelBtn.textContent = jobId ? "Stop slicing" : "Luk";
     scheduleSliceResultWatchTick(1100);
   }
 
@@ -10761,9 +10783,9 @@
     clearFileInfoSliceDebug();
     if (els.fileInfoSliceBtn) {
       const canSlice = state.role === "admin" && canUseSlicerForFile(file);
-      const isQueued = sliceStatus === "queued";
+      const isPublishing = sliceStatus === "publishing";
       els.fileInfoSliceBtn.classList.toggle("hidden", !canSlice);
-      els.fileInfoSliceBtn.disabled = !canSlice || isQueued || SLICE_ACTIONS_DISABLED;
+      els.fileInfoSliceBtn.disabled = !canSlice || isPublishing || SLICE_ACTIONS_DISABLED;
       els.fileInfoSliceBtn.dataset.fileId = String(id);
       els.fileInfoSliceBtn.dataset.sliceStatus = sliceStatus;
       els.fileInfoSliceBtn.textContent = SLICE_ACTIONS_DISABLED ? "Slice slået fra" : sliceButtonLabelForStatus(sliceStatus);
@@ -11171,7 +11193,7 @@
     } else {
       showStatus(els.uploadStatus, "Slicing sat i kø.", "ok");
     }
-    await loadFiles();
+    return data.job_id;
   }
 
   function renderFiles() {
@@ -17265,7 +17287,7 @@
       const id = Number(stopSliceBtn.dataset.fileId || 0);
       if (id) {
         try {
-          await fetch(`/api/files/${id}/slice/cancel`, { method: "POST" });
+          await cancelSliceJob(id);
           await loadFiles();
         } catch (err) {
           showStatus(els.uploadStatus, err.message || "Kunne ikke stoppe slicing", "error");
@@ -18110,9 +18132,9 @@
         const id = Number((els.fileInfoSliceBtn && els.fileInfoSliceBtn.dataset.fileId) || state.currentInfoFileId || 0);
         if (!id || els.fileInfoSliceBtn.disabled || SLICE_ACTIONS_DISABLED) return;
         const status = els.fileInfoSliceBtn.dataset.sliceStatus || "";
-        if (status === "processing") {
+        if (status === "processing" || status === "queued") {
           try {
-            await fetch(`/api/files/${id}/slice/cancel`, { method: "POST" });
+            await cancelSliceJob(id);
             await loadFiles();
           } catch (err) {
             showStatus(els.uploadStatus, err.message || "Kunne ikke stoppe slicing", "error");
@@ -18129,7 +18151,16 @@
       els.sliceModalCloseBtn.addEventListener("click", closeSliceModal);
     }
     if (els.sliceModalCancelBtn) {
-      els.sliceModalCancelBtn.addEventListener("click", closeSliceModal);
+      els.sliceModalCancelBtn.addEventListener("click", async () => {
+        const jobId = state.sliceResultJobId;
+        if (!jobId) return closeSliceModal();
+        try {
+          await cancelSliceJob(state.sliceResultWatchSourceId, jobId);
+          if (state.sliceResultJobId === jobId) scheduleSliceResultWatchTick(0);
+        } catch (err) {
+          showStatus(els.sliceModalStatus, err.message, "error");
+        }
+      });
     }
     if (els.slicePrinterSelect) {
       els.slicePrinterSelect.addEventListener("change", () => {
@@ -18459,7 +18490,7 @@
           };
 
           showStatus(els.sliceModalStatus, "Starter slicing...", "ok");
-          await sliceFileById(id, profiles);
+          const jobId = await sliceFileById(id, profiles);
           try {
             await loadFiles();
           } catch (_err) {
@@ -18471,7 +18502,7 @@
             els.sliceModalStartBtn.disabled = true;
           }
           keepWatching = true;
-          startSliceResultWatch(id);
+          startSliceResultWatch(id, jobId);
         } catch (err) {
           stopSliceResultWatch();
           showStatus(els.sliceModalStatus, err.message || "Kunne ikke starte slicing", "error");

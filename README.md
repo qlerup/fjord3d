@@ -91,7 +91,7 @@ docker build -t fjord3d:phase1 .
 docker run --rm --network none fjord3d:phase1 python tests/slicer_smoke.py
 ```
 
-The test creates temporary models, runs the worker and checks the downloadable archives without contacting a printer. It covers support on/off, both extruders on three dual-extruder models, and two H3C nozzle diameters.
+The test creates temporary models, runs the worker and checks the downloadable archives without contacting a printer. It covers support on/off, both extruders on three dual-extruder models, all four H3C nozzle diameters (0.2/0.4/0.6/0.8 mm), and cancellation during an H3C slice.
 
 ### Slicer profiles in Settings
 

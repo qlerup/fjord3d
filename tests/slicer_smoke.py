@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +16,7 @@ import trimesh
 def exercise(app, model, side, diameter, support):
     machine = f"Bambu Lab {model} {diameter} nozzle"
     suffix = "" if diameter == "0.4" else f" {diameter} nozzle"
-    process = "0.20mm" if diameter == "0.4" else "0.30mm"
+    process = f"{float(diameter)/2:.2f}mm"
     selection = app._normalize_user_slice_selection({
         "printer_profile": machine,
         "print_profile": f"{process} Standard @BBL {model}{suffix}",
@@ -23,6 +24,8 @@ def exercise(app, model, side, diameter, support):
         "print_nozzle": side,
         "process_overrides": {
             "enable_support": support, "support_on_build_plate_only": support,
+            "wall_infill_order": "outer_inner", "only_one_wall_top": "all_top_surfaces",
+            "top_surface_pattern": "monotonic_line", "sparse_infill_pattern": "rectilinear",
             "brim_type": "outer_only", "seam_gap": 17, "top_interface_spacing": 0.3,
         },
     })
@@ -36,7 +39,13 @@ def exercise(app, model, side, diameter, support):
         top = trimesh.creation.box(extents=[42, 12, 3]).apply_translation([0, 0, 9])
         trimesh.util.concatenate([stem, top]).export(source)
     row = app.upsert_file_record("", source.name, source, "smoke", None)
-    app._process_slice_job_payload(dict(selection, file_id=row["id"], requested_by="smoke"))
+    admin = SimpleNamespace(is_admin=True, username="smoke", id=1)
+    with app.app.test_request_context(method="POST", json=selection), patch.object(app, "current_user", admin), \
+            patch.object(app, "_start_slice_worker_if_needed"):
+        response = app.app.make_response(app.api_file_slice.__wrapped__(row["id"]))
+        assert response.status_code == 200 and response.get_json()["queued"], response.get_json()
+    app._process_slice_job_payload(app.SLICE_QUEUE.get_nowait())
+    app.SLICE_QUEUE.task_done()
     with app.app.test_request_context(), patch.object(app, "current_user", SimpleNamespace(is_admin=True)):
         result = app.api_file_slice_result.__wrapped__(row["id"]).get_json()
         assert result["source"]["slice_status"] == "ready", result["source"]
@@ -55,6 +64,10 @@ def exercise(app, model, side, diameter, support):
     settings = dict(re.findall(r"^; (\w+) = (.*)$", code, re.M))
     assert settings["printer_model"] == f"Bambu Lab {model}"
     assert set(settings["nozzle_diameter"].split(",")) == {diameter}
+    assert settings["wall_sequence"] == "outer wall/inner wall", settings.get("wall_sequence")
+    assert settings["top_one_wall_type"] == "topmost"
+    assert settings["top_surface_pattern"] == "monotonicline"
+    assert settings["sparse_infill_pattern"] == "zig-zag"
     assert settings["brim_type"] == "outer_only" and settings["seam_gap"] == "17%"
     assert settings["support_interface_spacing"] == "0.3"
     assert settings["enable_support"] == settings["support_on_build_plate_only"] == str(int(support))
@@ -64,6 +77,39 @@ def exercise(app, model, side, diameter, support):
         assert settings["filament_map"] == wanted, settings["filament_map"]
         assert set(settings["print_extruder_id"].split(",")) == {wanted}
     print("OK", item["filename"], side, diameter, code.count("; FEATURE: Support"))
+
+
+def cancel_active_slice(app):
+    source = app.UPLOAD_ROOT / "cancel.stl"
+    source.write_bytes((app.UPLOAD_ROOT / "H3C.stl").read_bytes())
+    row = app.upsert_file_record("", source.name, source, "smoke", None)
+    with patch.object(app, "_start_slice_worker_if_needed"):
+        job = app.enqueue_slice_job(row["id"], "smoke", "Bambu Lab H3C 0.4 nozzle",
+                                    "0.20mm Standard @BBL H3C", "Bambu PLA Basic @BBL H3C")
+    started = threading.Event()
+    launches = []
+    popen = app.subprocess.Popen
+
+    def observe(cmd, *args, **kwargs):
+        child = popen(cmd, *args, **kwargs)
+        if "--slice" in cmd:
+            launches.append(child)
+            started.set()
+        return child
+
+    admin = SimpleNamespace(is_admin=True, username="smoke")
+    with patch.object(app.subprocess, "Popen", observe):
+        worker = threading.Thread(target=app._process_slice_job_payload, args=(app.SLICE_QUEUE.get_nowait(),))
+        worker.start()
+        assert started.wait(15) and launches[0].poll() is None
+        with app.app.test_request_context(method="POST", query_string={"job_id": job}), \
+                patch.object(app, "current_user", admin):
+            assert app.api_slice_cancel.__wrapped__(row["id"]).get_json()["canceled"]
+        worker.join(5)
+        assert not worker.is_alive() and len(launches) == 1 and launches[0].poll() is not None
+        app.SLICE_QUEUE.task_done()
+    assert not list(app.UPLOAD_ROOT.glob("cancel*.3mf"))
+    print("OK canceled H3C during slicing")
 
 
 def main():
@@ -79,8 +125,9 @@ def main():
         for model in ("H2D", "H2C", "X2D"):
             for side in ("left", "right"):
                 exercise(app, model, side, "0.4", True)
-        for diameter in ("0.4", "0.6"):
+        for diameter in ("0.2", "0.4", "0.6", "0.8"):
             exercise(app, "H3C", "", diameter, True)
+        cancel_active_slice(app)
 
 
 if __name__ == "__main__":
