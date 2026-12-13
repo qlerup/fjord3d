@@ -9026,7 +9026,13 @@ def _ensure_mesh_render_source_within_limit(mesh_path: Path, *, context: str = "
 def _load_mesh_for_thumbnail(mesh_path: Path):
     import trimesh
 
-    loaded = trimesh.load(str(mesh_path), force="mesh", process=False)
+    if mesh_path.suffix.lower() == ".3mf":
+        # Use the same bounded, plate-aware geometry importer as the slicer.
+        # The generic trimesh 3MF loader requires optional dependencies and
+        # can merge multiple build plates into one oversized scene.
+        loaded = slice_geometry.project_mesh(mesh_path, first_nonempty=True)
+    else:
+        loaded = trimesh.load(str(mesh_path), force="mesh", process=False)
     if isinstance(loaded, trimesh.Trimesh):
         mesh = loaded
     else:

@@ -160,3 +160,28 @@ def test_solid_and_sparse_infill_survive_3mf_import(tmp_path):
     assert len(rows) == 2 and not paint
     assert roles["wall_filament"] == roles["support_filament"] == 1
     assert roles["sparse_infill_filament"] == roles["solid_infill_filament"] == 2
+
+
+def test_3mf_without_embedded_image_renders_first_populated_plate(tmp_path, monkeypatch):
+    import app
+    from PIL import Image
+
+    source = tmp_path / "part.3mf"
+    slice_geometry.painted_project(trimesh.creation.box(extents=[16, 12, 4]), {}, 1, source)
+    with zipfile.ZipFile(source, "a") as z:
+        z.writestr("Metadata/model_settings.config", """<config><plate/><plate><model_instance>
+            <metadata key="object_id" value="1"/></model_instance></plate></config>""")
+    # Explicit plate selection when slicing must still reject the empty plate.
+    with pytest.raises(ValueError, match="printbare"):
+        slice_geometry.project_mesh(source, plate=1)
+    monkeypatch.setattr(app, "file_disk_path", lambda row: source)
+    monkeypatch.setattr(app, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(app, "THUMBS_DIR", tmp_path / "thumbs")
+    monkeypatch.setattr(app, "PREVIEW_MODELS_DIR", tmp_path / "previews")
+    row = {"ext": ".3mf", "id": 22}
+    for detailed in [False, True]:
+        rel = app._generate_thumbnail_file(row, detailed=detailed)
+        with Image.open(app.THUMBS_DIR / rel) as image:
+            assert image.format == "PNG" and image.getbbox()
+            assert image.width == image.height and image.width > 90
+    assert app._ensure_preview_glb_for_row(row).read_bytes().startswith(b"glTF")

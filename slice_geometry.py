@@ -72,9 +72,11 @@ def _groups(config):
     return result
 
 
-def project_mesh(path, paint=None, plate=1):
+def project_mesh(path, paint=None, plate=1, *, first_nonempty=False):
     config = _model_settings(path)
     groups = _groups(config)
+    if first_nonempty:
+        plate = next((i for i, group in enumerate(groups, 1) if group["members"]), 1)
     if type(plate) is not int or not 1 <= plate <= max(1, len(groups)):
         raise ValueError("Ugyldig plade.")
     members = groups[plate-1]["members"] if groups else None
