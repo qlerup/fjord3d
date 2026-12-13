@@ -20699,6 +20699,12 @@
 
   async function init() {
     applyRoleVisibility();
+    // Set initial navigation before loading. Late responses must not replace
+    // the user's active tab while the library and administrator data load.
+    if (state.role === "admin") {
+      setSettingsTab("shares");
+      setTab("files");
+    }
     updateSelectModeUi();
     bindEvents();
     // Ensure bottom nav + drawer work on mobile
@@ -20715,9 +20721,7 @@
       await loadPrintReadyProjects();
       await loadDns();
       await loadUsers();
-      setSettingsTab("shares");
     }
-    setTab("files");
     await maybeShowAppOnboarding();
     await maybeShowSmsOnboarding();
   }
