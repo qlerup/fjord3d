@@ -13,7 +13,17 @@ SERVER = """
 import os, secrets, trimesh
 for key in ('DATA_DIR','UPLOAD_ROOT','TUS_TMP_DIR','THUMBS_DIR'):
     os.environ[key] = '/tmp/qa/' + key
-import app
+import app, bambu_lan
+bambu_lan.certificates = lambda host: {"8883":"test", "990":"test"}
+def simulate(p, command=None):
+    if command:
+        assert command["ams_mapping"] == [0,1] and command["command"]=="project_file"
+        return dict(accepted=True)
+    return dict(state="IDLE" if p["serial"]=="READYTEST" else "RUNNING", slots=[
+        dict(material="PLA",unit=0,slot=i,color="#000000",code="") for i in range(2)
+    ], error=0, progress=32, layer=5, layers=9)
+bambu_lan.exchange = simulate
+bambu_lan.upload = lambda *args: None
 app._ensure_storage_dirs()
 app.init_db()
 uid = app.create_user('materials', secrets.token_hex(18), 'admin')
@@ -68,7 +78,26 @@ def verify(url, login):
         expect(page.locator("#slicePreviewFootprint")).to_contain_text("24 x 18", timeout=25000)
         page.click('[data-slice-process-tab="registry"]')
         expect(page.locator("#sliceProcessSettingsMeta")).to_contain_text("306/306", timeout=25000)
+        page.click("#profilesBox summary")
+        page.on("dialog", lambda d: d.accept("QA") if d.type=="prompt" else d.accept())
+        page.click("#profileSave")
+        expect(page.locator("#customProfile")).to_have_value("QA")
+        rack.first.select_option("")
+        page.click("#profileLoad")
+        expect(rack.first).to_have_value("0.6")
+        page.click("#objectBox summary")
+        page.click("#addObject")
+        expect(page.locator("#objectList fieldset")).to_have_count(2)
+        page.uncheck("#useObjects")
+        page.click("#objectBox summary")
         page.select_option("#plateMode", "paint")
+        page.select_option("#paintBrush", "fill")
+        page.click("#slicePreviewCanvas")
+        expect(page.locator("#paintCount")).to_contain_text("12 malede")
+        page.click("#paintUndo")
+        page.select_option("#paintBrush", "brush")
+        page.click("#slicePreviewCanvas")
+        page.click("#paintUndo")
         page.select_option("#paintBrush", "plane")
         page.click("#slicePreviewCanvas")
         expect(page.locator("#paintCount")).to_contain_text("2 malede")
@@ -76,11 +105,43 @@ def verify(url, login):
             page.click("#sliceModalStartBtn")
         assert result.value.ok, result.value.text()
         expect(page.locator("#sliceModalStatus")).to_contain_text("Slicing færdig", timeout=45000)
+        page.click("#lanBox > summary")
+        page.click("#lanBox details summary")
+        page.fill("#lanHost", "192.168.1.40")
+        page.fill("#lanId", "TESTPRINTER")
+        page.fill("#lanCode", "12345678")
+        page.click("#lanPair")
+        expect(page.locator("#lanStatus")).to_contain_text("RUNNING")
+        with page.expect_response(lambda r: r.url.endswith("/lan/plan")) as plan:
+            page.click("#lanPlan")
+        assert plan.value.ok, plan.value.text()
+        expect(page.locator("#lanMapping select")).to_have_count(2)
+        expect(page.locator("#lanSend")).to_be_disabled()
+        page.fill("#lanId","READYTEST")
+        page.fill("#lanCode","12345678")
+        page.click("#lanPair")
+        expect(page.locator("#lanStatus")).to_contain_text("IDLE")
+        page.click("#lanPlan")
+        choices = page.locator("#lanMapping select")
+        choices.first.select_option("[0,0]")
+        choices.last.select_option("[0,1]")
+        with page.expect_response(lambda r:r.url.endswith("/lan/print")) as job:
+            page.click("#lanSend")
+        assert job.value.ok, job.value.text()
+        replay = page.request.post(url+"/api/slice/lan/print", data=job.value.request.post_data_json)
+        assert replay.status == 400
+        expect(page.locator("#lanMessage")).to_contain_text("accepterede")
         page.click("#openLayers")
         expect(page.locator("#layerTitle")).to_contain_text("Lag 1 /", timeout=15000)
         page.locator("#layerRange").evaluate("e=>{e.value=5;e.dispatchEvent(new Event('input'))}")
         expect(page.locator("#layerTitle")).to_contain_text("Lag 5 /")
         assert page.inner_text("#layerLegend")
+        page.check("#layer3d")
+        expect(page.locator("#layerScene")).to_be_visible()
+        page.click("#layerPlay")
+        expect(page.locator("#layerTitle")).to_contain_text("Lag 7 /")
+        page.click("#layerPlay")
+        page.click("#closeLayers")
         print(len(models), "models,", page.inner_text("#layerTitle"))
         assert not errors, errors
         browser.close()

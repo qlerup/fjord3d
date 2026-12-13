@@ -6211,7 +6211,10 @@ def _prepare_plate(body, source, printer, process, filament, overrides):
     if not plan["roles"] and not plan.get("paint"):
         extra = []
         with closing(get_conn()) as conn:
-            for item in request_plate["rows"][1:]:
+            layout = plan.get("layout")
+            if layout and layout["objects"][0]["file_id"] != source["id"]:
+                raise ValueError("Første objekt skal være den aktuelle fil.")
+            for item in (layout["objects"] if layout else request_plate["rows"])[1:]:
                 fid = item.get("file_id", source["id"])
                 if type(fid) is not int or not 0 < fid < 2**63:
                     raise ValueError("Ugyldigt filnummer.")
@@ -6219,7 +6222,10 @@ def _prepare_plate(body, source, printer, process, filament, overrides):
                 if (not row or not user_can_access_file(current_user, row, "upload")
                         or not str(row["filename"]).lower().endswith(".stl")):
                     raise ValueError("Vælg en tilgængelig STL-fil for hvert filament.")
-                extra.append(str(file_disk_path(row).resolve()))
+                if layout:
+                    item["path"] = str(file_disk_path(row).resolve())
+                else:
+                    extra.append(str(file_disk_path(row).resolve()))
         plan["extra"] = extra
     return plan
 
@@ -6235,10 +6241,17 @@ def _slice_material_plate(executable, plan, settings, source, output, manual=Fal
         if not raw:
             raise ValueError("Filamentprofilen findes ikke længere.")
         filaments.append(_materialize_bambu_cli_profile_json(executable, raw, "filament"))
+    inputs = [str(source), *plan.get("extra", [])]
+    if plan.get("layout"):
+        import slice_objects
+        manual = plan["layout"]["manual"]
+        assembly = slice_objects.assembly(plan["layout"], source, output.parent, _extract_printer_bed_size_mm(machine))
+        args.extend(["--load-assemble-list", str(assembly)])
+        inputs = []
     archive = output.with_name("plate.3mf")
     cmd = [executable, "--slice", "1", "--load-settings", settings,
            "--load-filaments", ";".join(filaments), *args, "--arrange", "0" if manual else "1",
-           "--export-3mf", str(archive), str(source), *plan.get("extra", [])]
+           "--export-3mf", str(archive), *inputs]
     proc, details = _run_bambu_with_runtime_fallback(cmd, executable)
     if proc.returncode or not archive.is_file():
         raise ValueError("Bambu Studio kunne ikke slice pladen. " + details[-650:])
@@ -8335,7 +8348,7 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
         source_path = file_disk_path(row)
         source_path_for_debug = source_path
         if ext == ".3mf":
-            model = slice_geometry.project_mesh(source_path)
+            model = slice_geometry.project_mesh(source_path, plate=payload.get("source_plate", 1))
             source_path = workdir / "import.stl"
             model.export(source_path)
         _, folder_abs = folder_abs_path(folder_path)
@@ -8395,11 +8408,13 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
         # and superseded jobs only ever write into their private directory.
         if not _set_file_slice_state(file_id, "publishing", actor=requested_by, job_id=job_id):
             raise SliceCanceled()
+        with output_path.open("rb") as generated:
+            artifact_digest = printer_api.digest(generated)
         target = _unique_sliced_target(folder_abs, print_file_name)
         shutil.move(str(output_path), str(target))
         output_path = target
         creator = requested_by or str(row["uploaded_by"] or "slicer")
-        upsert_file_record(
+        result_row = upsert_file_record(
             folder_path=folder_path,
             filename=output_path.name,
             disk_path=output_path,
@@ -8407,6 +8422,9 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
             upload_client_id=None,
         )
 
+        with closing(get_conn()) as db:
+            db.execute("INSERT OR REPLACE INTO slice_artifacts VALUES (?,?)", (result_row["id"], artifact_digest))
+            db.commit()
         archived_path = _archive_completed_slice_output(output_path)
         if archived_path is not None:
             try:
@@ -8521,6 +8539,7 @@ def enqueue_slice_job(
     fast_slice: bool = False,
     plate: Optional[dict] = None,
     geometry: Optional[dict] = None,
+    source_plate: int = 1,
 ) -> Optional[str]:
     fid = int(file_id)
     job_id = secrets.token_hex(16)
@@ -8550,6 +8569,7 @@ def enqueue_slice_job(
             "job_id": job_id,
             "plate": plate,
             "geometry": geometry,
+            "source_plate": source_plate,
             "file_id": fid,
             "requested_by": str(requested_by or ""),
             "fast_slice": bool(fast_slice),
@@ -9821,6 +9841,18 @@ def init_db() -> None:
     with closing(get_conn()) as conn:
         conn.executescript(
             """
+            CREATE TABLE IF NOT EXISTS lan_printers (
+                serial TEXT PRIMARY KEY, model TEXT NOT NULL, config BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS lan_print_plans (
+                serial TEXT PRIMARY KEY REFERENCES lan_printers(serial) ON DELETE CASCADE,
+                token TEXT NOT NULL, owner INTEGER NOT NULL, digest TEXT NOT NULL,
+                expires INTEGER NOT NULL, slots TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS slice_artifacts (
+                file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+                sha256 TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 username TEXT UNIQUE NOT NULL,
@@ -17485,7 +17517,7 @@ def api_file_content(file_id: int):
     return send_file(path, mimetype=mimetype, as_attachment=False)
 
 
-def _import_studio_project(path):
+def _import_studio_project(path, plate=1):
     # Accept only references to installed presets and scalar process fields.
     # No uploaded machine commands, archive paths or action scripts.
     with zipfile.ZipFile(path) as archive:
@@ -17525,7 +17557,13 @@ def _import_studio_project(path):
         overrides[key] = value
     paint = {}
     if 1 < len(rows) <= machine["capacity"] and rows[0]["diameter"] == machine["diameter"]:
-        slice_geometry.project_mesh(path, paint)
+        mesh = slice_geometry.project_mesh(path, paint, plate)
+        # A plate can reference a non-contiguous subset of the project palette.
+        used = sorted(set(paint.values()) | ({1} if len(paint) < len(mesh.faces) else set()))
+        if used and max(used) <= len(rows) and rows[used[0]-1]["diameter"] == machine["diameter"]:
+            rows = [rows[n-1] for n in used]
+            remap = {n: i for i, n in enumerate(used, 1)}
+            paint = {face: remap[n] for face, n in paint.items() if remap[n] > 1}
         if len(paint) > 250000 or set(paint.values()) != set(range(2, len(rows) + 1)):
             paint = {}
     return dict(printer=printer, process=process, rows=rows, paint=paint, settings=overrides)
@@ -17542,10 +17580,14 @@ def api_slice_preview(file_id, kind):
     if path.suffix.lower() != ".3mf":
         return jsonify(ok=False, error="Vælg en 3MF-fil."), 400
     try:
+        if kind == "plates":
+            return jsonify(ok=True, plates=[dict(name=g["name"], count=len(g["members"]))
+                                            for g in slice_geometry.plates(path)])
+        plate = int(request.args.get("plate", 1))
         if kind == "project":
-            return jsonify(ok=True, project=_import_studio_project(path))
+            return jsonify(ok=True, project=_import_studio_project(path, plate))
         if kind == "model":
-            data = slice_geometry.project_mesh(path).export(file_type="stl")
+            data = slice_geometry.project_mesh(path, plate=plate).export(file_type="stl")
             return send_file(io.BytesIO(data), mimetype="model/stl")
         if kind == "layers":
             with zipfile.ZipFile(path) as archive:
@@ -18444,7 +18486,12 @@ def api_file_slice(file_id: int):
 
     try:
         plate = _prepare_plate(body, row, printer_profile, print_profile, filament_profile, process_overrides)
+        source_plate = body.get("source_plate", 1)
+        if type(source_plate) is not int or source_plate < 1:
+            raise ValueError("Ugyldig plade.")
         geometry = slice_geometry.transform(body.get("geometry", {}))
+        if plate and plate.get("layout") and (geometry["x"] or geometry["y"]):
+            raise ValueError("Brug X og Y i objektlisten. Nulstil modellens position først.")
         if (geometry["x"] or geometry["y"]) and plate and plate.get("extra"):
             raise ValueError("Flere separate objekter placeres automatisk. Nulstil X og Y.")
         if geometry == slice_geometry.transform({}) and not (plate and plate.get("paint")):
@@ -18561,6 +18608,7 @@ def api_file_slice(file_id: int):
         fast_slice=fast_slice,
         plate=plate,
         geometry=geometry,
+        source_plate=source_plate,
     )
     return jsonify(
         {
@@ -23683,6 +23731,10 @@ except Exception as exc:
 
 
 
+
+import sys
+import printer_api
+printer_api.register(sys.modules[__name__])
 
 from hub_session_guard import install as install_hub_session_guard
 app.extensions['hub_session_call'] = lambda *args, **kwargs: _hub_api(*args, **kwargs)

@@ -1193,6 +1193,30 @@
         </div>
 
         <div class="slice-studio-card">
+          <details class="plate-controls" id="profilesBox"><summary>Egne profiler</summary>
+            <select class="select" id="customProfile"></select>
+            <button type="button" class="btn small" id="profileLoad">Indlæs</button>
+            <button type="button" class="btn small" id="profileSave">Gem som…</button>
+            <button type="button" class="btn small" id="profileDelete">Slet</button>
+            <div class="hint">Gem printer, dyser, filamenter og proces i denne browser. Redigér værdierne og gem med samme navn for at opdatere.</div>
+          </details>
+          <details class="plate-controls" id="lanBox"><summary>Printer på LAN</summary>
+            <select class="select" id="lanSerial"></select>
+            <div id="lanStatus" role="status"></div>
+            <div id="lanSlots"></div>
+            <button type="button" class="btn small" id="lanPlan">Tjek printfil og AMS</button>
+            <div id="lanMapping"></div>
+            <button type="button" class="btn small" id="lanSend" disabled>Send og start print…</button>
+            <details><summary>Par eller fjern printer</summary>
+              <div class="hint">Vælg først modellen under Printer. Brug printerens lokale IP og LAN-kode.</div>
+              <input class="input" id="lanHost" placeholder="IPv4" aria-label="IPv4">
+              <input class="input" id="lanId" placeholder="Serienummer" aria-label="Serienummer">
+              <input class="input" id="lanCode" type="password" placeholder="LAN-kode" aria-label="LAN-kode" autocomplete="new-password">
+              <button type="button" class="btn small" id="lanPair">Par printer</button>
+              <button type="button" class="btn small" id="lanForget">Fjern valgt printer</button>
+            </details>
+            <div class="hint" id="lanMessage" role="status"></div>
+          </details>
           <details id="sliceGeometry">
             <summary>Flyt, skalér og spejl</summary>
             <div class="plate-controls">
@@ -1207,6 +1231,7 @@
             </div>
           </details>
           <div class="hint hidden" id="projectInfo">3MF · Printbare objekter importeres samlet med deres indbyrdes placering. Kun kompatible procesværdier og farver på hele trekanter kan hentes.
+            <label>Plade <select class="select" id="sourcePlate"><option value="1">Plade 1</option></select></label>
             <button type="button" class="btn small" id="importProject">Hent indstillinger fra 3MF</button>
           </div>
         </div>
@@ -1218,6 +1243,14 @@
               <select id="sliceFilamentProfileSelect" class="select"></select>
             </div>
           </div>
+          <details id="objectBox" class="plate-controls"><summary>Objekter på pladen</summary>
+            <label><input type="checkbox" id="useObjects"> Brug objektliste i stedet for farvemaling og opgaver</label>
+            <label>Enkelt filament<select id="objectSide" class="select"><option value="left">Venstre dyse</option><option value="right">Højre dyse</option></select></label>
+            <label><input type="checkbox" id="manualObjects"> Manuel placering fra pladens midte i mm</label>
+            <div class="hint">Ellers placerer Studio automatisk. Tomme felter arver processen. 3D-visningen viser kun kildemodellen. Kontrollér placering i lagvisningen.</div>
+            <div id="objectList"></div>
+            <button type="button" class="btn small" id="addObject">+ Objekt</button>
+          </details>
           <div id="plateControls" class="plate-controls hidden">
             <label id="plateFirstColor" class="hidden">Farve 1 <input type="color" value="#2583eb"></label>
             <div id="plateRows"></div>
@@ -1235,9 +1268,13 @@
                 <label>Mal med <select class="select" id="paintColor"></select></label>
                 <label>Pensel <select class="select" id="paintBrush">
                   <option value="face">Trekant</option>
+                  <option value="brush">Rund pensel</option>
+                  <option value="fill">Udfyld samme farve</option>
                   <option value="plane">Plan flade</option>
                   <option value="part">Sammenhængende del</option>
                 </select></label>
+                <label>Radius i mm <input id="brushRadius" type="number" min="0.1" max="200" value="3" step="0.5"></label>
+                <button class="btn small" id="paintUndo" type="button">Fortryd</button>
                 <button class="btn small" id="paintClear" type="button">Ryd maling</button>
                 <span id="paintCount" class="hint"></span>
               </div>
@@ -1363,6 +1400,12 @@
 
 <dialog id="layerDialog" data-worker="{{ url_for('static', filename='slice-layers.js', v=app_build) }}">
   <div class="toolbar"><strong id="layerTitle">G-kode</strong><button class="btn" type="button" id="closeLayers">Luk</button></div>
+  <div>
+    <label><input type="checkbox" id="layer3d"> 3D</label>
+    <button class="btn small" id="layerPlay" type="button">Afspil</button>
+    <select class="select" id="layerSpeed" aria-label="Afspilningshastighed"><option value="500">2 lag/s</option><option value="100">10 lag/s</option><option value="25">40 lag/s</option></select>
+  </div>
+  <canvas class="hidden" id="layerScene" aria-label="3D-værktøjsbaner"></canvas>
   <canvas width="1100" height="1100" id="toolpaths" aria-label="Værktøjsbaner for valgt lag"></canvas>
   <label>Lag <input type="range" min="1" max="1" id="layerRange" value="1"></label>
   <div class="toolbar">

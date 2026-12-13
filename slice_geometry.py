@@ -37,7 +37,39 @@ def _matrix(node):
     return matrix
 
 
-def project_mesh(path, paint=None):
+def plates(path):
+    with zipfile.ZipFile(path) as archive:
+        name = "Metadata/model_settings.config"
+        if name not in archive.namelist():
+            return []
+        if archive.getinfo(name).file_size > 16_000_000:
+            raise ValueError("For store pladedata.")
+        raw = archive.read(name)
+        if b"<!DOCTYPE" in raw or b"\0" in raw:
+            raise ValueError("Ugyldig 3MF XML.")
+        config = ET.fromstring(raw)
+    def metadata(node):
+        return {entry.get("key"): entry.get("value") for entry in node.findall("metadata")}
+    result = []
+    for i, plate in enumerate(config.findall("plate"), 1):
+        info = metadata(plate)
+        members = set()
+        for instance in plate.findall("model_instance"):
+            data = metadata(instance)
+            members.add((data["object_id"], int(data.get("instance_id", "0"))))
+        result.append(dict(name=info.get("plater_name") or f"Plade {i}", members=members))
+    return result
+
+
+def project_mesh(path, paint=None, plate=1):
+    groups = plates(path)
+    if type(plate) is not int or not 1 <= plate <= max(1, len(groups)):
+        raise ValueError("Ugyldig plade.")
+    members = groups[plate-1]["members"] if groups else None
+    if groups and len(groups) == 1 and not members:
+        members = None
+    seen = set()
+    instances = {}
     parts = []
     remaining = MAX_FACES
     documents = {}
@@ -121,8 +153,16 @@ def project_mesh(path, paint=None):
         if not scale:
             raise ValueError("Ukendt 3MF-enhed.")
         for item in root.findall("{*}build/{*}item"):
+            oid = item.get("objectid")
+            index = instances.get(oid, 0)
+            instances[oid] = index + 1
+            if members is not None and (oid, index) not in members:
+                continue
+            seen.add((oid, index))
             if item.get("printable", "1") not in {"0", "false"}:
                 visit(item, main, np.diag([scale, scale, scale, 1]), 0)
+    if members and not members.issubset(seen):
+        raise ValueError("Ukendt objekt på pladen. Kontrollér 3MF-projektet.")
     if not parts:
         raise ValueError("Projektet har ingen printbare objekter.")
     return trimesh.util.concatenate(parts)

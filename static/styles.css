@@ -6176,3 +6176,11 @@ input[type="checkbox"] {
 #layerRange { width: 88%; vertical-align: middle; }
 #layerLegend { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; margin-top: 6px; }
 #paintTools label { margin-bottom: 6px; }
+
+#layerScene { width:100%; aspect-ratio:1; background:#0c1523; border-radius:8px; }
+#nozzleRack label, #objectList label { display:grid; gap:4px; min-width:0; }
+#objectList fieldset { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; min-width:0; margin:8px 0; }
+#objectList input, #objectList select, #lanBox input, #lanBox select { max-width:100%; min-width:0; }
+#lanBox, #profilesBox, #objectBox { margin-bottom:12px; overflow-wrap:anywhere; }
+#lanSlots, #lanStatus { white-space: pre-line; font-size:.9em; }
+#lanBox summary, #profilesBox summary, #objectBox summary { cursor:pointer; font-weight:600; }

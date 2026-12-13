@@ -49,7 +49,7 @@ def prepare(request, machine, machines, primary, process, overrides):
         raise ValueError("Vælg en printerprofil til flerfarveprint.")
     rows = request.get("rows")
     info = machines[machine]
-    if not isinstance(rows, list) or not 2 <= len(rows) <= 9:
+    if not isinstance(rows, list) or not (1 if "layout" in request else 2) <= len(rows) <= 9:
         raise ValueError("Vælg mellem 2 og 9 filamenter.")
     if process not in info["processes"]:
         raise ValueError("Vælg en kompatibel printprofil.")
@@ -74,6 +74,14 @@ def prepare(request, machine, machines, primary, process, overrides):
         selected.append(dict(machine=variant, diameter=size, profile=profile, color=color))
     if selected[0]["machine"] != machine or selected[0]["profile"] != primary:
         raise ValueError("Første filament skal matche printerens valgte profil.")
+    if "layout" in request:
+        import slice_objects
+        if request.get("paint") or request.get("roles"):
+            raise ValueError("Vælg enten objekter, maling eller opgaver.")
+        side = request.get("side", "left")
+        if side not in ("left", "right"):
+            raise ValueError("Vælg venstre eller højre dyse.")
+        return dict(rows=selected, roles=None, side=side, layout=slice_objects.prepare(request["layout"], len(rows)))
     paint = request.get("paint")
     if paint is not None:
         if not isinstance(paint, dict) or not paint or len(paint) > 250000 or request.get("roles") is not None:
@@ -121,7 +129,15 @@ def routing(plan, machine):
     ]
     if len(set(sizes)) > 1:
         args += ["--multi-nozzle-diameter-mode", "--filament-diameter-map=" + ";".join(sizes)]
-    if plan.get("paint"):
+    if plan.get("layout"):
+        if count == 1:
+            args = args[:1]
+            if len(limits) == 2:
+                side = 2 if plan["side"] == "right" else 1
+                groups, extruders = [side-1], [side]
+                args.extend(["--filament-map-mode=Manual", "--filament-map="+str(side)])
+        args.append("--allow-multicolor-oneplate")
+    elif plan.get("paint"):
         pass
     elif plan["roles"]:
         for key, number in plan["roles"].items():
@@ -140,7 +156,9 @@ def verify(archive, plan, machine):
         if len(info.findall("plate")) != 1 or "Metadata/plate_1.gcode" not in z.namelist():
             raise ValueError("Alle objekter skal kunne være på én plade.")
         objects = info.findall("plate/object")
-        if len(objects) != (1 if plan["roles"] or plan.get("paint") else len(groups)) or any(
+        expected = len(plan["layout"]["objects"]) if plan.get("layout") else (
+            1 if plan["roles"] or plan.get("paint") else len(groups))
+        if len(objects) != expected or any(
                 obj.get("skipped") == "true" for obj in objects):
             raise ValueError("Bambu Studio fik ikke alle objekter med på pladen.")
         parts = {int(f.get("id")): f for f in info.findall("plate/filament")}

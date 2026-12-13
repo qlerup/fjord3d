@@ -56,7 +56,12 @@ def exercise(app, model, side, diameter, support, sizes=(), objects=False, case=
                      (f" {size} nozzle" if size != "0.4" else ""), color=f"#{i+1:02X}88CC")
                 for i, size in enumerate(sizes)]
         selection["plate"] = dict(rows=rows)
-        if case == "paint":
+        if case.startswith("layout"):
+            selection["plate"]["side"] = "right" if case == "layout-right" else "left"
+            selection["plate"]["layout"] = dict(manual=case=="layout", objects=[
+                dict(file_id=row["id"], filament=i%len(sizes)+1, x=i*60-30, orient=bool(i),
+                     wall_loops=4+i, sparse_infill_density=24+i) for i in range(2)])
+        elif case == "paint":
             selection["plate"]["paint"] = {str(i): 2 for i in range(6)}
         elif not objects:
             selection["plate"]["roles"] = dict(zip(slice_materials.ROLES, (1, 2, 2, 1, 1)))
@@ -79,6 +84,9 @@ def exercise(app, model, side, diameter, support, sizes=(), objects=False, case=
                 assert archive.testzip() is None
                 assert archive.read("Metadata/project_settings.config")
                 assert archive.read("Metadata/slice_info.config")
+                if case.startswith("layout"):
+                    xml = archive.read("Metadata/model_settings.config")
+                    assert b'key="wall_loops" value="5"' in xml and b'key="sparse_infill_density" value="24%"' in xml
                 code = archive.read("Metadata/plate_1.gcode").decode("utf-8")
         finally:
             response.close()
@@ -91,7 +99,8 @@ def exercise(app, model, side, diameter, support, sizes=(), objects=False, case=
     if sizes:
         assert settings["filament_colour"].split(";") == [r["color"] for r in rows]
         tools = set(re.findall(r"^T(\d+)\b", code, re.M))
-        assert set(map(str, range(len(rows)))) <= tools, tools
+        if len(rows)>1:
+            assert set(map(str, range(len(rows)))) <= tools, tools
         print("OK", model, case or ("objects" if objects else "roles"), sizes)
     else:
         assert set(settings["nozzle_diameter"].split(",")) == {diameter}
@@ -160,6 +169,12 @@ def main():
         assert len(machines) == 64 and len({m["model"] for m in machines.values()}) == 16
         for name, info in machines.items():
             assert info["process"] in info["processes"] and info["filaments"], name
+        exercise(app, "H3C", "", "0.4", False, ("0.4","0.6"), case="layout")
+        exercise(app, "H3C", "", "0.4", False, ("0.4",), case="layout-auto")
+        exercise(app, "H2D", "", "0.4", False, ("0.4",), case="layout-auto")
+        exercise(app, "A1", "", "0.4", False, ("0.4",), case="layout-auto")
+        exercise(app, "H2D", "", "0.4", False, ("0.4",), case="layout-right")
+        exercise(app, "H2C", "", "0.4", False, ("0.4",), case="layout-right")
         for case in ("move", "paint", "project"):
             exercise(app, "H3C", "", "0.4", False, ("0.4", "0.6") if case == "paint" else (), case=case)
         for model, sizes, objects in [

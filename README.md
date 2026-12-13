@@ -68,14 +68,25 @@ Hub administrators can require a fresh email update. Opening or returning to an 
 
 - Slicing through the Bambu Studio CLI from backend jobs
 - Select the printer model once. The diameter selects the matching Studio machine, process and material presets. The Register tab lists 306 editable fields from Studio's 314 FFF process keys. Compatibility metadata, extruder routing, file naming and scripts are reserved.
-- Rotate, move relative to the bed center, scale and mirror the source. Separate objects are arranged automatically and transforms apply to the first model. A multi-object job must fit on one plate.
-- Import STL or 3MF geometry with component transforms. Use **Hent indstillinger fra 3MF** to load recognized presets, supported scalar settings and whole-triangle colors. Multi-plate layouts, modifier volumes, subdivided paint and object-specific overrides do not round-trip. Uploaded machine scripts are never passed to Studio.
-- Add filament colors and assign them to walls, sparse or solid infill, support or contact layers. Alternatively paint triangles, planar regions or connected components, or select a separate STL per filament. Unused filament assignments are rejected.
-- Standard-flow multi-material slicing uses the installed multi-nozzle rules. H3C, P3C, H2D and H2D Pro support mixed diameters in the pinned release. H2C and X2D use a common diameter. Single-nozzle AMS jobs support up to four colors. The optional AMS plan is a separate JSON checklist. Confirm physical trays, hardware and materials when sending the job.
-- Check **Vis lag** after slicing for an XY view of actual toolpaths by color or feature. Travel moves are optional. Browser limits are 128 MiB of G-code and 4.5 million segments.
+- Rotate, move relative to the bed center, scale and mirror the source. **Objekter på pladen** supports up to 32 instances, including additional STL files from the folder. Set each object's scale, Z rotation, filament, walls, infill and shell layers. Auto orientation ranks candidate faces by bed contact and height. Studio handles automatic placement. Manual XY values are offsets in mm from bed center. Intersecting bounding boxes are rejected. The editor previews the source model. Inspect the combined toolpaths after slicing.
+- Choose one source plate at a time in a Bambu 3MF project. Geometry import resolves component transforms and repeated instances. **Hent indstillinger fra 3MF** loads recognized presets, supported scalar settings and compatible whole-triangle colors. Recheck materials and orientation before printing. This is a geometry import. Modifier volumes, subdivided paint, per-part overrides and printer scripts do not round-trip. Avoid models with modifiers or negative parts that may be interpreted as solids.
+- Use **Egne profiler** to save and edit named printer, process, material and nozzle selections in this browser under the current user. Geometry, object lists, face painting and LAN credentials are separate.
+- Assign material to walls, fill, support, objects or painted regions. Brush and fill affect whole triangles. F1 erases color. The brush includes triangles inside the sphere even on thin opposite walls. Inspect both sides. Unused filament assignments are rejected.
+- Standard-flow multi-material slicing uses the installed multi-nozzle rules. H3C exposes nine slots and P3C seven in **Nozzle**. Activate the next slot by choosing its diameter. H3C, P3C, H2D and H2D Pro support mixed diameters in the pinned release. H2C and X2D use a common diameter. Single-nozzle AMS jobs support up to four colors. The downloaded AMS plan is a separate checklist.
+- **Vis lag** shows toolpaths by color or feature, with optional travel moves, 2D layers, 3D orbit and layer playback. Browser limits are 128 MiB of G-code and 4.5 million segments.
 - Download the sliced plate as `.gcode.3mf`. Repeat jobs keep the same extension. Fjord3D checks the plate G-code and its checksum when provided.
+- Failed slice jobs expose the error and latest debug trace from the file drawer.
 - The server does not run user-supplied post-processing scripts.
-- Failed slice jobs expose the error and latest debug trace from the file drawer
+
+#### LAN printer setup (experimental)
+
+Administrators can pair a printer in **Printer på LAN**. Select the physical model first. The server needs access to the printer's private IPv4 address, MQTT over TLS (8883), implicit FTPS (990) and passive file transfers. Firmware must allow local control. Verify both SHA-256 fingerprints on a trusted network before accepting. Credentials are encrypted using a key derived from the app secret. Protect the database and app secret. Re-pair after rotating the secret or replacing printer certificates.
+
+The open panel checks status every ten seconds. **Tjek printfil og AMS** accepts only new server-generated archives with matching SHA-256. It suggests unambiguous loaded trays by material, color and available profile code. Confirm the actual model, fitted nozzles, plate, spool routing and materials locally. The model comes from pairing. The software cannot verify an empty bed. Only an explicit confirmation starts a print. The plan expires after five minutes and is single-use. A failed transfer can leave a file on the device. Check the printer before retrying an uncertain result.
+
+LAN tests simulate printer responses. Real H2D and H3C firmware compatibility and physical print quality still require supervised validation.
+
+
 
 `SLICING_DISABLED=0` keeps the slicer actions available for testing and normal use.
 Set `SLICING_DISABLED=1` when slicing must be paused without removing the profiles.
