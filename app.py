@@ -54,7 +54,11 @@ from flask_login import (
 )
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from functools import lru_cache
+
 import slicer_options
+import slice_materials
+import slice_geometry
 from tracking_providers import TrackingLookupResult, fetch_tracking, normalize_tracking_number
 
 try:
@@ -228,7 +232,7 @@ THUMB_RENDER_STYLE_VERSION = "9"
 FOLDER_PREVIEW_THUMB_LIMIT = 4
 THREEMF_THUMBNAIL_MAX_IMAGE_BYTES = 32 * 1024 * 1024
 LYS_MANIFEST_READ_BYTES = 2 * 1024 * 1024
-SLICABLE_3D_EXTENSIONS = {".stl"}
+SLICABLE_3D_EXTENSIONS = {".stl", ".3mf"}
 BAMBUSTUDIO_BIN = str(os.getenv("BAMBUSTUDIO_BIN", "bambu-studio")).strip() or "bambu-studio"
 BAMBUSTUDIO_CONFIG_PATH = str(os.getenv("BAMBUSTUDIO_CONFIG_PATH", "")).strip()
 BAMBUSTUDIO_PROFILE_ROOT = str(os.getenv("BAMBUSTUDIO_PROFILE_ROOT", "")).strip()
@@ -3123,7 +3127,15 @@ def _pick_profile_json(
     process_profile_json: str = "",
 ) -> str:
     try:
-        files = sorted((p for p in profile_dir.glob("*.json") if p.is_file()), key=lambda p: p.name.lower())
+        # Exact Studio selections should not require decoding 2,000 other
+        # presets, or fuzzy matching against a different printer variant.
+        name = str(requested_name or "").strip()
+        exact_file = profile_dir / (name + ".json")
+        if (name and not fallback_first and exact_file.parent == profile_dir
+                and exact_file.is_file()):
+            files = [exact_file]
+        else:
+            files = sorted((p for p in profile_dir.glob("*.json") if p.is_file()), key=lambda p: p.name.lower())
     except Exception:
         return ""
 
@@ -3545,6 +3557,17 @@ def _resolve_effective_slicer_profile_payload(
             parent_payload = _walk(parent_path, depth + 1)
             merged_payload = _deep_merge_process_profile_payload(merged_payload, parent_payload)
 
+        # Flatten included machine scripts before moving the profile outside BBL.
+        if normalized_kind == "machine" and isinstance(payload.get("include"), list):
+            for name in payload.pop("include"):
+                if not isinstance(name, str) or Path(name).name != name or "\\" in name:
+                    raise ValueError("Ugyldig maskinskabelon")
+                template = path.with_name(name + ".json")
+                script = _read_profile_json_payload(template)
+                if not script:
+                    raise ValueError(f"Mangler maskinskabelon {name}")
+                chain.append(str(template))
+                merged_payload.update({k: v for k, v in script.items() if k.endswith("_gcode")})
         merged_payload = _deep_merge_process_profile_payload(merged_payload, payload)
         chain.append(str(path))
         return merged_payload if isinstance(merged_payload, dict) else {}
@@ -4163,6 +4186,12 @@ def _resolve_effective_process_profile_payload(
 
     resolved_payload = _walk(start_path, 0)
     return resolved_payload, chain
+
+
+# Bundled presets are immutable for the lifetime of the Docker worker.
+@lru_cache(maxsize=2)
+def _bundled_process_catalog(executable):
+    return _collect_process_settings_catalog(executable)
 
 
 def _collect_process_settings_catalog(
@@ -5606,7 +5635,8 @@ def _build_support_override_load_settings(
                 key, incoming = slicer_options.studio_value(key, incoming)
                 if ui_key != key:
                     patched_payload.pop(ui_key, None)
-            elif key not in override_template_payload and key not in manual_mapping_keys:
+            elif (key not in override_template_payload and key not in manual_mapping_keys
+                  and key not in slicer_options.EDITABLE):
                 if key in {"print_extruder_id", "printer_extruder_id",
                            "extruder_nozzle_count", "extruder_nozzle_volume_type"}:
                     # Internal nozzle hints are consumed by the mapping/CLI layer.
@@ -5651,6 +5681,8 @@ def _build_support_override_load_settings(
                     incoming = str(incoming)
                 elif kind == "Percent":
                     incoming = str(incoming).removesuffix("%") + "%"
+                if existing is None and key in slicer_options.EDITABLE:
+                    existing = [""] if slicer_options.REGISTRY[key]["kind"].endswith("s") else ""
                 next_value = _coerce_process_override_value_like(existing, incoming)
             if current_value != next_value:
                 patched_payload[key] = next_value
@@ -5738,7 +5770,7 @@ def _validate_selected_slice_profiles(
             return "Vælg en printprofil for at ændre procesindstillinger."
         resolved, _ = _resolve_effective_process_profile_payload(executable, process_json, machine_json)
         settings, _ = _extract_effective_process_settings_from_payload(resolved)
-        allowed = set(settings) | set(slicer_options.OPTIONS) | {
+        allowed = set(settings) | set(slicer_options.OPTIONS) | slicer_options.EDITABLE | {
             "filament_map_mode", "filament_map", "filament_nozzle_map", "filament_map_2",
             "filament_volume_map", "curr_bed_type", "print_extruder_id", "printer_extruder_id",
             "extruder_nozzle_count", "extruder_nozzle_volume_type",
@@ -6155,6 +6187,66 @@ def _write_centered_stl_for_slicing(
         return False
 
 
+def _slice_machine_catalog(data):
+    root = data.get("profile_root")
+    return slice_materials.catalog(Path(root), data, _read_profile_json_payload) if root else {}
+
+
+def _prepare_plate(body, source, printer, process, filament, overrides):
+    request_plate = body.get("plate")
+    if request_plate is None:
+        return None
+    if body.get("print_nozzle") or any(body.get(k) not in (None, "", "standard")
+                                       for k in ("nozzle_left_flow", "nozzle_right_flow")):
+        raise ValueError("Flerfarveprint bruger automatisk dysevalg og standardflow.")
+    profiles = _read_bambustudio_profiles()
+    plan = slice_materials.prepare(request_plate, printer, _slice_machine_catalog(profiles),
+                                   filament, process, overrides)
+    exe = _resolve_bambustudio_executable()
+    machine_path, _, _ = _resolve_selected_profile_jsons(exe, printer, process, filament)
+    machine = _read_profile_json_payload(Path(machine_path))
+    if not machine:
+        raise ValueError("Printerprofilen kunne ikke læses.")
+    slice_materials.routing(plan, machine)
+    if not plan["roles"] and not plan.get("paint"):
+        extra = []
+        with closing(get_conn()) as conn:
+            for item in request_plate["rows"][1:]:
+                fid = item.get("file_id", source["id"])
+                if type(fid) is not int or not 0 < fid < 2**63:
+                    raise ValueError("Ugyldigt filnummer.")
+                row = conn.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
+                if (not row or not user_can_access_file(current_user, row, "upload")
+                        or not str(row["filename"]).lower().endswith(".stl")):
+                    raise ValueError("Vælg en tilgængelig STL-fil for hvert filament.")
+                extra.append(str(file_disk_path(row).resolve()))
+        plan["extra"] = extra
+    return plan
+
+
+def _slice_material_plate(executable, plan, settings, source, output, manual=False):
+    machine_path = settings.split(";")[0]
+    machine = _read_profile_json_payload(Path(machine_path))
+    args, _, _ = slice_materials.routing(plan, machine)
+    root = _find_bambu_profile_root(executable)
+    filaments = []
+    for row in plan["rows"]:
+        raw = _pick_profile_json(root / "filament", row["profile"], fallback_first=False)
+        if not raw:
+            raise ValueError("Filamentprofilen findes ikke længere.")
+        filaments.append(_materialize_bambu_cli_profile_json(executable, raw, "filament"))
+    archive = output.with_name("plate.3mf")
+    cmd = [executable, "--slice", "1", "--load-settings", settings,
+           "--load-filaments", ";".join(filaments), *args, "--arrange", "0" if manual else "1",
+           "--export-3mf", str(archive), str(source), *plan.get("extra", [])]
+    proc, details = _run_bambu_with_runtime_fallback(cmd, executable)
+    if proc.returncode or not archive.is_file():
+        raise ValueError("Bambu Studio kunne ikke slice pladen. " + details[-650:])
+    slice_materials.verify(archive, plan, machine)
+    if not _adopt_sliced_3mf_archive(archive, output, source_model_path=source):
+        raise ValueError("Ugyldig printfil fra Bambu Studio.")
+
+
 def _slice_stl_to_gcode(
     input_stl: Path,
     output_gcode: Path,
@@ -6183,6 +6275,8 @@ def _slice_stl_to_gcode(
     preferred_extruder_id_hint: int = 0,
     # Internal guard to avoid recursive legacy-retry loops
     disable_legacy_retry: bool = False,
+    plate: Optional[dict] = None,
+    geometry: Optional[dict] = None,
 ) -> None:
     if not input_stl.exists() or not input_stl.is_file():
         raise RuntimeError("STL filen findes ikke på disk")
@@ -6613,6 +6707,35 @@ def _slice_stl_to_gcode(
             preferred_extruder_id_hint=resolved_preferred_extruder_id,
         )
         modern_base = [executable, "--slice", str(int(slice_plate_target)), *modern_profile_args, *cli_override_args]
+        if geometry:
+            settings = modern_profile_args[modern_profile_args.index("--load-settings") + 1]
+            machine = _read_profile_json_payload(Path(settings.split(";")[0]))
+            manual = bool(geometry["x"] or geometry["y"])
+            bed = _extract_printer_bed_size_mm(machine) if manual else None
+            if manual and not bed:
+                raise ValueError("Ukendt pladestørrelse.")
+            model = slice_geometry.load(input_stl)
+            slice_geometry.arrange(model, geometry, (rotation_x_degrees, rotation_y_degrees, rotation_z_degrees), bed)
+            if plate and plate.get("paint"):
+                prepared = output_gcode.with_name("paint.3mf")
+                slice_geometry.painted_project(model, plate["paint"], len(plate["rows"]), prepared)
+            else:
+                prepared = output_gcode.with_name("placed.stl")
+                model.export(prepared)
+            if plate:
+                _slice_material_plate(executable, plate, settings, prepared, output_gcode, manual)
+            else:
+                archive = output_gcode.with_name("plate.3mf")
+                cmd = [*modern_base, "--arrange", "0" if manual else "1", "--export-3mf", str(archive), str(prepared)]
+                proc, details = _run_bambu_with_runtime_fallback(cmd, executable)
+                if proc.returncode or not _adopt_sliced_3mf_archive(archive, output_gcode, source_model_path=prepared):
+                    raise ValueError("Bambu Studio afviste placeringen. " + details[-480:])
+            return
+        if plate:
+            settings = modern_profile_args[modern_profile_args.index("--load-settings") + 1]
+            source = slice_input_candidates[0][1] if requested_transform else input_stl
+            _slice_material_plate(executable, plate, settings, source, output_gcode)
+            return
 
         fallback_profile_args = _build_modern_profile_args(
             executable,
@@ -8204,13 +8327,17 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
                 "ext": ext,
             },
         )
-        raise ValueError("Slicing understøtter kun STL")
+        raise ValueError("Slicing understøtter STL og 3MF")
 
     output_path: Optional[Path] = None
     source_path_for_debug: Optional[Path] = None
     try:
         source_path = file_disk_path(row)
         source_path_for_debug = source_path
+        if ext == ".3mf":
+            model = slice_geometry.project_mesh(source_path)
+            source_path = workdir / "import.stl"
+            model.export(source_path)
         _, folder_abs = folder_abs_path(folder_path)
         base_name = Path(str(row["filename"] or "model.stl")).stem
         print_file_name = sanitize_filename(f"{base_name}.gcode.3mf")
@@ -8251,6 +8378,8 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
                 bed_width_mm=bed_width_mm,
                 bed_depth_mm=bed_depth_mm,
                 process_overrides=process_overrides,
+                plate=payload.get("plate"),
+                geometry=payload.get("geometry"),
                 debug_trace=slice_debug_trace,
             )
         _record_slice_debug_event(
@@ -8390,6 +8519,8 @@ def enqueue_slice_job(
     bed_depth_mm: float = 0.0,
     process_overrides: Optional[dict[str, Any]] = None,
     fast_slice: bool = False,
+    plate: Optional[dict] = None,
+    geometry: Optional[dict] = None,
 ) -> Optional[str]:
     fid = int(file_id)
     job_id = secrets.token_hex(16)
@@ -8417,6 +8548,8 @@ def enqueue_slice_job(
     SLICE_QUEUE.put(
         {
             "job_id": job_id,
+            "plate": plate,
+            "geometry": geometry,
             "file_id": fid,
             "requested_by": str(requested_by or ""),
             "fast_slice": bool(fast_slice),
@@ -12801,7 +12934,8 @@ def serialize_file_row(
     ext = str(row["ext"] or "").lower()
     is_3d = ext in THREE_D_EXTENSIONS
     is_3d_openable = ext in THREE_D_VIEWER_EXTENSIONS
-    can_slice = _supports_slicing_for_ext(_effective_file_ext(ext, str(row["filename"] or "")))
+    can_slice = (_supports_slicing_for_ext(_effective_file_ext(ext, str(row["filename"] or "")))
+                 and not str(row["filename"]).lower().endswith(".gcode.3mf"))
     slice_status = str(row["slice_status"] or "none").strip().lower() or "none"
     # Allow 3D preview via model-viewer for GLB/GLTF natively and for STL/OBJ/STEP via GLB preview.
     # .lys/.lyt/.pwscene thumbnails are extracted from embedded preview images, not rendered as 3D preview models.
@@ -17351,6 +17485,79 @@ def api_file_content(file_id: int):
     return send_file(path, mimetype=mimetype, as_attachment=False)
 
 
+def _import_studio_project(path):
+    # Accept only references to installed presets and scalar process fields.
+    # No uploaded machine commands, archive paths or action scripts.
+    with zipfile.ZipFile(path) as archive:
+        name = "Metadata/project_settings.config"
+        if name not in archive.namelist() or archive.getinfo(name).file_size > 4_000_000:
+            return {}
+        raw = json.loads(archive.read(name))
+    machines = _slice_machine_catalog(_read_bambustudio_profiles())
+    printer = raw.get("printer_settings_id", "")
+    machine = machines.get(printer)
+    if not machine:
+        return {}
+    process = raw.get("print_settings_id")
+    if process not in machine["processes"]:
+        process = machine["process"]
+    colors = raw.get("filament_colour", [])
+    rows = []
+    for i, profile in enumerate(raw.get("filament_settings_id", [])[:9]):
+        variant = next((v for v in machines.values()
+                        if v["model"] == machine["model"] and profile in v["filaments"]), None)
+        if not variant or i >= len(colors) or not re.fullmatch("#[0-9a-fA-F]{6}", colors[i]):
+            break
+        rows.append(dict(profile=profile, color=colors[i], diameter=variant["diameter"]))
+    settings = {k: v for k, v in raw.items() if k in slicer_options.EDITABLE and k != "process_notes"
+                and isinstance(v, (int, float, str, bool))}
+    supplied = set(settings)
+    slicer_options.web_settings(settings, {})
+    overrides = {}
+    for key, value in settings.items():
+        native = slicer_options.OPTIONS.get(key, (key,))[0]
+        if native not in supplied or native in slice_materials.ROLES:
+            continue
+        try:
+            slicer_options.validate_overrides({key: value})
+        except ValueError:
+            continue
+        overrides[key] = value
+    paint = {}
+    if 1 < len(rows) <= machine["capacity"] and rows[0]["diameter"] == machine["diameter"]:
+        slice_geometry.project_mesh(path, paint)
+        if len(paint) > 250000 or set(paint.values()) != set(range(2, len(rows) + 1)):
+            paint = {}
+    return dict(printer=printer, process=process, rows=rows, paint=paint, settings=overrides)
+
+
+@app.get("/api/files/<int:file_id>/slice-preview/<kind>")
+@login_required
+def api_slice_preview(file_id, kind):
+    with closing(get_conn()) as conn:
+        row = conn.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
+    if not current_user.is_admin or row is None or not user_can_access_file(current_user, row, "view"):
+        return jsonify(ok=False, error="Ingen adgang."), 403
+    path = file_disk_path(row)
+    if path.suffix.lower() != ".3mf":
+        return jsonify(ok=False, error="Vælg en 3MF-fil."), 400
+    try:
+        if kind == "project":
+            return jsonify(ok=True, project=_import_studio_project(path))
+        if kind == "model":
+            data = slice_geometry.project_mesh(path).export(file_type="stl")
+            return send_file(io.BytesIO(data), mimetype="model/stl")
+        if kind == "layers":
+            with zipfile.ZipFile(path) as archive:
+                info = archive.getinfo("Metadata/plate_1.gcode")
+                if info.file_size > 128 * 1024 * 1024:
+                    return jsonify(ok=False, error="Lagvisning understøtter op til 128 MB G-kode."), 413
+                return send_file(io.BytesIO(archive.read(info)), mimetype="text/plain")
+    except Exception:
+        return jsonify(ok=False, error="3MF-filen kunne ikke forhåndsvises."), 400
+    return jsonify(ok=False, error="Ukendt visning."), 404
+
+
 @app.route("/api/files/<int:file_id>/download", methods=["GET"])
 @login_required
 def api_file_download(file_id: int):
@@ -17916,6 +18123,7 @@ def api_slice_profiles():
             "ok": True,
             "profiles": {
                 "printers": data.get("printers", []),
+                "machines": _slice_machine_catalog(data),
                 "print_profiles": data.get("print_profiles", []),
                 "filament_profiles": data.get("filament_profiles", []),
                 "printer_beds": data.get("printer_beds", {}),
@@ -17942,7 +18150,9 @@ def api_slice_process_settings():
 
     try:
         executable = _resolve_bambustudio_executable()
-        catalog_settings, catalog_options = _collect_process_settings_catalog(executable)
+        defaults, options = _bundled_process_catalog(executable)
+        # web_settings replaces or removes keys for each response.
+        catalog_settings, catalog_options = dict(defaults), dict(options)
         machine_json, process_json, _filament_json = _resolve_selected_profile_jsons(
             executable,
             printer_profile,
@@ -18017,7 +18227,8 @@ def api_slice_process_settings():
                     inherits_chain = fb_chain
 
     merged_settings: dict[str, Any] = {}
-    merged_settings.update(catalog_settings)
+    # Do not present samples from unrelated machines as the active defaults.
+    merged_settings.update({k: v for k, v in catalog_settings.items() if k not in slicer_options.REGISTRY})
     merged_settings.update(settings)
 
     merged_options_raw: dict[str, list[Any]] = {}
@@ -18051,6 +18262,8 @@ def api_slice_process_settings():
     return jsonify(
         {
             "ok": True,
+            "studio_version": slicer_options.STUDIO["version"],
+            "registry": slicer_options.registry_fields(),
             "settings": merged_settings,
             "setting_options": compact_options,
             "process_profile": Path(process_json).stem,
@@ -18206,8 +18419,8 @@ def api_file_slice(file_id: int):
         return jsonify({"ok": False, "error": "Ingen rettighed til at slice filen"}), 403
 
     ext = _effective_file_ext(row["ext"], row["filename"])
-    if not _supports_slicing_for_ext(ext):
-        return jsonify({"ok": False, "error": "Kun STL filer kan slices"}), 400
+    if not _supports_slicing_for_ext(ext) or str(row["filename"]).lower().endswith(".gcode.3mf"):
+        return jsonify(ok=False, error="Vælg en STL-fil eller et 3MF-projekt."), 400
 
     status_now = str(row["slice_status"] or "none").strip().lower() or "none"
     if status_now in {"queued", "processing", "publishing"}:
@@ -18228,6 +18441,21 @@ def api_file_slice(file_id: int):
 
     if validation_error:
         return jsonify({"ok": False, "error": validation_error}), 400
+
+    try:
+        plate = _prepare_plate(body, row, printer_profile, print_profile, filament_profile, process_overrides)
+        geometry = slice_geometry.transform(body.get("geometry", {}))
+        if (geometry["x"] or geometry["y"]) and plate and plate.get("extra"):
+            raise ValueError("Flere separate objekter placeres automatisk. Nulstil X og Y.")
+        if geometry == slice_geometry.transform({}) and not (plate and plate.get("paint")):
+            geometry = None
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    if plate:
+        # CLI routing owns physical nozzle diameters and filament assignments.
+        nozzle_left_diameter = nozzle_right_diameter = ""
+        for key in slice_materials.ROLES:
+            process_overrides.pop(key, None)
 
     if not fast_slice:
         try:
@@ -18331,6 +18559,8 @@ def api_file_slice(file_id: int):
         bed_depth_mm=bed_depth_mm,
         process_overrides=process_overrides,
         fast_slice=fast_slice,
+        plate=plate,
+        geometry=geometry,
     )
     return jsonify(
         {

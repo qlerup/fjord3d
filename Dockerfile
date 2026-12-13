@@ -314,6 +314,17 @@ COPY . .
 RUN mkdir -p /app/static/vendor \
     && python3 -c "import urllib.request; urllib.request.urlretrieve('https://cdn.jsdelivr.net/npm/tus-js-client@${TUS_JS_VERSION}/dist/tus.min.js', '/app/static/vendor/tus.min.js')"
 
+# Serve one pinned copy of Three.js and its controls even on offline LAN clients.
+RUN python3 -c "import urllib.request; urllib.request.urlretrieve('https://registry.npmjs.org/three/-/three-0.166.1.tgz', '/tmp/three.tgz')" \
+    && echo "ce585bcc9ce8a33c82b98472cc4ec2e7dae9c6a0435e38eaf0d2874a8d09bd1f  /tmp/three.tgz" | sha256sum -c - \
+    && mkdir -p static/vendor/three \
+    && tar -xzf /tmp/three.tgz --strip-components=1 -C static/vendor/three \
+        package/LICENSE package/build/three.module.min.js \
+        package/examples/jsm/controls/OrbitControls.js package/examples/jsm/controls/TransformControls.js \
+        package/examples/jsm/controls/FlyControls.js package/examples/jsm/loaders/STLLoader.js package/examples/jsm/loaders/OBJLoader.js \
+    && sed -i "s|from 'three'|from '../../../build/three.module.min.js'|g" static/vendor/three/examples/jsm/*/*.js \
+    && rm /tmp/three.tgz
+
 RUN groupadd --gid 1001 fjord3d \
     && useradd --uid 1001 --gid fjord3d --shell /bin/sh --no-create-home fjord3d \
     && chown -R fjord3d:fjord3d /app

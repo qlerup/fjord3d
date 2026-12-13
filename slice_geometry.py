@@ -1,0 +1,181 @@
+"""Import printable 3MF geometry without forwarding uploaded scripts to Studio."""
+import math
+import posixpath
+import zipfile
+from xml.etree import ElementTree as ET
+
+import numpy as np
+import trimesh
+
+UNITS = {"micron": .001, "millimeter": 1, "centimeter": 10, "meter": 1000,
+         "inch": 25.4, "foot": 304.8}
+MAX_FACES = 1_000_000
+
+
+def transform(raw):
+    if not isinstance(raw, dict):
+        raise ValueError("Ugyldig transformation.")
+    result = {}
+    for key in ("x", "y", "sx", "sy", "sz"):
+        scale = key.startswith("s")
+        value = raw.get(key, 100 if scale else 0)
+        if type(value) not in (int, float) or not -1000 <= value <= 1000 or (scale and abs(value) < 1):
+            raise ValueError("Skalering skal være 1–1000 % og position højst ±1000 mm.")
+        result[key] = value
+    return result
+
+
+def _matrix(node):
+    raw = node.get("transform")
+    if raw is None:
+        return np.eye(4)
+    numbers = np.array([float(x) for x in raw.split()])
+    if numbers.size != 12 or not np.isfinite(numbers).all():
+        raise ValueError("Ugyldig 3MF-transformation.")
+    matrix = np.eye(4)
+    matrix[:3, :] = numbers.reshape(4, 3).T
+    return matrix
+
+
+def project_mesh(path, paint=None):
+    parts = []
+    remaining = MAX_FACES
+    documents = {}
+    visits = 0
+    with zipfile.ZipFile(path) as archive:
+        if len(archive.infolist()) > 4096 or sum(i.file_size for i in archive.infolist()
+                                                 if i.filename.lower().endswith(".model")) > 100_000_000:
+            raise ValueError("3MF-projektet er for stort.")
+        names = {p.lower(): p for p in archive.namelist() if p.lower().endswith(".model")}
+
+        def document(name):
+            if name not in documents:
+                if name not in names:
+                    raise ValueError("Manglende 3MF-model.")
+                raw = archive.read(names[name])
+                if b"<!DOCTYPE" in raw or b"\0" in raw:
+                    raise ValueError("Ugyldig 3MF XML.")
+                root = ET.fromstring(raw)
+                objects = {o.get("id"): o for o in root.findall("{*}resources/{*}object")}
+                documents[name] = root, objects
+            return documents[name]
+
+        materials = {}
+        if paint is not None and "Metadata/model_settings.config" in archive.namelist():
+            info = archive.getinfo("Metadata/model_settings.config")
+            if info.file_size < 8_000_000:
+                raw = archive.read(info)
+                if b"<!DOCTYPE" not in raw and b"\0" not in raw:
+                    for part in ET.fromstring(raw).findall("object"):
+                        node = part.find("metadata[@key='extruder']")
+                        if node is not None:
+                            materials[part.get("id")] = int(node.get("value", "1"))
+
+        def visit(item, parent, matrix, depth, color=1):
+            nonlocal remaining, visits
+            visits += 1
+            if depth > 24 or visits > 4096:
+                raise ValueError("For mange komponenter i 3MF.")
+            ref = next((v for k, v in item.attrib.items() if k.endswith("}path")), "")
+            name = posixpath.normpath(posixpath.join(posixpath.dirname(parent), ref)).lstrip("/").lower() if ref else parent
+            obj = document(name)[1].get(item.get("objectid"))
+            if obj is None:
+                raise ValueError("Manglende 3MF-objekt.")
+            placement = matrix @ _matrix(item)
+            if depth == 0:
+                color = materials.get(item.get("objectid"), 1)
+            for child in obj.findall("{*}components/{*}component"):
+                visit(child, name, placement, depth + 1, color)
+            mesh = obj.find("{*}mesh")
+            if mesh is None:
+                return
+            vertices = mesh.findall("{*}vertices/{*}vertex")
+            faces = mesh.findall("{*}triangles/{*}triangle")
+            first = MAX_FACES - remaining
+            remaining -= len(faces)
+            if remaining < 0 or len(vertices) > 3 * len(faces):
+                raise ValueError("For stor eller ugyldig 3MF-geometri.")
+            v = np.array([[float(n.get(k)) for k in "xyz"] for n in vertices])
+            f = np.array([[int(n.get(k)) for k in ("v1", "v2", "v3")] for n in faces])
+            if not len(f) or f.min() < 0 or f.max() >= len(v) or not np.isfinite(v).all():
+                raise ValueError("Ugyldige trekanter i 3MF.")
+            if paint is not None:
+                for index, face in enumerate(faces):
+                    code = face.get("paint_color", "").upper()
+                    # Import only whole-triangle assignments. Never copy arbitrary
+                    # serialized subdivision trees to a new Studio project.
+                    value = color
+                    if code in ("4", "8"):
+                        value = int(code) // 4
+                    elif len(code) == 2 and code[1] == "C" and code[0] in "0123456":
+                        value = 3 + int(code[0])
+                    if value > 1:
+                        paint[str(first + index)] = value
+            piece = trimesh.Trimesh(v, f, process=False)
+            piece.apply_transform(placement)
+            parts.append(piece)
+
+        main = "3d/3dmodel.model"
+        root, _ = document(main)
+        scale = UNITS.get(root.get("unit", "millimeter"))
+        if not scale:
+            raise ValueError("Ukendt 3MF-enhed.")
+        for item in root.findall("{*}build/{*}item"):
+            if item.get("printable", "1") not in {"0", "false"}:
+                visit(item, main, np.diag([scale, scale, scale, 1]), 0)
+    if not parts:
+        raise ValueError("Projektet har ingen printbare objekter.")
+    return trimesh.util.concatenate(parts)
+
+
+def load(path):
+    if path.suffix.lower() == ".3mf":
+        return project_mesh(path)
+    return trimesh.load(str(path), file_type="stl", force="mesh", process=False)
+
+
+def arrange(mesh, params, angles, bed):
+    mesh.apply_scale([params[k] / 100 for k in ("sx", "sy", "sz")])
+    for angle, axis in zip(angles, np.eye(3)):
+        mesh.apply_transform(trimesh.transformations.rotation_matrix(math.radians(angle), axis))
+    low, high = mesh.bounds
+    span = high - low
+    if not np.isfinite(span).all() or np.any(span < .001):
+        raise ValueError("Modellen har ugyldige dimensioner.")
+    offset = np.array([params["x"], params["y"]])
+    if bed is not None:
+        size = np.array(bed)
+        if np.any(np.abs(offset) + span[:2] / 2 > size / 2 + .001):
+            raise ValueError("Modellen ligger uden for printpladen.")
+        offset = offset + size / 2
+    mesh.apply_translation([*(offset - (low[:2] + high[:2]) / 2), -low[2]])
+
+
+def painted_project(mesh, assignments, count, path):
+    """Studio encodes an unsplit triangle in one or two reversed hex nibbles."""
+    colors = {}
+    for index, value in assignments.items():
+        if not index.isdecimal() or len(index) > 8 or int(index) >= len(mesh.faces):
+            raise ValueError("Farvevalget passer ikke til modellen.")
+        if type(value) is not int or not 1 <= value <= count:
+            raise ValueError("Ugyldigt malingsfilament.")
+        colors[int(index)] = value
+    mesh.merge_vertices()
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                   '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                   '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>')
+        z.writestr("_rels/.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   '<Relationship Target="/3D/3dmodel.model" Id="rel0" '
+                   'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')
+        with z.open("3D/3dmodel.model", "w") as model:
+            model.write(b'<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">'
+                        b'<resources><object type="model" id="1"><mesh><vertices>')
+            for x, y, zval in mesh.vertices:
+                model.write(f'<vertex x="{x}" y="{y}" z="{zval}"/>'.encode())
+            model.write(b'</vertices><triangles>')
+            for i, (a, b, c) in enumerate(mesh.faces):
+                color = colors.get(i, 1)
+                code = str(color * 4) if color < 3 else f"{color-3:X}C"
+                model.write(f'<triangle v1="{a}" v2="{b}" v3="{c}" paint_color="{code}"/>'.encode())
+            model.write(b'</triangles></mesh></object></resources><build><item objectid="1"/></build></model>')

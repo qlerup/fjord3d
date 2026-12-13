@@ -67,14 +67,12 @@ Hub administrators can require a fresh email update. Opening or returning to an 
 ### Slicer integration (Bambu Studio)
 
 - Slicing through the Bambu Studio CLI from backend jobs
-- Studio-inspired **Slice STL** modal with a large preview scene
-- Rotation (X/Y/Z) with live preview and footprint/height info
-- Profile selection in the modal:
-  - Printer
-  - Print profile
-  - Filament profile
-  - Support mode/type/style
-- Left/right extruder selection for H2D, H2C and X2D. For H3C, select the matching nozzle profile for a single-material job.
+- Select the printer model once. The diameter selects the matching Studio machine, process and material presets. The Register tab lists 306 editable fields from Studio's 314 FFF process keys. Compatibility metadata, extruder routing, file naming and scripts are reserved.
+- Rotate, move relative to the bed center, scale and mirror the source. Separate objects are arranged automatically and transforms apply to the first model. A multi-object job must fit on one plate.
+- Import STL or 3MF geometry with component transforms. Use **Hent indstillinger fra 3MF** to load recognized presets, supported scalar settings and whole-triangle colors. Multi-plate layouts, modifier volumes, subdivided paint and object-specific overrides do not round-trip. Uploaded machine scripts are never passed to Studio.
+- Add filament colors and assign them to walls, sparse or solid infill, support or contact layers. Alternatively paint triangles, planar regions or connected components, or select a separate STL per filament. Unused filament assignments are rejected.
+- Standard-flow multi-material slicing uses the installed multi-nozzle rules. H3C, P3C, H2D and H2D Pro support mixed diameters in the pinned release. H2C and X2D use a common diameter. Single-nozzle AMS jobs support up to four colors. The optional AMS plan is a separate JSON checklist. Confirm physical trays, hardware and materials when sending the job.
+- Check **Vis lag** after slicing for an XY view of actual toolpaths by color or feature. Travel moves are optional. Browser limits are 128 MiB of G-code and 4.5 million segments.
 - Download the sliced plate as `.gcode.3mf`. Repeat jobs keep the same extension. Fjord3D checks the plate G-code and its checksum when provided.
 - The server does not run user-supplied post-processing scripts.
 - Failed slice jobs expose the error and latest debug trace from the file drawer
@@ -87,11 +85,15 @@ The Docker build pins Bambu Studio 2.9.2.65 and verifies the default AppImage ch
 Run the slicer integration test from the project directory with Docker Desktop or Docker Engine.
 
 ```sh
-docker build -t fjord3d:phase1 .
-docker run --rm --network none fjord3d:phase1 python tests/slicer_smoke.py
+docker build -t fjord3d:regression .
+docker run --rm --network none fjord3d:regression python tests/slicer_smoke.py
 ```
 
 The test creates temporary models, runs the worker and checks the downloadable archives without contacting a printer. It covers support on/off, both extruders on three dual-extruder models, all four H3C nozzle diameters (0.2/0.4/0.6/0.8 mm), and cancellation during an H3C slice.
+
+The Docker regression also checks mixed diameters, nine H3C objects, painted faces, transforms, 3MF input and generated tool selections. With Playwright and Chromium installed, run `python tests/slicer_browser.py fjord3d:regression` for a disposable browser test.
+
+The GitHub workflow runs on main, pull requests and a weekly schedule. For a Studio upgrade, update the URL in Dockerfile and Compose, verify the AppImage checksum, review upstream option changes and update the tag and source hashes in `tools/studio_registry.py`. Regenerate `studio-process.json` with that script and run the complete suite before publishing.
 
 ### Slicer profiles in Settings
 

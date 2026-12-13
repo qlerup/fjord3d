@@ -1,0 +1,97 @@
+"""Deterministic tests for the pinned engine contract, transforms and 3MF import."""
+import json
+import zipfile
+
+import numpy as np
+import pytest
+import trimesh
+
+import app
+import slice_geometry as geometry
+import slice_materials as materials
+import slicer_options as options
+
+
+def test_studio_registry():
+    assert len(options.REGISTRY) == 314
+    settings, choices = {}, {}
+    options.web_settings(settings, choices)
+    assert set(settings) == set(options.registry_fields())
+    assert {v["native"] for v in options.registry_fields().values()} == options.EDITABLE
+    assert options.INTERNAL.isdisjoint(settings)
+    options.validate_overrides(settings)
+    assert all(choices.get(k) for k, v in options.registry_fields().items() if v["kind"] == "Enum")
+
+
+def test_transform():
+    mesh = trimesh.creation.box(extents=[10, 20, 30])
+    geometry.arrange(mesh, geometry.transform(dict(sx=-150, x=-12, y=8)), (0, 0, 90), (200, 220))
+    assert np.allclose(mesh.extents, [20, 15, 30])
+    assert np.allclose(mesh.bounds.mean(axis=0), [88, 118, 15])
+    assert mesh.volume > 0
+    with pytest.raises(ValueError):
+        geometry.arrange(mesh, geometry.transform(dict(x=99)), (0, 0, 0), (200, 220))
+    for value in (0, True, 1100, float("nan")):
+        with pytest.raises(ValueError):
+            geometry.transform({"sx": value})
+
+
+def test_project_paint_and_settings(tmp_path, monkeypatch):
+    path = tmp_path / "input.3mf"
+    paint = {"0": 2, "2": 3, "5": 3}
+    geometry.painted_project(trimesh.creation.box(), paint, 3, path)
+    machine = dict(model="Test", diameter="0.4", processes=["P"], filaments=["PLA"], capacity=3)
+    monkeypatch.setattr(app, "_read_bambustudio_profiles", lambda: {})
+    monkeypatch.setattr(app, "_slice_machine_catalog", lambda _: {"Printer": machine})
+    with zipfile.ZipFile(path, "a") as z:
+        z.writestr("Metadata/project_settings.config", json.dumps(dict(
+            printer_settings_id="Printer", print_settings_id="P", filament_settings_id=["PLA"] * 3,
+            filament_colour=["#ff0000", "#00ff00", "#0000ff"], layer_height="0.16",
+            machine_start_gcode="unsafe", post_process="unsafe", wall_loops=-1)))
+    project = app._import_studio_project(path)
+    assert project["settings"] == {"layer_height": "0.16"}
+    assert project["paint"] == paint
+
+
+def test_component_placements_and_cycle_guard(tmp_path):
+    path = tmp_path / "test.3mf"
+    geometry.painted_project(trimesh.creation.box(), {}, 1, path)
+    with zipfile.ZipFile(path) as z:
+        part = z.read("3D/3dmodel.model")
+    def write(ref):
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("3D/Objects/part.model", part)
+            z.writestr("3D/3dmodel.model", f"""<model xmlns:p="project" unit="centimeter">
+                <resources><object id="1"><components><component {ref} objectid="1"/>
+                </components></object></resources><build><item objectid="1"/>
+                <item objectid="1" transform="1 0 0 0 1 0 0 0 1 4 0 0"/></build></model>""")
+    write('p:path="/3D/Objects/part.model"')
+    mesh = geometry.project_mesh(path)
+    assert np.allclose(mesh.extents, [50, 10, 10]) and len(mesh.faces) == 24
+    write("")
+    with pytest.raises(ValueError):
+        geometry.project_mesh(path)
+
+
+def test_routing_limits():
+    rows = [dict(diameter="0.4", profile="PLA", color="#ffaa00"),
+            dict(diameter="0.6", profile="PLA6", color="#0033ff")]
+    machines = {r["diameter"]: dict(diameter=r["diameter"], model="test", mixed=True,
+                                  processes=["P"], filaments=[r["profile"]]) for r in rows}
+    def prepare():
+        return materials.prepare(dict(rows=rows), "0.4", machines, "PLA", "P", {})
+    plan = prepare()
+    args, groups, extruders = materials.routing(plan, {"extruder_max_nozzle_count": ["1","1"]})
+    assert groups == [0,1] and extruders == [1,2]
+    assert "--multi-nozzle-diameter-mode" in args
+    with pytest.raises(ValueError):
+        materials.routing(plan, {"extruder_max_nozzle_count": ["1"]})
+    for key, value in [("profile", "PLA"), ("color", "blue"), ("diameter", "0.3")]:
+        original = rows[1][key]
+        rows[1][key] = value
+        with pytest.raises(ValueError):
+            prepare()
+        rows[1][key] = original
+    machines["0.4"]["mixed"] = False
+    with pytest.raises(ValueError):
+        prepare()

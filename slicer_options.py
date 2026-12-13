@@ -4,6 +4,8 @@ Each entry gives the web key, Studio key and default. Keep bools distinct
 from numeric 0/1. Only add keys verified against the process configuration.
 """
 
+import json
+from pathlib import Path
 import math
 import re
 
@@ -144,9 +146,14 @@ def web_value(key, value):
 
 def web_settings(settings, choices):
     """Expose the same keys that the writer accepts, including omitted defaults."""
-    for key in BLOCKED:
+    for key in BLOCKED | INTERNAL:
         settings.pop(key, None)
         choices.pop(key, None)
+    for native in sorted(EDITABLE - UI_KEYS.keys()):
+        entry = REGISTRY[native]
+        settings.setdefault(native, entry["default"])
+        if entry["kind"] in {"Bool", "Bools"}:
+            settings[native] = str(settings[native]).lower() in {"yes", "true", "1", "on"}
     for key, tokens in PROFILE_TOKENS.items():
         labels = {value: label for label, value in tokens.items()}
         if key in settings:
@@ -180,125 +187,26 @@ def studio_value(key, value):
     return native, str(value)
 
 
-# Bambu Studio 2.9.2.65 PrintConfig.cpp, grouped by type and inclusive bounds.
-RULES = {}
-for kind, low, high, names in (
-    ("Bool", None, None,
-        "adaptive_layer_height avoid_crossing_wall_includes_support bridge_no_support "
-        "detect_floating_vertical_shell detect_narrow_internal_solid_infill detect_overhang_wall "
-        "detect_thin_wall embedding_wall_into_infill enable_arc_fitting enable_circle_compensation "
-        "enable_height_slowdown enable_mixed_color_sublayer enable_overhang_speed "
-        "enable_prime_tower enable_support enable_support_ironing enable_tower_interface_features "
-        "enable_wrapping_detection flush_into_infill flush_into_support fuzzy_skin_first_layer "
-        "independent_support_layer_height infill_combination infill_instead_top_bottom_surfaces "
-        "interface_shells interlocking_beam is_infill_first only_one_wall_first_layer "
-        "override_filament_scarf_seam_setting precise_outer_wall precise_z_height "
-        "prime_tower_enable_framework prime_tower_fillet_wall prime_tower_flat_ironing "
-        "prime_tower_line_ironing prime_tower_rib_wall prime_tower_side_scrape "
-        "prime_tower_skip_points reduce_crossing_wall role_base_wipe_speed "
-        "seam_placement_away_from_overhangs seam_slope_conditional seam_slope_entire_loop "
-        "seam_slope_inner_walls skirt_per_object smooth_speed_discontinuity_area spiral_mode "
-        "spiral_mode_smooth support_critical_regions_only support_interface_loop_pattern "
-        "support_on_build_plate_only support_remove_small_overhang symmetric_infill_y_axis "
-        "thick_bridges top_z_overrides_xy_distance wipe_tower_no_sparse_layers "
-        "z_direction_outwall_speed_continuous"),
-    ("Float", -1, None, "prime_tower_brim_width raft_first_layer_expansion"),
-    ("Float", -2, 10, "prime_tower_side_scrape_wall_gap"),
-    ("Float", -75, 75, "sparse_infill_lattice_angle_1 sparse_infill_lattice_angle_2"),
-    ("Float", 0, 1, "fuzzy_skin_thickness ironing_spacing support_ironing_spacing"),
-    ("Float", 0, 10, "infill_shift_step support_object_first_layer_gap support_object_xy_distance"),
-    ("Float", 0, 100,
-        "brim_width infill_lock_depth ironing_inset seam_embedded_headroom skin_infill_depth "
-        "support_ironing_inset"),
-    ("Float", 0, 2,
-        "brim_object_gap initial_layer_flow_ratio internal_bridge_support_thickness "
-        "top_solid_infill_flow_ratio"),
-    ("Float", 0, 2.0, "bridge_flow"),
-    ("Float", 0, 300, "prime_tower_rib_width"),
-    ("Float", 0, 359, "support_angle"),
-    ("Float", 0, 360, "infill_direction infill_rotate_step interlocking_orientation support_ironing_direction"),
-    ("Float", 0, 5, "fuzzy_skin_point_distance prime_tower_line_width prime_tower_ramming_line_width"),
-    ("Float", 0, 50, "prime_tower_side_scrape_along_length"),
-    ("Float", 0, 55, "skirt_distance"),
-    ("Float", 0, 60, "tree_support_branch_angle"),
-    ("Float", 0, None,
-        "bottom_shell_thickness bridge_angle bridge_speed default_acceleration "
-        "elefant_foot_compensation gap_infill_speed initial_layer_acceleration "
-        "initial_layer_infill_line_width initial_layer_line_width initial_layer_print_height "
-        "initial_layer_speed initial_layer_travel_acceleration inner_wall_acceleration "
-        "inner_wall_line_width inner_wall_speed internal_solid_infill_line_width "
-        "internal_solid_infill_speed ironing_speed layer_height line_width max_bridge_length "
-        "minimum_sparse_infill_area outer_wall_acceleration outer_wall_line_width outer_wall_speed "
-        "overhang_1_4_speed overhang_2_4_speed overhang_3_4_speed overhang_4_4_speed "
-        "overhang_totally_speed prime_tower_acceleration prime_tower_tail_slowdown_volume "
-        "prime_tower_wipe_distance prime_tower_wipe_speed resolution seam_slope_min_length "
-        "skeleton_infill_line_width skin_infill_line_width slice_closing_radius slowdown_end_acc "
-        "slowdown_end_height slowdown_end_speed slowdown_start_acc slowdown_start_height "
-        "slowdown_start_speed small_perimeter_threshold smooth_coefficient sparse_infill_line_width "
-        "sparse_infill_speed support_base_pattern_spacing support_interface_spacing "
-        "support_ironing_speed support_line_width support_speed support_top_z_distance "
-        "top_shell_thickness top_surface_acceleration top_surface_line_width top_surface_speed "
-        "travel_acceleration travel_short_distance_acceleration travel_speed_z"),
-    ("Float", 0., 5., "pre_start_fan_time"),
-    ("Float", 0.01, 1, "fuzzy_skin_persistence"),
-    ("Float", 0.01, None, "interlocking_beam_width prime_tower_feedrate_factor"),
-    ("Float", 0.1, 10, "prime_tower_side_scrape_height"),
-    ("Float", 0.1, 20, "prime_tower_side_scrape_length"),
-    ("Float", 0.1, 500, "fuzzy_skin_scale"),
-    ("Float", 0.5, 50, "prime_tower_side_scrape_point_spacing"),
-    ("Float", 1, 100, "prime_tower_ironing_speed"),
-    ("Float", 1, 2000, "prime_tower_side_scrape_speed"),
-    ("Float", 1, None, "initial_layer_infill_speed support_interface_speed travel_speed"),
-    ("Float", 1., 59., "wall_transition_angle"),
-    ("Float", 1.0, 10, "tree_support_branch_diameter"),
-    ("Float", 10, None, "prime_tower_max_speed"),
-    ("Float", 2.0, None, "prime_tower_width"),
-    ("Float", None, 300, "prime_tower_extra_rib_length"),
-    ("Float", None, None,
-        "circle_compensation_manual_offset prime_tower_lift_height prime_tower_lift_speed "
-        "support_bottom_z_distance support_expansion xy_contour_compensation xy_hole_compensation"),
-    ("FloatOrPercent", 0, None,
-        "max_travel_detour_distance seam_slope_gap seam_slope_start_height small_perimeter_speed "
-        "sparse_infill_acceleration vertical_shell_speed"),
-    ("FloatOrPercent", None, None, "sparse_infill_anchor sparse_infill_anchor_max"),
-    ("Int", -1, 2, "tree_support_wall_count"),
-    ("Int", -1, None, "support_interface_bottom_layers"),
-    ("Int", 0, 10, "skirt_loops"),
-    ("Int", 0, 100, "raft_layers"),
-    ("Int", 0, 1000, "wall_loops"),
-    ("Int", 0, 180, "scarf_angle_threshold"),
-    ("Int", 0, None,
-        "bottom_shell_layers interlocking_boundary_avoidance solid_infill_filament "
-        "sparse_infill_filament support_filament support_interface_filament "
-        "support_interface_top_layers top_shell_layers wall_filament"),
-    ("Int", 1, 10, "fuzzy_skin_octaves"),
-    ("Int", 1, 5, "fill_multiline"),
-    ("Int", 1, 90, "support_threshold_angle"),
-    ("Int", 1, None,
-        "bottom_color_penetration_layers interlocking_beam_layer_count interlocking_depth "
-        "seam_slope_steps top_color_penetration_layers wall_distribution_count"),
-    ("Int", None, 10000, "skirt_height"),
-    ("Int", None, None, "print_extruder_id standby_temperature_delta"),
-    ("Percent", 0, 100,
-        "ironing_flow skeleton_infill_density skin_infill_density sparse_infill_density "
-        "support_ironing_flow top_surface_density"),
-    ("Percent", 0, 200, "monotonic_travel_into_wall"),
-    ("Percent", 0, 500, "top_area_threshold"),
-    ("Percent", 0, None,
-        "min_bead_width min_feature_size seam_gap wall_transition_filter_deviation "
-        "wall_transition_length"),
-    ("Percent", 0.01, None, "wipe_speed"),
-    ("Percent", 10, 100, "bottom_surface_density prime_tower_tail_speed_factor raft_first_layer_density"),
-    ("Percent", 100, None, "prime_tower_infill_gap"),
-    ("Percent", None, None, "infill_wall_overlap"),
-):
-    RULES.update(dict.fromkeys(names.split(), (kind, low, high)))
+STUDIO = json.loads(Path(__file__).with_name("studio-process.json").read_text(encoding="utf-8"))
+REGISTRY = STUDIO["process"]
+INTERNAL = {"compatible_printers", "compatible_printers_condition", "inherits", "post_process",
+            "filename_format", "print_extruder_variant", "print_extruder_id", "process_nozzle_diameter_mode"}
+EDITABLE = set(REGISTRY) - INTERNAL
+RULES = {"pre_start_fan_time": ("Float", 0, None)}
+UI_KEYS = {native: key for key, (native, _) in OPTIONS.items()}
+for native, entry in REGISTRY.items():
+    kind = entry["kind"].replace("FloatsOrPercents", "FloatOrPercent").rstrip("s")
+    if kind in {"Bool", "Float", "Int", "Percent", "FloatOrPercent"}:
+        RULES[native] = (kind, entry.get("min"), entry.get("max"))
 
 
 SURFACES = ("concentric rectilinear monotonic monotonic_line globalmonotonicline "
             "aligned_rectilinear hilbertcurve archimedeanchords octagramspiral")
 ENUMS = {
     "top_surface_pattern": SURFACES,
+    "counterbore_hole_bridging": "none partiallybridge sacrificiallayer",
+    "prime_tower_side_scrape_face": "left_right front_back",
+    "sub_top_surface_pattern": " ".join(REGISTRY["top_surface_pattern"]["choices"]),
     "bottom_surface_pattern": SURFACES,
     "internal_solid_infill_pattern": SURFACES.replace("monotonic_line", "monotonicline"),
     "sparse_infill_pattern": ("concentric rectilinear grid line cubic triangles tri-hexagon gyroid "
@@ -328,11 +236,21 @@ ENUMS = {
 }
 
 
+for native, entry in REGISTRY.items():
+    if entry["kind"] == "Enum" and native not in UI_KEYS and native not in ENUMS:
+        ENUMS[native] = " ".join(entry["choices"])
+
+
+def registry_fields():
+    return {UI_KEYS.get(native, native): dict(spec, native=native)
+            for native, spec in REGISTRY.items() if native in EDITABLE}
+
+
 def validate_overrides(values):
     if not isinstance(values, dict) or len(values) > 400:
         raise ValueError("Ugyldige procesindstillinger")
     for key, value in values.items():
-        if key in BLOCKED or not re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", key):
+        if key in BLOCKED | (INTERNAL - {"print_extruder_id"}) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", key):
             raise ValueError(f"Ugyldig indstilling {key}")
         if not isinstance(value, (str, int, float)) or len(str(value)) > 400:
             raise ValueError(f"Ugyldig værdi for {key}")

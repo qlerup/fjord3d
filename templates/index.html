@@ -160,7 +160,7 @@
       </div>
       <div class="file-info-actions">
         <a id="fileInfoDownloadLink" class="btn" href="#" target="_blank" rel="noopener">Download</a>
-        <button id="fileInfoSliceBtn" class="btn hidden admin-only" type="button" disabled>Slice STL</button>
+        <button id="fileInfoSliceBtn" class="btn hidden admin-only" type="button" disabled>Slice STL / 3MF</button>
         <button id="fileInfoOpen3DBtn" class="btn" type="button">Åbn 3D</button>
       </div>
     </aside>
@@ -1106,7 +1106,7 @@
   <div class="modal-card slice-modal-card">
     <div class="slice-studio-header">
       <div class="slice-studio-title-wrap">
-        <h3>Slice STL</h3>
+        <h3>Slice STL / 3MF</h3>
         <div class="slice-studio-mode-pills" aria-hidden="true">
           <span class="slice-studio-pill active">Prepare</span>
           <span class="slice-studio-pill">Preview</span>
@@ -1188,15 +1188,64 @@
               </div>
             </div>
           </div>
-          <div class="hint">Vigtigt for H2D/multi-extruder: vælg left/right nozzle hvis profilens defaults ikke matcher.</div>
+          <div class="hint">Printer- og filamentprofiler tilpasses automatisk til dysens størrelse.</div>
         </div>
 
         <div class="slice-studio-card">
-          <div class="slice-studio-card-title">Project Filaments</div>
+          <details id="sliceGeometry">
+            <summary>Flyt, skalér og spejl</summary>
+            <div class="plate-controls">
+              <label>X fra midten (mm)<input type="number" step="0.1" class="input" id="geoX" value="0"></label>
+              <label>Y fra midten (mm)<input type="number" step="0.1" class="input" id="geoY" value="0"></label>
+              <label>Ens skalering<input id="geoLock" type="checkbox" checked></label>
+              {% for axis in ['X','Y','Z'] %}
+              <label>Skala {{ axis }} (%)<input type="number" min="1" max="1000" step="0.1" class="input" id="geoS{{ axis }}" value="100"></label>
+              <label>Spejl {{ axis }}<input type="checkbox" id="geoM{{ axis }}"></label>
+              {% endfor %}
+              <button id="geoReset" type="button" class="btn small">Nulstil placering og skala</button>
+            </div>
+          </details>
+          <div class="hint hidden" id="projectInfo">3MF · Printbare objekter importeres samlet med deres indbyrdes placering. Kun kompatible procesværdier og farver på hele trekanter kan hentes.
+            <button type="button" class="btn small" id="importProject">Hent indstillinger fra 3MF</button>
+          </div>
+        </div>
+        <div class="slice-studio-card">
+          <div class="slice-studio-card-title">Projektfilamenter</div>
           <div class="slice-modal-grid slice-modal-grid-profiles">
             <div class="slice-modal-field">
               <label for="sliceFilamentProfileSelect">Filamentprofil</label>
               <select id="sliceFilamentProfileSelect" class="select"></select>
+            </div>
+          </div>
+          <div id="plateControls" class="plate-controls hidden">
+            <label id="plateFirstColor" class="hidden">Farve 1 <input type="color" value="#2583eb"></label>
+            <div id="plateRows"></div>
+            <button type="button" class="btn" id="plateAdd">+ Tilføj filament</button>
+            <div id="plateAssignments" class="hidden">
+              <label>Fordeling
+                <select class="select" id="plateMode">
+                  <option value="roles">På samme model</option>
+                  <option value="objects">Ét objekt pr. filament</option>
+                  <option value="paint">Mal på modellen</option>
+                </select>
+              </label>
+              <div id="plateRoles"></div>
+              <div id="paintTools" class="hidden">
+                <label>Mal med <select class="select" id="paintColor"></select></label>
+                <label>Pensel <select class="select" id="paintBrush">
+                  <option value="face">Trekant</option>
+                  <option value="plane">Plan flade</option>
+                  <option value="part">Sammenhængende del</option>
+                </select></label>
+                <button class="btn small" id="paintClear" type="button">Ryd maling</button>
+                <span id="paintCount" class="hint"></span>
+              </div>
+              <div class="hint" id="plateHelp"></div>
+              <details><summary>AMS-plan</summary>
+                <div id="amsSlots"></div>
+                <div class="hint">Vælg de tilsvarende pladser, når du sender filen til printeren. Planen gemmes separat.</div>
+                <button class="btn small" type="button" id="exportAms">Hent AMS-plan</button>
+              </details>
             </div>
           </div>
         </div>
@@ -1213,6 +1262,7 @@
             <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="speed">Speed</button>
             <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="support">Support</button>
             <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="others">Others</button>
+            <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="registry">Register</button>
           </div>
           <div class="slice-process-settings-head">
             <input id="sliceProcessSettingsSearchInput" class="input" type="search" placeholder="Søg i settings...">
@@ -1286,6 +1336,7 @@
                 <div class="slice-result-row"><span>Filament cost</span><strong id="sliceResultFilamentCost">-</strong></div>
               </div>
               <div class="slice-result-actions">
+                <button id="openLayers" class="btn small" type="button">Vis lag</button>
                 <a id="sliceResultDownloadLink" class="btn small" href="#" target="_blank" rel="noopener">Export plate sliced file</a>
               </div>
             </div>
@@ -1309,6 +1360,16 @@
   </div>
 </div>
 
+<dialog id="layerDialog" data-worker="{{ url_for('static', filename='slice-layers.js', v=app_build) }}">
+  <div class="toolbar"><strong id="layerTitle">G-kode</strong><button class="btn" type="button" id="closeLayers">Luk</button></div>
+  <canvas width="1100" height="1100" id="toolpaths" aria-label="Værktøjsbaner for valgt lag"></canvas>
+  <label>Lag <input type="range" min="1" max="1" id="layerRange" value="1"></label>
+  <div class="toolbar">
+    <select class="select" id="layerScheme"><option value="filament">Filament</option><option value="feature">Linjetype</option></select>
+    <label><input id="showMoves" type="checkbox"> Vis bevægelser</label>
+  </div>
+  <div id="layerLegend"></div>
+</dialog>
 <div id="sliceNozzlePickModal" class="modal hidden">
   <div class="modal-backdrop"></div>
   <div class="modal-card">

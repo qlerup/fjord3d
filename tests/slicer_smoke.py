@@ -13,7 +13,7 @@ from unittest.mock import patch
 import trimesh
 
 
-def exercise(app, model, side, diameter, support):
+def exercise(app, model, side, diameter, support, sizes=(), objects=False, case=""):
     machine = f"Bambu Lab {model} {diameter} nozzle"
     suffix = "" if diameter == "0.4" else f" {diameter} nozzle"
     process = f"{float(diameter)/2:.2f}mm"
@@ -39,6 +39,27 @@ def exercise(app, model, side, diameter, support):
         top = trimesh.creation.box(extents=[42, 12, 3]).apply_translation([0, 0, 9])
         trimesh.util.concatenate([stem, top]).export(source)
     row = app.upsert_file_record("", source.name, source, "smoke", None)
+    if case:
+        source = app.UPLOAD_ROOT / (case + (".3mf" if case == "project" else ".stl"))
+        model_mesh = trimesh.creation.box(extents=[24, 16, 10])
+        if case == "project":
+            import slice_geometry
+            slice_geometry.painted_project(model_mesh, {}, 1, source)
+        else:
+            model_mesh.export(source)
+        row = app.upsert_file_record("", source.name, source, "smoke", None)
+        if case == "move":
+            selection["geometry"] = dict(x=14, y=8, sx=-150, sy=120, sz=80)
+    if sizes:
+        import slice_materials
+        rows = [dict(diameter=size, profile=f"Bambu PLA Basic @BBL {model}" +
+                     (f" {size} nozzle" if size != "0.4" else ""), color=f"#{i+1:02X}88CC")
+                for i, size in enumerate(sizes)]
+        selection["plate"] = dict(rows=rows)
+        if case == "paint":
+            selection["plate"]["paint"] = {str(i): 2 for i in range(6)}
+        elif not objects:
+            selection["plate"]["roles"] = dict(zip(slice_materials.ROLES, (1, 2, 2, 1, 1)))
     admin = SimpleNamespace(is_admin=True, username="smoke", id=1)
     with app.app.test_request_context(method="POST", json=selection), patch.object(app, "current_user", admin), \
             patch.object(app, "_start_slice_worker_if_needed"):
@@ -61,9 +82,19 @@ def exercise(app, model, side, diameter, support):
                 code = archive.read("Metadata/plate_1.gcode").decode("utf-8")
         finally:
             response.close()
+    import slicer_options
+    version = ".".join(str(int(v)) for v in slicer_options.STUDIO["version"][1:].split("."))
+    header = re.search(r"; BambuStudio ([0-9.]+)", code)
+    assert header and ".".join(str(int(v)) for v in header[1].split(".")) == version
     settings = dict(re.findall(r"^; (\w+) = (.*)$", code, re.M))
     assert settings["printer_model"] == f"Bambu Lab {model}"
-    assert set(settings["nozzle_diameter"].split(",")) == {diameter}
+    if sizes:
+        assert settings["filament_colour"].split(";") == [r["color"] for r in rows]
+        tools = set(re.findall(r"^T(\d+)\b", code, re.M))
+        assert set(map(str, range(len(rows)))) <= tools, tools
+        print("OK", model, case or ("objects" if objects else "roles"), sizes)
+    else:
+        assert set(settings["nozzle_diameter"].split(",")) == {diameter}
     assert settings["wall_sequence"] == "outer wall/inner wall", settings.get("wall_sequence")
     assert settings["top_one_wall_type"] == "topmost"
     assert settings["top_surface_pattern"] == "monotonicline"
@@ -71,7 +102,12 @@ def exercise(app, model, side, diameter, support):
     assert settings["brim_type"] == "outer_only" and settings["seam_gap"] == "17%"
     assert settings["support_interface_spacing"] == "0.3"
     assert settings["enable_support"] == settings["support_on_build_plate_only"] == str(int(support))
-    assert bool(code.count("; FEATURE: Support")) == support
+    if not case:
+        assert bool(code.count("; FEATURE: Support")) == support
+    if case == "move":
+        wall = code.split("; FEATURE: Outer wall", 1)[1].split("; FEATURE:", 1)[0]
+        xs = [float(n) for n in re.findall(r"^G1 X([0-9.]+) Y[0-9.]+ E", wall, re.M)]
+        assert abs((max(xs) + min(xs))/2 - 179) < 1 and 34 < max(xs) - min(xs) < 37, xs[:6]
     if side:
         wanted = "1" if side == "left" else "2"
         assert settings["filament_map"] == wanted, settings["filament_map"]
@@ -120,6 +156,22 @@ def main():
         import app
         app._ensure_storage_dirs()
         app.init_db()
+        machines = app._slice_machine_catalog(app._read_bambustudio_profiles())
+        assert len(machines) == 64 and len({m["model"] for m in machines.values()}) == 16
+        for name, info in machines.items():
+            assert info["process"] in info["processes"] and info["filaments"], name
+        for case in ("move", "paint", "project"):
+            exercise(app, "H3C", "", "0.4", False, ("0.4", "0.6") if case == "paint" else (), case=case)
+        for model, sizes, objects in [
+            ("H3C", ("0.4", "0.6"), False),
+            ("H2D", ("0.4", "0.6"), False),
+            ("H2C", ("0.4", "0.4", "0.4"), True),
+            ("A1", ("0.4", "0.4"), False),
+            ("H3C", ("0.4", "0.6", "0.8") * 3, True),
+            ("H2D", ("0.4", "0.2"), True),
+            ("P3C", ("0.4", "0.6"), True),
+        ]:
+            exercise(app, model, "", "0.4", True, sizes, objects)
         for support in (True, False):
             exercise(app, "A1", "", "0.4", support)
         for model in ("H2D", "H2C", "X2D"):

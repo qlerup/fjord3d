@@ -6138,3 +6138,41 @@ input[type="checkbox"] {
     height: 40px;
   }
 }
+
+.plate-controls, .plate-controls fieldset, #plateRows, #plateAssignments, #plateRoles {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.plate-controls { margin-top: 10px; }
+.plate-controls fieldset {
+  margin: 0;
+  padding: 8px;
+  border: 1px solid currentColor;
+  border-color: color-mix(in srgb, currentColor 28%, transparent);
+  border-radius: 9px;
+}
+.plate-controls label {
+  display: grid;
+  grid-template-columns: minmax(85px, 1fr) minmax(0, 1.6fr);
+  align-items: center;
+  font-size: 13px;
+  gap: 6px;
+}
+.plate-controls select { min-width: 0; width: 100%; }
+.plate-controls input[type=color] { width: 100%; height: 32px; cursor: pointer; }
+.plate-controls .hidden, .plate-controls.hidden { display: none; }
+.plate-controls .plate-remove { justify-self: end; font-size: 12px; }
+
+#sliceGeometry summary { cursor: pointer; font-weight: 600; }
+#layerDialog {
+  background: #192334; color: #eef4ff; border: 1px solid #536680; border-radius: 14px;
+  width: min(94vw, 76dvh, 880px); max-height: 94dvh; padding: 14px;
+}
+#layerDialog::backdrop { background: #080f1ccf; }
+#layerDialog .toolbar { justify-content: space-between; align-items: center; gap: 8px; }
+#layerDialog .select { width: auto; }
+#toolpaths { display: block; width: 100%; margin: 8px 0; background: #0c1523; border-radius: 8px; }
+#layerRange { width: 88%; vertical-align: middle; }
+#layerLegend { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; margin-top: 6px; }
+#paintTools label { margin-bottom: 6px; }

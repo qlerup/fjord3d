@@ -1,0 +1,47 @@
+name: Bambu Studio slicer regression
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "15 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  slicer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compare registry with upstream Studio sources
+        run: python tools/studio_registry.py --check
+      - name: Build the release image
+        run: docker build --tag fjord3d:regression .
+      - name: Test process settings, geometry and job ownership
+        run: |
+          python -m pip install -r requirements.txt pytest
+          python -m pytest -q tests/test_slic*.py
+      - name: Check actual toolpaths, material use, archives and cancellation
+        run: docker run --rm --network none fjord3d:regression python -u tests/slicer_smoke.py
+      - name: Select a model, paint and inspect real layers in Chromium
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          python tests/slicer_browser.py fjord3d:regression
+      - name: Report new upstream release
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api repos/bambulab/BambuStudio/releases/latest --jq .tag_name)
+          pinned=$(python -c 'import json; print(json.load(open("studio-process.json"))["version"])')
+          if [ "$tag" != "$pinned" ]; then
+            echo "::warning::Bambu Studio $tag is available. Review the engine and process registry together."
+            exit 1
+          fi
