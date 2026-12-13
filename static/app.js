@@ -5290,6 +5290,7 @@
       plateEl("plateMode").value = "roles";
     }
     plateEl("plateControls").classList.toggle("hidden", !active);
+    plateEl("nozzleRack").classList.add("hidden");
     if (!active) return;
     const sizes = Object.keys(printerVariants()).sort();
     for (const select of [els.sliceNozzleLeftDiameterSelect, els.sliceNozzleRightDiameterSelect]) {
@@ -5340,10 +5341,40 @@
       input.onchange = () => change(input.value);
       return input;
     }
+    const rack = plateEl("nozzleRack");
+    const interchangeable = !dual && active.capacity > 4;
+    rack.replaceChildren();
+    rack.classList.toggle("hidden", !interchangeable);
+    if (interchangeable) {
+      els.sliceNozzleLeftDiameterSelect.closest(".slice-nozzle-col").querySelector(".slice-nozzle-col-title").textContent = "Dyse 1 · F1";
+      const grid = document.createElement("div");
+      grid.className = "slice-nozzle-grid";
+      rack.append("Aktive dyser " + (plateExtras.length+1) + " / " + max, grid);
+      const sizes = active.mixed ? Object.keys(variants).sort() : [active.diameter];
+      for (let i=0; i<max-1; i++) {
+        const row = plateExtras[i];
+        if (row && !sizes.includes(row.diameter)) row.diameter = active.diameter;
+        const options = sizes.map(d => [d, d+" mm"]);
+        if (i>=plateExtras.length-1) options.unshift(["", "Ikke aktiv"]);
+        const control = select(grid, "Dyse "+(i+2)+" · F"+(i+2), options, row?.diameter || "", value => {
+          if (!value) {
+            plateExtras.pop();
+            painted = {};
+            plateChoices = {};
+          } else {
+            if (!row) addPlateFilament();
+            plateExtras[i].diameter = value;
+          }
+          renderPlate();
+        });
+        control.disabled = i>plateExtras.length;
+      }
+      rack.append("Aktivér næste dyse ved at vælge diameter. Tildel filament og opgave under Projektfilamenter.");
+    }
     plateExtras.forEach((row, i) => {
       const box = document.createElement("fieldset");
       const title = document.createElement("legend");
-      title.textContent = "Filament " + (i + 2);
+      title.textContent = "Filament " + (i + 2) + (interchangeable ? " · Dyse "+(i+2)+" · "+row.diameter+" mm" : "");
       box.append(title);
       const color = field(box, "Farve", document.createElement("input"));
       color.type = "color";
@@ -5351,7 +5382,7 @@
       color.oninput = () => { row.color = color.value; redrawPaint(); };
       if (!active.mixed || !variants[row.diameter]) row.diameter = active.diameter;
       if (dual && !i) els.sliceNozzleRightDiameterSelect.value = row.diameter;
-      if (active.mixed && !dual) {
+      if (active.mixed && !dual && !interchangeable) {
         select(box, "Dyse", Object.keys(variants).sort().map(d => [d, d + " mm"]), row.diameter,
           value => { row.diameter = value; renderPlate(); });
       }
