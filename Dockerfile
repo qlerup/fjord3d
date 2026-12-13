@@ -1,4 +1,10 @@
 # syntax=docker/dockerfile:1
+# The Ubuntu 22.04 AppImage needs the TIFF 5 ABI, while Bookworm ships TIFF 6.
+FROM ubuntu:22.04 AS studio-libs
+RUN apt-get update && apt-get install -y --no-install-recommends libtiff5 libjpeg-turbo8 \
+    && mkdir /studio-libs \
+    && cp -L /usr/lib/*/libtiff.so.5 /usr/lib/*/libjpeg.so.8 /studio-libs/
+
 FROM python:3.11-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -9,11 +15,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TZ=Europe/Copenhagen
 
 ARG TUS_JS_VERSION=4.2.3
-ARG BAMBUSTUDIO_APPIMAGE_URL=https://github.com/bambulab/BambuStudio/releases/download/v02.06.00.51/BambuStudio_ubuntu-22.04-v02.06.00.51-20260417160415.AppImage
+ARG BAMBUSTUDIO_APPIMAGE_URL=https://github.com/bambulab/BambuStudio/releases/download/v02.09.02.65/BambuStudio_ubuntu22.04-v02.09.02.65-20261208150728.AppImage
 ARG BAMBUSTUDIO_RELEASES_API=https://api.github.com/repos/bambulab/BambuStudio/releases/latest
-ARG BAMBUSTUDIO_STRICT_LIB_CHECK=0
+ARG BAMBUSTUDIO_STRICT_LIB_CHECK=1
 
 WORKDIR /app
+COPY --from=studio-libs /studio-libs/ /opt/bambu-studio/libs/
 
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
@@ -217,11 +224,16 @@ RUN set -eux; \
         exit 1; \
     fi; \
     curl -fL "$appimage_url" -o /opt/bambu-studio/BambuStudio.AppImage; \
+    if [ "$(basename "$appimage_url")" = "BambuStudio_ubuntu22.04-v02.09.02.65-20261208150728.AppImage" ]; then \
+        echo "324c25c83256177ef917cc7aeaccab564e9b669aa74d232973affdc7ee8ef099  /opt/bambu-studio/BambuStudio.AppImage" | sha256sum -c -; \
+    fi; \
     chmod +x /opt/bambu-studio/BambuStudio.AppImage; \
     cd /opt/bambu-studio; \
     ./BambuStudio.AppImage --appimage-extract >/dev/null; \
     mv squashfs-root appdir; \
+    find appdir -type d -exec chmod 755 {} +; \
     find /opt/bambu-studio/appdir -type f \( -name package.json -o -name package-lock.json -o -name npm-shrinkwrap.json -o -name yarn.lock -o -name pnpm-lock.yaml \) -delete; \
+    cp /opt/bambu-studio/libs/*.so.* /opt/bambu-studio/appdir/bin/; \
     check_targets=""; \
     if [ -f /opt/bambu-studio/appdir/AppRun ]; then \
         check_targets="$check_targets /opt/bambu-studio/appdir/AppRun"; \
@@ -307,6 +319,8 @@ RUN groupadd --gid 1001 fjord3d \
     && chown -R fjord3d:fjord3d /app
 
 USER fjord3d
+ENV XDG_CACHE_HOME=/tmp/fjord3d-cache MPLCONFIGDIR=/tmp/fjord3d-matplotlib
+RUN bambu-studio-cli --help >/dev/null
 
 EXPOSE 8080
 

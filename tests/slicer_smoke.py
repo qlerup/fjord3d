@@ -1,0 +1,87 @@
+"""Run inside the built image with python tests/slicer_smoke.py. No printer needed."""
+import io
+import os
+import re
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import trimesh
+
+
+def exercise(app, model, side, diameter, support):
+    machine = f"Bambu Lab {model} {diameter} nozzle"
+    suffix = "" if diameter == "0.4" else f" {diameter} nozzle"
+    process = "0.20mm" if diameter == "0.4" else "0.30mm"
+    selection = app._normalize_user_slice_selection({
+        "printer_profile": machine,
+        "print_profile": f"{process} Standard @BBL {model}{suffix}",
+        "filament_profile": f"Bambu PLA Basic @BBL {model}{suffix}",
+        "print_nozzle": side,
+        "process_overrides": {
+            "enable_support": support, "support_on_build_plate_only": support,
+            "brim_type": "outer_only", "seam_gap": 17, "top_interface_spacing": 0.3,
+        },
+    })
+    assert selection["print_nozzle"] == side
+    error = app._validate_selected_slice_profiles(
+        app._resolve_bambustudio_executable(), machine, selection["print_profile"], selection["filament_profile"])
+    assert not error, error
+    source = app.UPLOAD_ROOT / f"{model}.stl"
+    if not source.exists():
+        stem = trimesh.creation.box(extents=[6, 12, 15])
+        top = trimesh.creation.box(extents=[42, 12, 3]).apply_translation([0, 0, 9])
+        trimesh.util.concatenate([stem, top]).export(source)
+    row = app.upsert_file_record("", source.name, source, "smoke", None)
+    app._process_slice_job_payload(dict(selection, file_id=row["id"], requested_by="smoke"))
+    with app.app.test_request_context(), patch.object(app, "current_user", SimpleNamespace(is_admin=True)):
+        result = app.api_file_slice_result.__wrapped__(row["id"]).get_json()
+        assert result["source"]["slice_status"] == "ready", result["source"]
+        item = result["item"]
+        assert item["filename"].endswith(".gcode.3mf"), item
+        response = app.api_file_download.__wrapped__(item["id"])
+        try:
+            assert response.status_code == 200 and ".gcode.3mf" in response.headers["Content-Disposition"]
+            with zipfile.ZipFile(io.BytesIO(b"".join(response.response))) as archive:
+                assert archive.testzip() is None
+                assert archive.read("Metadata/project_settings.config")
+                assert archive.read("Metadata/slice_info.config")
+                code = archive.read("Metadata/plate_1.gcode").decode("utf-8")
+        finally:
+            response.close()
+    settings = dict(re.findall(r"^; (\w+) = (.*)$", code, re.M))
+    assert settings["printer_model"] == f"Bambu Lab {model}"
+    assert set(settings["nozzle_diameter"].split(",")) == {diameter}
+    assert settings["brim_type"] == "outer_only" and settings["seam_gap"] == "17%"
+    assert settings["support_interface_spacing"] == "0.3"
+    assert settings["enable_support"] == settings["support_on_build_plate_only"] == str(int(support))
+    assert bool(code.count("; FEATURE: Support")) == support
+    if side:
+        wanted = "1" if side == "left" else "2"
+        assert settings["filament_map"] == wanted, settings["filament_map"]
+        assert set(settings["print_extruder_id"].split(",")) == {wanted}
+    print("OK", item["filename"], side, diameter, code.count("; FEATURE: Support"))
+
+
+def main():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    with tempfile.TemporaryDirectory() as tmp:
+        for key in ("DATA_DIR", "UPLOAD_ROOT", "TUS_TMP_DIR", "THUMBS_DIR"):
+            os.environ[key] = str(Path(tmp) / key)
+        import app
+        app._ensure_storage_dirs()
+        app.init_db()
+        for support in (True, False):
+            exercise(app, "A1", "", "0.4", support)
+        for model in ("H2D", "H2C", "X2D"):
+            for side in ("left", "right"):
+                exercise(app, model, side, "0.4", True)
+        for diameter in ("0.4", "0.6"):
+            exercise(app, "H3C", "", diameter, True)
+
+
+if __name__ == "__main__":
+    main()

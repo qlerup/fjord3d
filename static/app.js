@@ -2422,7 +2422,9 @@
     { key: "bambu-lab", name: "Bambu Lab" },
   ]);
   const BAMBU_BED_MODEL_PRESETS = Object.freeze([
-    // Official product specs as of 2026-04-13.
+    // Printable areas from Studio machine profiles.
+    { key: "bambu-h2c", name: "Bambu Lab H2C (330×320)", width_mm: 330, depth_mm: 320 },
+    { key: "bambu-h3c", name: "Bambu Lab H3C (330×320)", width_mm: 330, depth_mm: 320 },
     { key: "bambu-h2d", name: "H2D / H2D Laser (350×320)", width_mm: 350, depth_mm: 320 },
     { key: "bambu-h2d-pro", name: "H2D Pro (350×320)", width_mm: 350, depth_mm: 320 },
     { key: "bambu-a1-mini", name: "A1 mini (180×180)", width_mm: 180, depth_mm: 180 },
@@ -2449,11 +2451,14 @@
     "bambu-x1": ["x1"],
     "bambu-x1-carbon": ["x1c", "x1-carbon", "x1"],
     "bambu-x1e": ["x1e", "x1"],
-    "bambu-h2d": ["h2d", "h2c"],
-    "bambu-h2d-pro": ["h2dpro", "h2d-pro", "h2d", "h2c"],
+    "bambu-h2d": ["h2d"],
+    "bambu-h2c": ["h2c"],
+    "bambu-h2d-pro": ["h2dpro", "h2d-pro", "h2d"],
   });
   const KNOWN_PRINTER_MODELS = Object.freeze([
     { key: "", name: "Auto / fra profil", width_mm: 0, depth_mm: 0 },
+    { key: "bambu-h2c", name: "Bambu Lab H2C (330×320)", width_mm: 330, depth_mm: 320 },
+    { key: "bambu-h3c", name: "Bambu Lab H3C (330×320)", width_mm: 330, depth_mm: 320 },
     { key: "bambu-h2d", name: "Bambu Lab H2D (350×320)", width_mm: 350, depth_mm: 320 },
     { key: "bambu-a1-mini", name: "Bambu Lab A1 mini (180×180)", width_mm: 180, depth_mm: 180 },
     { key: "bambu-a1", name: "Bambu Lab A1 (256×256)", width_mm: 256, depth_mm: 256 },
@@ -4821,6 +4826,8 @@
     const n = String(name || "").toLowerCase();
     if (!n) return "";
     if (/\bh2d\b/.test(n)) return "bambu-h2d";
+    if (/\bh2c\b/.test(n)) return "bambu-h2c";
+    if (/\bh3c\b/.test(n)) return "bambu-h3c";
     if (/\ba1\s*mini\b|\ba1mini\b/.test(n)) return "bambu-a1-mini";
     if (/\ba1\b/.test(n)) return "bambu-a1";
     if (/\bp1p\b|\bp1s\b/.test(n)) return "bambu-p1";
@@ -4852,6 +4859,7 @@
     const padded = ` ${compact} `;
     if (padded.includes(" h2d ")) return "h2d";
     if (padded.includes(" h2c ")) return "h2c";
+    if (padded.includes(" h3c ")) return "h3c";
     if (padded.includes(" a1mini ") || padded.includes(" a1 mini ") || padded.includes(" a1m ")) return "a1mini";
     if (padded.includes(" a1 ")) return "a1";
     if (
@@ -4939,6 +4947,7 @@
     if (compact.includes("H2DPRO") || compact.includes("H2DP")) return "H2DP";
     if (compact.includes("H2D")) return "H2D";
     if (compact.includes("H2C")) return "H2C";
+    if (compact.includes("H3C")) return "H3C";
     if (compact.includes("H2S")) return "H2S";
     if (compact.includes("P2S")) return "P2S";
     if (compact.includes("X2D")) return "X2D";
@@ -4957,7 +4966,7 @@
     const raw = String(name || "").toLowerCase();
     const compact = raw.replace(/[^a-z0-9]+/g, "");
     if (!compact) return false;
-    if (compact.includes("h2d")) return true;
+    if (["h2d", "h2c", "x2d"].some((model) => compact.includes(model))) return true;
     if (compact.includes("idex")) return true;
     if (compact.includes("dualnozzle") || compact.includes("dualextruder")) return true;
     return /\bdual\b/.test(raw) && /\b(nozzle|extruder)\b/.test(raw);
@@ -5544,7 +5553,7 @@
   function normalizeSliceProcessBrimType(value) {
     const normalized = normalizeSliceProcessKey(value);
     if (!normalized) return "";
-    if (normalized === "auto") return "auto";
+    if (normalized === "auto" || normalized === "auto_brim") return "auto";
     if (normalized === "painted") return "auto";
     if (normalized === "outer_only" || normalized === "outer_brim_only") return "outer_only";
     if (normalized === "inner_only" || normalized === "inner_brim_only") return "inner_only";
@@ -5622,6 +5631,7 @@
   function normalizeSliceProcessSettingScalar(value, key = "") {
     const canonicalKey = canonicalSliceProcessKey(key);
     const normalizedKey = normalizeSliceProcessKey(key);
+    if (canonicalKey === "notes") return String(value ?? "");
     const keyLooksBoolean = sliceProcessKeyLooksBoolean(key) || sliceProcessKeyLooksBoolean(canonicalKey);
 
     if (Array.isArray(value)) {
@@ -5988,7 +5998,7 @@
     prime_tower_enable: "enable_prime_tower",
     prime_tower: "enable_prime_tower",
     wipe_tower: "enable_prime_tower",
-    prime_tower_enable_framework: "enable_tower_interface_features",
+    prime_tower_enable_framework: "prime_tower_internal_ribs",
     prime_tower_interface: "enable_tower_interface_features",
     is_prime_tower_interface: "enable_tower_interface_features",
     purge_into_infill: "purge_into_objects_infill",
@@ -6221,8 +6231,7 @@
     interlocking_beam_layers: 2,
     interlocking_depth_of_a_segmented_region: 2,
     interlocking_boundary_avoidance: 2,
-    reduce_infill_retraction: true,
-    post_processing_scripts: "",
+    reduce_infill_retraction: "Auto",
     notes: "",
   };
 
@@ -6232,7 +6241,7 @@
     order_of_walls: ["inner_outer", "outer_inner", "inner_outer_inner"],
     only_one_wall_on_top_surfaces: ["none", "top_surfaces", "all_top_surfaces"],
     ironing_type: ["none", "top", "topmost_surface", "all_top_surfaces"],
-    ironing_pattern: ["rectilinear", "concentric", "zig_zag"],
+    ironing_pattern: ["rectilinear", "concentric", "ironingarchimedeanspiral"],
     ironing_flow: [10, 15, 20, 25, 30],
     smooth_coefficient: [100, 125, 150, 175, 200],
     bridge_flow: [0.8, 0.9, 1, 1.1, 1.2],
@@ -6240,7 +6249,7 @@
     scarf_application_angle_threshold: [120, 135, 150, 155, 170],
     top_surface_pattern: ["monotonic", "monotonic_line", "rectilinear", "concentric"],
     bottom_surface_pattern: ["monotonic", "monotonic_line", "rectilinear", "concentric"],
-    internal_solid_infill_pattern: ["rectilinear", "grid", "monotonic", "aligned_rectilinear"],
+    internal_solid_infill_pattern: ["rectilinear", "concentric", "monotonic", "monotonicline", "globalmonotonicline", "aligned_rectilinear", "hilbertcurve", "archimedeanchords", "octagramspiral"],
     sparse_infill_pattern: ["grid", "gyroid", "cubic", "triangles", "rectilinear", "honeycomb"],
     length_of_sparse_infill_anchor: [100, 200, 300, 400],
     maximum_length_of_sparse_infill_anchor: [0, 5, 10, 20, 30, 40, 50],
@@ -6253,12 +6262,13 @@
     support_ironing_pattern: ["rectilinear", "zig-zag"],
     support_filament_raft_base: ["default"],
     support_filament_raft_interface: ["default"],
-    base_pattern: ["default", "rectilinear", "grid", "concentric", "honeycomb"],
-    interface_pattern: ["default", "rectilinear", "grid", "concentric"],
+    base_pattern: ["default", "rectilinear", "grid", "honeycomb", "lightning", "hollow"],
+    interface_pattern: ["default", "rectilinear", "grid", "concentric", "rectilinear_interlaced"],
     brim_type: ["auto", "outer_only", "inner_only", "outer_and_inner", "none"],
     prime_tower_brim_width: ["auto", 0, 2, 4, 6, 8, 10],
     slicing_mode: ["regular", "even_odd", "close_holes"],
     print_sequence: ["by_layer", "by_object"],
+    reduce_infill_retraction: ["Auto", "Enabled", "Disabled"],
     timelapse_type: ["traditional", "smooth"],
     fuzzy_skin: ["none", "contour", "contour_and_hole", "all", "disabled"],
     fuzzy_skin_mode: ["displacement", "extrusion", "combined"],
@@ -6917,7 +6927,7 @@
     }
 
     if (canonical === "support_filament_raft_base" || canonical === "support_filament_raft_interface") {
-      if (normalizedValue === "default") return "Default";
+      if (normalizedValue === "default" || normalizedValue === "0") return "Default";
     }
 
     if (canonical === "base_pattern" || canonical === "interface_pattern") {
@@ -6960,7 +6970,7 @@
     }
 
     if (canonical === "timelapse_type") {
-      if (normalizedValue === "traditional") return "Traditional";
+      if (normalizedValue === "traditional") return "Instant";
       if (normalizedValue === "smooth") return "Smooth";
     }
 
@@ -7011,7 +7021,7 @@
         return "Top surfaces";
       }
       if (normalizedValue === "all_top_surfaces" || normalizedValue === "all_surfaces" || normalizedValue === "all" || normalizedValue === "2") {
-        return "All top surfaces";
+        return "Topmost surface";
       }
     }
 
@@ -8062,6 +8072,8 @@
               "independent_support_layer_height",
               "support_independent_layer_height",
             ]);
+            const unsupported = !Object.prototype.hasOwnProperty.call(apiBaseKeys, key);
+            if (unsupported) rowLabel += " (ikke understøttet af profilen)";
             const disableSupportRow = activeTab === "support"
               && !supportEnabled
               && canonical !== "enable_support"
@@ -8096,7 +8108,7 @@
               {
                 label: rowLabel,
                 category: entry.category,
-                disabled: disableSupportRow || disableSkirtDependentRow || disableBrimWidthRow || disablePrimeTowerWidthRow || disablePrimeTowerRibDependentRow || disablePrecisionCircleCompRow,
+                disabled: unsupported || disableSupportRow || disableSkirtDependentRow || disableBrimWidthRow || disablePrimeTowerWidthRow || disablePrimeTowerRibDependentRow || disablePrecisionCircleCompRow,
               }
             );
           })
@@ -10196,7 +10208,7 @@
           : {};
         const rememberedForCurrent = {};
         Object.entries(rememberedOverrides).forEach(([key, value]) => {
-          if (Object.prototype.hasOwnProperty.call(state.sliceProcessSettingsBase, key)) {
+          if (Object.prototype.hasOwnProperty.call(state.sliceProcessSettingsBaseApi, key)) {
             rememberedForCurrent[key] = value;
           }
         });
@@ -10322,8 +10334,8 @@
           : {});
       const resolvedDependentKey = Object.keys(lookupMap).find(
         (key) => canonicalSliceProcessKey(key) === dependentCanonicalKey
-      ) || dependentCanonicalKey;
-      process_overrides[resolvedDependentKey] = false;
+      );
+      if (resolvedDependentKey) process_overrides[resolvedDependentKey] = false;
     }
 
     if (!usesDualNozzle) {
@@ -15134,6 +15146,8 @@
     const n = String(name || "").toLowerCase();
     if (!n) return "";
     if (/\bh2d\b/.test(n)) return "bambu-h2d";
+    if (/\bh2c\b/.test(n)) return "bambu-h2c";
+    if (/\bh3c\b/.test(n)) return "bambu-h3c";
     if (/\ba1\s*mini\b|\ba1mini\b/.test(n)) return "bambu-a1-mini";
     if (/\ba1\b/.test(n)) return "bambu-a1";
     if (/\bp1s\b/.test(n)) return "bambu-p1s";

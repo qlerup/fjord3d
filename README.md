@@ -74,11 +74,24 @@ Hub administrators can require a fresh email update. Opening or returning to an 
   - Print profile
   - Filament profile
   - Support mode/type/style
-- H2D/dual-nozzle controls for left/right nozzle selection in the modal
+- Left/right extruder selection for H2D, H2C and X2D. For H3C, select the matching nozzle profile for a single-material job.
+- Download the sliced plate as `.gcode.3mf`. Repeat jobs keep the same extension. Fjord3D checks the plate G-code and its checksum when provided.
+- The server does not run user-supplied post-processing scripts.
 - Failed slice jobs expose the error and latest debug trace from the file drawer
 
 `SLICING_DISABLED=0` keeps the slicer actions available for testing and normal use.
 Set `SLICING_DISABLED=1` when slicing must be paused without removing the profiles.
+
+The Docker build pins Bambu Studio 2.9.2.65 and verifies the default AppImage checksum. An existing `BAMBUSTUDIO_APPIMAGE_URL` override takes precedence. Remove an old override to use the bundled version and rebuild the image.
+
+Run the slicer integration test from the project directory with Docker Desktop or Docker Engine.
+
+```sh
+docker build -t fjord3d:phase1 .
+docker run --rm --network none fjord3d:phase1 python tests/slicer_smoke.py
+```
+
+The test creates temporary models, runs the worker and checks the downloadable archives without contacting a printer. It covers support on/off, both extruders on three dual-extruder models, and two H3C nozzle diameters.
 
 ### Slicer profiles in Settings
 

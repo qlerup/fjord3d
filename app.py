@@ -53,6 +53,7 @@ from flask_login import (
 )
 from werkzeug.security import check_password_hash, generate_password_hash
 
+import slicer_options
 from tracking_providers import TrackingLookupResult, fetch_tracking, normalize_tracking_number
 
 try:
@@ -2448,12 +2449,27 @@ def _sliced_3mf_contains_gcode(archive_path: Path) -> bool:
         return False
     try:
         with zipfile.ZipFile(archive_path, "r") as zf:
-            return any(
-                not info.is_dir()
-                and (".gcode" in Path(info.filename.lower()).name or info.filename.lower().endswith(".gcode"))
-                and int(info.file_size or 0) > 0
-                for info in zf.infolist()
-            )
+            # A .gcode.md5 sidecar alone is not a printable plate. Stream each
+            # plate to check ZIP CRC and Studio's checksum without buffering it.
+            plates = [item for item in zf.infolist()
+                      if re.fullmatch(r"Metadata/plate_[0-9]+[.]gcode", item.filename)]
+            if not plates:
+                return False
+            for plate in plates:
+                if not plate.file_size:
+                    return False
+                checksum = hashlib.md5(usedforsecurity=False)
+                with zf.open(plate) as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        checksum.update(chunk)
+                sidecar = plate.filename + ".md5"
+                if sidecar in zf.namelist():
+                    if zf.getinfo(sidecar).file_size > 128:
+                        return False
+                    expected = zf.read(sidecar).decode("ascii").strip().lower()
+                    if checksum.hexdigest() != expected:
+                        return False
+            return True
     except Exception:
         return False
 
@@ -4481,7 +4497,7 @@ def _apply_slice_print_nozzle_mapping_overrides(overrides: Any, print_nozzle: An
     mapped = dict(normalized_overrides)
     mapped["print_extruder_id"] = extruder_id
     mapped["printer_extruder_id"] = extruder_id
-    # Make the H2D side choice explicit to Bambu's multi-extruder CLI path.
+    # Make the extruder side choice explicit to Bambu's multi-extruder CLI path.
     mapped["filament_map_mode"] = "Manual"
     mapped["filament_map"] = str(extruder_id)
     mapped["filament_nozzle_map"] = str(max(0, extruder_id - 1))
@@ -4572,7 +4588,7 @@ def _slice_printer_uses_dual_nozzle(profile_name: Any) -> bool:
     if not raw:
         return False
     compact = re.sub(r"[^a-z0-9]+", "", raw)
-    if "h2d" in compact or "idex" in compact:
+    if any(model in compact for model in ("h2d", "h2c", "x2d", "idex")):
         return True
     if "dualnozzle" in compact or "dualextruder" in compact:
         return True
@@ -4695,9 +4711,9 @@ def _normalize_user_slice_selection(raw: Any) -> dict[str, Any]:
 
 
 def _coerce_process_override_value_like(existing: Any, incoming: Any) -> Any:
+    if isinstance(incoming, bool) and not isinstance(existing, (list, tuple)):
+        return _profile_bool_setting_value(existing, incoming)
     if isinstance(existing, bool):
-        if isinstance(incoming, bool):
-            return incoming
         text = str(incoming or "").strip().lower()
         return text in {"1", "true", "yes", "on"}
 
@@ -4721,8 +4737,10 @@ def _coerce_process_override_value_like(existing: Any, incoming: Any) -> Any:
         return existing
 
     if isinstance(existing, str):
-        if isinstance(incoming, bool):
-            return "true" if incoming else "false"
+        # Fixed percentage fields accept bare numeric values from number inputs.
+        # Mixed mm/% and speed/% inputs carry their unit in the text itself.
+        if existing.endswith("%") and isinstance(incoming, (int, float)):
+            return f"{incoming}%"
         return str(incoming)
 
     if isinstance(existing, (list, tuple)):
@@ -5095,8 +5113,8 @@ def _build_support_override_load_settings(
         profile_text = f"{printer_profile} {selected_process_name}".lower()
         if forced_from_override > 0:
             detected = forced_from_override
-        elif "h2d" in profile_text:
-            # H2D is dual extruder; force a stable value and avoid noisy hints.
+        elif _slice_printer_uses_dual_nozzle(profile_text):
+            # Count extruders, not the number of interchangeable hotends.
             detected = 2
         elif detected <= 1 and any(token in profile_text for token in ("dual", "idex")):
             detected = 2
@@ -5544,8 +5562,22 @@ def _build_support_override_load_settings(
             return list(tokens)
 
         for key, incoming in profile_process_overrides.items():
-            if key not in override_template_payload and key not in manual_mapping_keys:
+            # Explicit support switches take precedence over a remembered checkbox.
+            if normalized_mode in {"on", "off"} and key in enable_keys:
                 continue
+            if key in slicer_options.BLOCKED:
+                return "", [], "Efterbehandlingsscripts understøttes ikke på serveren."
+            if key in slicer_options.OPTIONS:
+                ui_key = key
+                key, incoming = slicer_options.studio_value(key, incoming)
+                if ui_key != key:
+                    patched_payload.pop(ui_key, None)
+            elif key not in override_template_payload and key not in manual_mapping_keys:
+                if key in {"print_extruder_id", "printer_extruder_id",
+                           "extruder_nozzle_count", "extruder_nozzle_volume_type"}:
+                    # Internal nozzle hints are consumed by the mapping/CLI layer.
+                    continue
+                return "", [], f"Profilen understøtter ikke indstillingen {key}."
             existing = (
                 override_template_payload.get(key)
                 if key in override_template_payload
@@ -5578,6 +5610,8 @@ def _build_support_override_load_settings(
                 else:
                     next_value = str(incoming or "").strip()
             else:
+                tokens = slicer_options.PROFILE_TOKENS.get(key, {})
+                incoming = tokens.get(str(incoming), incoming)
                 next_value = _coerce_process_override_value_like(existing, incoming)
             if current_value != next_value:
                 patched_payload[key] = next_value
@@ -6345,6 +6379,9 @@ def _slice_stl_to_gcode(
 
     support_load_settings_override = ""
     temp_profile_overrides: list[Path] = []
+    # A successful compatibility retry must not silently discard user settings.
+    preserve_settings = bool(process_overrides or normalized_support_mode != "auto"
+                             or normalized_support_type or normalized_support_style)
     support_override_requested = (
         normalized_support_mode != "auto"
         or bool(normalized_support_type)
@@ -6866,8 +6903,8 @@ def _slice_stl_to_gcode(
                 for err in errors_lower
             )
             profile_text_for_mapping = f"{printer_profile_value} {print_profile_value}".lower()
-            is_h2d_profile = "h2d" in profile_text_for_mapping
-            is_multi_extruder_profile = any(token in profile_text_for_mapping for token in ("h2d", "dual", "idex"))
+            fixed_dual = _slice_printer_uses_dual_nozzle(profile_text_for_mapping)
+            is_multi_extruder_profile = any(token in profile_text_for_mapping for token in ("h2d", "h2c", "x2d", "dual", "idex"))
 
             # Some Bambu multi-extruder builds reject explicit nozzle overrides
             # with setup/nozzle errors; retry once without explicit nozzle values.
@@ -6876,7 +6913,7 @@ def _slice_stl_to_gcode(
                 and bool(support_load_settings_override)
                 and (has_nozzle_setup_error or has_filament_mapping_error or has_sigsegv_error)
             )
-            if should_retry_without_support_override:
+            if should_retry_without_support_override and not preserve_settings:
                 _trace(
                     "retry-start",
                     {
@@ -6985,7 +7022,7 @@ def _slice_stl_to_gcode(
                 and has_sigsegv_error
                 and bool(print_profile_value)
             )
-            if should_retry_explicit_process_plain:
+            if should_retry_explicit_process_plain and not preserve_settings:
                 _trace(
                     "retry-start",
                     {
@@ -7125,7 +7162,7 @@ def _slice_stl_to_gcode(
                 has_filament_mapping_error
                 and bool(filament_profile_value)
                 and bool(print_profile_value)
-                and not is_h2d_profile
+                and not fixed_dual
             )
             if should_retry_single_extruder_direct:
                 forced_single_overrides = dict(normalized_process_overrides)
@@ -7245,7 +7282,7 @@ def _slice_stl_to_gcode(
                 and (has_nozzle_setup_error or has_filament_mapping_error or has_sigsegv_error)
                 and bool(print_profile_value)
             )
-            if should_retry_process_auto:
+            if should_retry_process_auto and not preserve_settings:
                 _trace(
                     "retry-start",
                     {
@@ -7316,7 +7353,7 @@ def _slice_stl_to_gcode(
                         or has_process_compat_error
                         or retry_auto_has_filament_mapping_error
                         or retry_auto_has_process_compat_error
-                    ) and is_multi_extruder_profile and not is_h2d_profile:
+                    ) and is_multi_extruder_profile and not fixed_dual:
                         forced_overrides = dict(normalized_process_overrides)
                         try:
                             # Preserve preferred print nozzle if present
@@ -7439,7 +7476,7 @@ def _slice_stl_to_gcode(
                 for err in errors_lower
             )
             profile_text = f"{printer_profile_value} {print_profile_value}".lower()
-            is_multi_extruder_profile = any(token in profile_text for token in ("h2d", "dual", "idex"))
+            is_multi_extruder_profile = any(token in profile_text for token in ("h2d", "h2c", "x2d", "dual", "idex"))
             override_extruder_count = 0
             raw_override_extruder_count = normalized_process_overrides.get("extruder_count")
             if raw_override_extruder_count is not None:
@@ -7575,7 +7612,7 @@ def _slice_stl_to_gcode(
                         },
                     )
                     errors.append(f"z-contact-robust-fallback: {str(robust_contact_exc)[:350]}")
-            if has_nothing_to_be_sliced_error and not disable_legacy_retry:
+            if has_nothing_to_be_sliced_error and not disable_legacy_retry and not preserve_settings:
                 _trace(
                     "retry-start",
                     {
@@ -7658,6 +7695,18 @@ def _slice_stl_to_gcode(
                 pass
 
 
+def _unique_sliced_target(folder: Path, filename: str) -> Path:
+    suffix = ".gcode.3mf"
+    if not filename.lower().endswith(suffix):
+        return allocate_unique_target(folder, filename)
+    target = folder / filename
+    number = 1
+    while target.exists():
+        target = folder / f"{filename[:-len(suffix)]} (slice {number}){suffix}"
+        number += 1
+    return target
+
+
 def _archive_completed_slice_output(output_gcode: Path) -> Optional[Path]:
     try:
         if not output_gcode.exists() or not output_gcode.is_file():
@@ -7667,7 +7716,7 @@ def _archive_completed_slice_output(output_gcode: Path) -> Optional[Path]:
 
     try:
         BAMBU_SLICED_DIR.mkdir(parents=True, exist_ok=True)
-        archive_target = allocate_unique_target(BAMBU_SLICED_DIR, output_gcode.name)
+        archive_target = _unique_sliced_target(BAMBU_SLICED_DIR, output_gcode.name)
         shutil.copy2(str(output_gcode), str(archive_target))
         return archive_target
     except Exception:
@@ -8140,7 +8189,7 @@ def _process_slice_job_payload(payload: Dict[str, Any]) -> None:
         _, folder_abs = folder_abs_path(folder_path)
         base_name = Path(str(row["filename"] or "model.stl")).stem
         print_file_name = sanitize_filename(f"{base_name}.gcode.3mf")
-        output_path = allocate_unique_target(folder_abs, print_file_name)
+        output_path = _unique_sliced_target(folder_abs, print_file_name)
         _record_slice_debug_event(
             slice_debug_trace,
             "worker-slice-start",
@@ -12459,7 +12508,7 @@ def _slice_output_name_matches_source(source_filename: str, output_filename: str
         return False
 
     output_name = str(Path(str(output_filename or "")).name or "").strip().lower()
-    if re.fullmatch(rf"{re.escape(expected_stem)}\.gcode(?:_\d+)?\.3mf", output_name):
+    if re.fullmatch(rf"{re.escape(expected_stem)}(?: \(slice \d+\))?\.gcode(?:_\d+)?\.3mf", output_name):
         return True
 
     output_stem = str(Path(output_name).stem or "").strip().lower()
@@ -17875,6 +17924,7 @@ def api_slice_process_settings():
         return jsonify({"ok": False, "error": f"Kunne ikke finde process-profil: {exc}"}), 500
 
     if not process_json:
+        slicer_options.web_settings(catalog_settings, catalog_options)
         compact_catalog_options: dict[str, list[Any]] = {}
         for key, options in catalog_options.items():
             if key not in catalog_settings:
@@ -17952,6 +18002,7 @@ def api_slice_process_settings():
         existing = merged_options_raw.get(key, [])
         merged_options_raw[key] = _dedupe_process_setting_scalars([*existing, *options], max_items=64)
 
+    slicer_options.web_settings(merged_settings, merged_options_raw)
     for key, value in merged_settings.items():
         existing = merged_options_raw.get(key, [])
         merged_options_raw[key] = _dedupe_process_setting_scalars([value, *existing], max_items=64)
@@ -18064,6 +18115,8 @@ def api_file_slice(file_id: int):
     bed_width_mm = _normalize_bed_size_mm(body.get("bed_width_mm"))
     bed_depth_mm = _normalize_bed_size_mm(body.get("bed_depth_mm"))
     process_overrides = _normalize_slice_process_overrides(body.get("process_overrides"))
+    if slicer_options.BLOCKED.intersection(process_overrides):
+        return jsonify({"ok": False, "error": "Efterbehandlingsscripts understøttes ikke på serveren."}), 400
 
     if fast_slice:
         printer_profile = ""
