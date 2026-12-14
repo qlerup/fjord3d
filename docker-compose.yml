@@ -19,8 +19,8 @@ services:
       --timeout ${GUNICORN_TIMEOUT:-120}
       --graceful-timeout ${GUNICORN_GRACEFUL_TIMEOUT:-30}
       --keep-alive ${GUNICORN_KEEP_ALIVE:-5}
-      --max-requests ${GUNICORN_MAX_REQUESTS:-1000}
-      --max-requests-jitter ${GUNICORN_MAX_REQUESTS_JITTER:-100}
+      --max-requests ${GUNICORN_MAX_REQUESTS:-0}
+      --max-requests-jitter ${GUNICORN_MAX_REQUESTS_JITTER:-0}
       --access-logfile - --error-logfile - --log-level ${GUNICORN_LOG_LEVEL:-info}
     environment:
       DATA_DIR: /data

@@ -340,11 +340,25 @@ body:has(#fileInfoDrawer.open) {overflow:hidden}
 #fileInfoDrawer .file-info-slice-outputs-list {grid-template-columns:minmax(0,1fr)}
 @media(max-width:1000px) {
   #thumbTopStatus {position:absolute; top:calc(100% + 6px); right:var(--gutter); min-width:0;
-    width:min(270px,calc(100% - 2 * var(--gutter))); z-index:5; box-shadow:0 6px 16px #23293810}
+    width:calc(100% - 2 * var(--gutter)); z-index:5; box-shadow:0 6px 16px #23293810}
+  .mapper-topbar:has(#thumbTopStatus:not(.hidden)) {margin-bottom:55px}
 }
 @media(max-width:760px) {
   .mapper-tools {flex-shrink:0}
   .mapper-search:not(.open):not(.has-query) .mapper-search-field {display:none}
   #tab-settings .settings-subpanel .table tbody tr {background:white; border-color:var(--border)}
   #tab-settings .settings-subpanel .table tbody td::before {color:var(--muted)}
+}
+
+#recentFilesToggle {margin-left:auto; min-width:0; min-height:36px}
+#recentFilesToggle[aria-pressed=true] {background:var(--tint); color:var(--accent); border-color:currentColor}
+
+#sliceStatusBar {align-items:center; gap:10px; max-width:calc(100vw - 32px)}
+#sliceStatusBar button {color:inherit; border:0; background:none; padding:6px; font-size:inherit; font-weight:600; cursor:pointer}
+#sliceStatusBar button:last-child {color:white; background:#ad3829; border-radius:6px; padding:6px 12px; flex:none}
+body:has(.file-info-drawer.open, #sliceModal:not(.hidden)) :is(#newUploadsOverlay, #thumbTopStatus) {display:none}
+@media (max-width:880px) {
+  #sliceStatusBar {bottom:calc(76px + env(safe-area-inset-bottom)) !important; right:16px !important}
+  body:has(#newUploadsOverlay:not(.hidden)) #sliceStatusBar {bottom:calc(133px + env(safe-area-inset-bottom)) !important}
+  body:has(.file-info-drawer.open, #newUploadsOverlay.expanded:not(.hidden)) #sliceStatusBar {display:none !important}
 }

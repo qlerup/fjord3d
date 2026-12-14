@@ -84,8 +84,7 @@ def exercise(app, model, side, diameter, support, sizes=(), objects=False, case=
             patch.object(app, "_start_slice_worker_if_needed"):
         response = app.app.make_response(app.api_file_slice.__wrapped__(row["id"]))
         assert response.status_code == 200 and response.get_json()["queued"], response.get_json()
-    app._process_slice_job_payload(app.SLICE_QUEUE.get_nowait())
-    app.SLICE_QUEUE.task_done()
+    app._process_slice_job_payload(app._next_slice_job())
     with app.app.test_request_context(), patch.object(app, "current_user", SimpleNamespace(is_admin=True)):
         result = app.api_file_slice_result.__wrapped__(row["id"]).get_json()
         assert result["source"]["slice_status"] == "ready", result["source"]
@@ -169,7 +168,7 @@ def cancel_active_slice(app):
 
     admin = SimpleNamespace(is_admin=True, username="smoke")
     with patch.object(app.subprocess, "Popen", observe):
-        worker = threading.Thread(target=app._process_slice_job_payload, args=(app.SLICE_QUEUE.get_nowait(),))
+        worker = threading.Thread(target=app._process_slice_job_payload, args=(app._next_slice_job(),))
         worker.start()
         assert started.wait(15) and launches[0].poll() is None
         with app.app.test_request_context(method="POST", query_string={"job_id": job}), \
@@ -177,7 +176,6 @@ def cancel_active_slice(app):
             assert app.api_slice_cancel.__wrapped__(row["id"]).get_json()["canceled"]
         worker.join(5)
         assert not worker.is_alive() and len(launches) == 1 and launches[0].poll() is not None
-        app.SLICE_QUEUE.task_done()
     assert not list(app.UPLOAD_ROOT.glob("cancel*.3mf"))
     print("OK canceled H3C during slicing")
 

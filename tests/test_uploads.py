@@ -69,3 +69,43 @@ def test_mark_all_requires_admin_and_valid_snapshot(library):
     for invalid in [None, True, 0, -1, 2**63, 1.5, "1"]:
         assert admin.post(url, json={"through_id": invalid}).status_code == 400
     assert admin.get("/api/files/unseen-summary").json["total"] == 808
+
+
+def test_file_lists_are_scoped_and_recents_opt_in(library, monkeypatch):
+    admin = library(1)
+    monkeypatch.setattr(app, "enqueue_thumbnail", lambda _: None)
+    assert admin.get("/api/files").json["items"] == []
+    assert admin.get("/api/files?folder=users").json["items"] == []
+    assert admin.get("/api/files?folder=users/c").json["items"] == []
+    assert len(admin.get("/api/files?folder=users/a").json["items"]) == 1
+    recent = admin.get("/api/files?folder=users&recent=1").json
+    assert recent["recent"] and 0 < len(recent["items"]) <= 24
+    count = admin.get("/api/files/unseen-summary?count_only=1").json
+    assert count["total"] == 808 and not count["items"] and count["has_more"]
+
+
+def test_status_only_includes_requested_visible_files(library, monkeypatch):
+    admin = library(1)
+    status = "/api/files/status"
+    ids = [1, 2, 809, 810]
+    def no_enqueue(*args):
+        pytest.fail("A status check must not enqueue new work")
+    monkeypatch.setattr(app, "enqueue_thumbnail", no_enqueue)
+    data = admin.post(status, json=dict(folder="users/c/day", file_ids=ids)).json
+    assert {item["id"] for item in data["items"]} == {1, 2}
+    assert all("filename" not in item and "payload" not in item for item in data["items"])
+    assert library(3).post(status, json=dict(file_ids=[809, 810])).json["items"] == []
+    assert app.app.test_client().post(status, json=dict(file_ids=ids)).status_code == 401
+    for invalid in [None, [True], [2**63], list(range(1, 202))]:
+        assert admin.post(status, json=dict(file_ids=invalid)).status_code == 400
+
+
+def test_share_thumbnails_keep_share_filters(library, monkeypatch):
+    client = app.app.test_client()
+    share = {"id": 9, "file_ids_json": "[1,2,809,810]", "printed_only": 1}
+    monkeypatch.setattr(app, "share_access", lambda *a, **k: (share, None, ["users/c"]))
+    with closing(app.get_conn()) as conn:
+        conn.execute("UPDATE files SET printed=1 WHERE id IN (1,3,809,810)")
+        conn.commit()
+    result = client.post("/api/share/example/thumbnails", json=dict(file_ids=[1, 2, 3, 809, 810]))
+    assert result.json["items"] == [dict(id=1, thumb_url="", thumb_status="none")]

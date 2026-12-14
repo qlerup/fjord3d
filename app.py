@@ -60,6 +60,7 @@ import slicer_options
 import slice_materials
 import filament_profiles
 import slice_geometry
+import slice_progress
 from tracking_providers import TrackingLookupResult, fetch_tracking, normalize_tracking_number
 
 try:
@@ -368,7 +369,7 @@ THUMB_DETAIL_WORKER_LOCK = threading.Lock()
 THUMB_DETAIL_WORKER_STARTED = False
 THUMB_DEFER_LOCK = threading.Lock()
 THUMB_DEFER_TOKENS: dict[str, float] = {}
-SLICE_QUEUE: "queue_mod.Queue[Dict[str, Any]]" = queue_mod.Queue()
+SLICE_WAKE = threading.Event()
 _slice_context = threading.local()
 SLICE_WORKER_LOCK = threading.Lock()
 SLICE_WORKER_STARTED = False
@@ -1894,6 +1895,19 @@ def _supports_slicing_for_ext(ext: str) -> bool:
     return str(ext or "").lower() in SLICABLE_3D_EXTENSIONS
 
 
+def _init_slice_jobs(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS slice_jobs (
+            file_id INTEGER NOT NULL UNIQUE REFERENCES files(id) ON DELETE CASCADE,
+            job_id TEXT PRIMARY KEY,
+            payload TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            progress TEXT,
+            result_id INTEGER REFERENCES files(id) ON DELETE SET NULL
+        )
+    """)
+
+
 def _set_file_slice_state(
     file_id: int,
     status: str,
@@ -1901,6 +1915,8 @@ def _set_file_slice_state(
     actor: str = "system",
     *,
     job_id: str,
+    payload: Optional[dict] = None,
+    result_id: Optional[int] = None,
 ) -> bool:
     # Serialize job admission, cancellation and the publication claim across workers.
     safe_status = status
@@ -1932,6 +1948,19 @@ def _set_file_slice_state(
             "UPDATE files SET slice_status=?, slice_error=?, slice_updated_at=?, slice_job_id=? WHERE id=?",
             (status, safe_error[:1000] or None, now_iso(), job_id, file_id),
         )
+
+        # Commit admission and settings together. Clear private presets and
+        # model edits as soon as the job reaches a terminal state.
+        if status == "queued":
+            conn.execute("INSERT OR REPLACE INTO slice_jobs(file_id, job_id, payload) VALUES (?,?,?)",
+                         (file_id, job_id, json.dumps(payload) if payload else None))
+        elif status == "processing":
+            conn.execute("UPDATE slice_jobs SET attempts=attempts+1, progress=NULL WHERE job_id=?", (job_id,))
+        elif status == "ready":
+            conn.execute("UPDATE slice_jobs SET payload=NULL, progress=NULL, result_id=? WHERE job_id=?",
+                         (result_id, job_id))
+        elif status in {"error", "canceled"}:
+            conn.execute("DELETE FROM slice_jobs WHERE job_id=?", (job_id,))
 
         status_changed = prev_status != safe_status
         error_changed = bool(safe_error) and safe_error != prev_error
@@ -2700,14 +2729,30 @@ def _adopt_sliced_3mf_archive(source_3mf: Path, output_3mf: Path, *, source_mode
         return False
 
 
+def _store_slice_progress(observer: Optional[slice_progress.Progress]) -> None:
+    if observer is None:
+        return
+    try:
+        update = observer.poll()
+        if update:
+            with closing(get_conn()) as conn:
+                conn.execute("UPDATE slice_jobs SET progress=? WHERE file_id=? AND job_id=?",
+                             (json.dumps(update), *_slice_context.job))
+                conn.commit()
+    except (OSError, sqlite3.Error):
+        # A missing progress sample must not interrupt slicing.
+        app.logger.warning("Could not save slice progress", exc_info=True)
+
+
 def _run_bambu_with_runtime_fallback(command: list[str], executable: str) -> tuple[subprocess.CompletedProcess[str], str]:
     def _run_slice_cmd(cmd: list[str]) -> subprocess.CompletedProcess[str]:
         _check_slice_job()
         deadline = time.monotonic() + BAMBUSTUDIO_ATTEMPT_TIMEOUT_SEC
         # The Docker launcher runs Xvfb, a shell and Studio. Terminate the
         # entire session so a canceled job cannot keep consuming CPU.
-        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              text=True, start_new_session=(os.name == "posix")) as child:
+        with (slice_progress.observe(cmd, hasattr(_slice_context, "job")) as (args, env, observer),
+              subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                               text=True, start_new_session=(os.name == "posix")) as child):
             try:
                 while True:
                     remaining = deadline - time.monotonic()
@@ -2715,10 +2760,12 @@ def _run_bambu_with_runtime_fallback(command: list[str], executable: str) -> tup
                         raise subprocess.TimeoutExpired(cmd, BAMBUSTUDIO_ATTEMPT_TIMEOUT_SEC)
                     try:
                         stdout, stderr = child.communicate(timeout=min(remaining, 0.25))
+                        _store_slice_progress(observer)
                         _check_slice_job()
                         return subprocess.CompletedProcess(cmd, child.returncode, stdout, stderr)
                     except subprocess.TimeoutExpired:
                         _check_slice_job()
+                        _store_slice_progress(observer)
             except BaseException:
                 if os.name == "posix":
                     try:
@@ -8560,7 +8607,14 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
             except Exception:
                 pass
 
-        _set_file_slice_state(file_id, "ready", actor=requested_by or "system", job_id=job_id)
+        if _set_file_slice_state(file_id, "ready", actor=requested_by or "system", job_id=job_id,
+                                 result_id=result_row["id"]):
+            # Paired print files are hidden in the list, so no UI request
+            # will enqueue their embedded thumbnail.
+            try:
+                enqueue_thumbnail(result_row["id"])
+            except Exception:
+                app.logger.warning("Print thumbnail could not be queued", exc_info=True)
     except SliceCanceled:
         canceled = True
         return
@@ -8611,28 +8665,86 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
                 )
 
 
+def _next_slice_job() -> Optional[dict]:
+    # Only the dispatcher holding the interprocess lock may call this.
+    # A processing row under that lock means the previous owner disappeared.
+    while True:
+        with closing(get_conn()) as conn:
+            row = conn.execute("""
+                SELECT f.id, f.slice_status, f.slice_job_id, j.payload, j.attempts
+                FROM files AS f LEFT JOIN slice_jobs AS j
+                    ON j.file_id=f.id AND j.job_id=f.slice_job_id
+                WHERE f.slice_status IN ('queued','processing','publishing')
+                ORDER BY j.rowid LIMIT 1
+            """).fetchone()
+        if row is None:
+            return None
+        file_id, status, job_id, raw, attempts = row
+        try:
+            payload = json.loads(raw or "null")
+        except ValueError:
+            payload = None
+        if status == "publishing":
+            reason = "Gemning afbrudt. Kontrollér printfilen i mappen før ny slicing."
+        elif not isinstance(payload, dict) or payload.get("file_id") != file_id or payload.get("job_id") != job_id:
+            reason = "Slicing afbrudt uden gemte indstillinger. Start slicing igen."
+        elif attempts >= 2:
+            reason = "Slicing blev afbrudt igen. Kontrollér modellen og start slicing igen."
+        elif SLICING_DISABLED:
+            reason = "Slicing er slået fra. Start jobbet igen, når slicing er aktiveret."
+        else:
+            if status == "processing":
+                with closing(get_conn()) as conn:
+                    changed = conn.execute(
+                        "UPDATE files SET slice_status='queued', slice_updated_at=? "
+                        "WHERE id=? AND slice_job_id=? AND slice_status='processing'",
+                        (now_iso(), file_id, job_id))
+                    conn.commit()
+                    if not changed.rowcount:
+                        continue
+                app.logger.warning("Resuming interrupted slice for file %s", file_id)
+            return payload
+        _set_file_slice_state(file_id, "error", reason, job_id=job_id)
+
+
+def _drain_slice_queue() -> None:
+    # Keep one dispatcher across web workers without holding any database
+    # transaction open during slicing. The OS releases the lock on exit.
+    with DB_PATH.with_suffix(".slice.lock").open("a") as lock:
+        if os.name == "posix":
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        while (payload := _next_slice_job()) is not None:
+            _process_slice_job_payload(payload)
+        with SLICER_LOCK:
+            SLICER_STATS.update(completed=0, errors=0, canceled=0)
+
+
 def _slice_worker_loop() -> None:
     while True:
-        payload = SLICE_QUEUE.get()
+        SLICE_WAKE.wait()
+        SLICE_WAKE.clear()
         try:
-            _process_slice_job_payload(payload)
+            _drain_slice_queue()
         except Exception:
             app.logger.exception("Slice worker failed")
-        finally:
-            SLICE_QUEUE.task_done()
-            if SLICE_QUEUE.empty():
-                with SLICER_LOCK:
-                    SLICER_STATS.update(completed=0, errors=0, canceled=0)
+            time.sleep(3)
+            SLICE_WAKE.set()
 
 
 def _start_slice_worker_if_needed() -> None:
     global SLICE_WORKER_STARTED
     with SLICE_WORKER_LOCK:
-        if SLICE_WORKER_STARTED:
-            return
-        SLICE_WORKER_STARTED = True
-    t = threading.Thread(target=_slice_worker_loop, daemon=True, name="slice-worker")
-    t.start()
+        if not SLICE_WORKER_STARTED:
+            threading.Thread(target=_slice_worker_loop, daemon=True, name="slice-worker").start()
+            SLICE_WORKER_STARTED = True
+        SLICE_WAKE.set()
+
+
+def resume_slice_queue() -> None:
+    with closing(get_conn()) as conn:
+        if conn.execute("SELECT 1 FROM files WHERE slice_status IN ('queued','processing','publishing') LIMIT 1").fetchone():
+            _start_slice_worker_if_needed()
 
 
 def enqueue_slice_job(
@@ -8664,9 +8776,6 @@ def enqueue_slice_job(
 ) -> Optional[str]:
     fid = int(file_id)
     job_id = secrets.token_hex(16)
-    if not _set_file_slice_state(fid, "queued", actor=requested_by, job_id=job_id):
-        return None
-    _start_slice_worker_if_needed()
     normalized_rotation_x = _normalize_rotation_degrees(rotation_x_degrees)
     normalized_rotation_y = _normalize_rotation_degrees(rotation_y_degrees)
     normalized_rotation_z = _normalize_rotation_degrees(rotation_z_degrees)
@@ -8685,36 +8794,37 @@ def enqueue_slice_job(
     normalized_bed_width = _normalize_bed_size_mm(bed_width_mm)
     normalized_bed_depth = _normalize_bed_size_mm(bed_depth_mm)
     normalized_process_overrides = _normalize_slice_process_overrides(process_overrides or {})
-    SLICE_QUEUE.put(
-        {
-            "job_id": job_id,
-            "plate": plate,
-            "geometry": geometry,
-            "source_plate": source_plate,
-            "private_filaments": private_filaments,
-            "filament_color": filament_color,
-            "file_id": fid,
-            "requested_by": str(requested_by or ""),
-            "fast_slice": bool(fast_slice),
-            "printer_profile": str(printer_profile or "").strip(),
-            "print_profile": str(print_profile or "").strip(),
-            "filament_profile": str(filament_profile or "").strip(),
-            "support_mode": normalized_support_mode,
-            "support_type": normalized_support_type,
-            "support_style": normalized_support_style,
-            "nozzle_left_diameter": normalized_nozzle_left_diameter,
-            "nozzle_right_diameter": normalized_nozzle_right_diameter,
-            "nozzle_left_flow": normalized_nozzle_left_flow,
-            "nozzle_right_flow": normalized_nozzle_right_flow,
-            "rotation_x_degrees": normalized_rotation_x,
-            "rotation_y_degrees": normalized_rotation_y,
-            "rotation_z_degrees": normalized_rotation_z,
-            "lift_z_mm": normalized_lift_z,
-            "bed_width_mm": normalized_bed_width,
-            "bed_depth_mm": normalized_bed_depth,
-            "process_overrides": normalized_process_overrides,
-        }
-    )
+    payload = {
+        "job_id": job_id,
+        "plate": plate,
+        "geometry": geometry,
+        "source_plate": source_plate,
+        "private_filaments": private_filaments,
+        "filament_color": filament_color,
+        "file_id": fid,
+        "requested_by": str(requested_by or ""),
+        "fast_slice": bool(fast_slice),
+        "printer_profile": str(printer_profile or "").strip(),
+        "print_profile": str(print_profile or "").strip(),
+        "filament_profile": str(filament_profile or "").strip(),
+        "support_mode": normalized_support_mode,
+        "support_type": normalized_support_type,
+        "support_style": normalized_support_style,
+        "nozzle_left_diameter": normalized_nozzle_left_diameter,
+        "nozzle_right_diameter": normalized_nozzle_right_diameter,
+        "nozzle_left_flow": normalized_nozzle_left_flow,
+        "nozzle_right_flow": normalized_nozzle_right_flow,
+        "rotation_x_degrees": normalized_rotation_x,
+        "rotation_y_degrees": normalized_rotation_y,
+        "rotation_z_degrees": normalized_rotation_z,
+        "lift_z_mm": normalized_lift_z,
+        "bed_width_mm": normalized_bed_width,
+        "bed_depth_mm": normalized_bed_depth,
+        "process_overrides": normalized_process_overrides,
+    }
+    if not _set_file_slice_state(fid, "queued", actor=requested_by, job_id=job_id, payload=payload):
+        return None
+    _start_slice_worker_if_needed()
     return job_id
 
 
@@ -10337,6 +10447,7 @@ def init_db() -> None:
             conn.execute("ALTER TABLE files ADD COLUMN printed_by TEXT")
         if "slice_status" not in file_cols:
             conn.execute("ALTER TABLE files ADD COLUMN slice_status TEXT DEFAULT 'none'")
+        _init_slice_jobs(conn)
         if "slice_job_id" not in file_cols:
             conn.execute("ALTER TABLE files ADD COLUMN slice_job_id TEXT")
         if "slice_error" not in file_cols:
@@ -12518,6 +12629,7 @@ def upsert_file_record(
                 printed_at=NULL,
                 printed_by=NULL,
                 slice_status=excluded.slice_status,
+                slice_job_id=NULL,
                 slice_error=excluded.slice_error,
                 slice_updated_at=excluded.slice_updated_at,
                 upload_client_id=excluded.upload_client_id,
@@ -12554,6 +12666,8 @@ def upsert_file_record(
             "SELECT * FROM files WHERE rel_path=?",
             (rel_path,),
         ).fetchone()
+        if row is not None:
+            conn.execute("DELETE FROM slice_jobs WHERE file_id=?", (row["id"],))
         conn.commit()
 
     if row is None:
@@ -12896,6 +13010,7 @@ def _parse_first_float_from_text(value: str) -> Optional[float]:
 
 def _parse_gcode_summary_from_text_lines(lines: Iterable[str]) -> dict[str, Any]:
     print_time_total = ""
+    layer_count = 0
     filament_grams: Optional[float] = None
     filament_cost_per_kg: Optional[float] = None
     filament_cost_total: Optional[float] = None
@@ -12911,6 +13026,11 @@ def _parse_gcode_summary_from_text_lines(lines: Iterable[str]) -> dict[str, Any]
         lowered = line.lower()
         if "executable_block_start" in lowered:
             break
+
+        if not layer_count:
+            layer_match = re.match(r"^;\s*total layer number\s*:\s*(\d{1,8})\s*$", lowered)
+            if layer_match:
+                layer_count = int(layer_match.group(1))
 
         if not print_time_total:
             model_match = re.search(
@@ -12959,7 +13079,7 @@ def _parse_gcode_summary_from_text_lines(lines: Iterable[str]) -> dict[str, Any]
             if per_kg_match:
                 filament_cost_per_kg = _parse_first_float_from_text(per_kg_match.group(1))
 
-        if print_time_total and filament_grams is not None and filament_cost_total is not None:
+        if layer_count and print_time_total and filament_grams is not None and filament_cost_total is not None:
             break
 
     if filament_cost_total is None and filament_grams is not None and filament_cost_per_kg is not None:
@@ -12969,6 +13089,8 @@ def _parse_gcode_summary_from_text_lines(lines: Iterable[str]) -> dict[str, Any]
             filament_cost_total = None
 
     summary: dict[str, Any] = {}
+    if layer_count:
+        summary["layer_count"] = layer_count
     if print_time_total:
         summary["print_time_total"] = print_time_total
     if filament_grams is not None:
@@ -17354,7 +17476,11 @@ def api_folder_preview():
     with closing(get_conn()) as conn:
         rows = folder_preview_file_rows(conn, current_user, folder, FOLDER_PREVIEW_THUMB_LIMIT)
 
-    items = [serialize_file_row(row) for row in rows]
+    # A folder tile needs small preview links, not complete model records.
+    items = [dict(id=row["id"], filename=row["filename"], ext=row["ext"], mime_type=row["mime_type"],
+                  external_title=row["external_title"],
+                  thumb_url=_thumb_url_for_row(row, "api_file_thumb", file_id=row["id"]) if row["thumb_rel"] else "",
+                  content_url=url_for("api_file_content", file_id=row["id"])) for row in rows]
     return jsonify({"ok": True, "folder": folder, "items": items})
 
 
@@ -17410,6 +17536,57 @@ def api_folders_create():
         return jsonify({"ok": False, "error": f"Kunne ikke oprette mappe: {exc}"}), 500
 
 
+def _status_file_ids(body: Any) -> Optional[list[int]]:
+    ids = body.get("file_ids") if isinstance(body, dict) else None
+    if not isinstance(ids, list) or len(ids) > 200 or any(type(i) is not int or not 0 < i < 2**63 for i in ids):
+        return None
+    return list(dict.fromkeys(ids))
+
+
+def _slice_status_fields(row: sqlite3.Row) -> dict:
+    return {"id": row["id"], "slice_status": row["slice_status"] or "none",
+            "slice_job_id": row["slice_job_id"], "slice_error": row["slice_error"] or "",
+            "slice_updated_at": row["slice_updated_at"] or ""}
+
+
+@app.post("/api/files/status")
+@login_required
+def api_file_statuses():
+    """Only update outstanding work in the client view, without starting more work."""
+    body = request.get_json(silent=True) or {}
+    ids = _status_file_ids(body)
+    if ids is None:
+        return jsonify(ok=False, error="Vælg højst 200 filer ad gangen"), 400
+    try:
+        folder = normalize_folder_path(str(body.get("folder") or ""))
+    except ValueError:
+        return jsonify(ok=False, error="Ugyldig mappe"), 400
+    if folder and not permission_allows(permission_for_user_folder(current_user, folder), "view"):
+        return jsonify(ok=False, error="Ingen adgang til mappe"), 403
+    items = []
+    if ids:
+        with closing(get_conn()) as conn:
+            placeholders = ",".join("?" for _ in ids)
+            rows = conn.execute(f"""
+                SELECT f.id, f.folder_path, f.thumb_status, f.thumb_error, f.thumb_rel,
+                       f.thumb_updated_at, f.slice_status, f.slice_error, f.slice_job_id,
+                       f.slice_updated_at, j.progress
+                FROM files AS f LEFT JOIN slice_jobs AS j ON j.job_id=f.slice_job_id AND j.file_id=f.id
+                WHERE f.id IN ({placeholders})
+            """, ids).fetchall()
+        for row in rows:
+            if folder and row["folder_path"] != folder:
+                continue
+            if not user_can_access_file(current_user, row, "view"):
+                continue
+            thumb = _thumb_url_for_row(row, "api_file_thumb", file_id=row["id"]) if row["thumb_rel"] else ""
+            items.append(dict(_slice_status_fields(row), thumb_status=row["thumb_status"] or "none",
+                              thumb_url=thumb, thumb_error=row["thumb_error"] or "",
+                              slice_progress=json.loads(row["progress"] or "{}")))
+    jobs = list_zip_jobs_for_folder(folder) if folder and body.get("zip") else []
+    return jsonify(ok=True, items=items, zip_jobs=jobs)
+
+
 @app.route("/api/files", methods=["GET"])
 @login_required
 def api_files_list():
@@ -17423,24 +17600,18 @@ def api_files_list():
 
     recent = False
     with closing(get_conn()) as conn:
-        if folder:
+        if folder and current_user.is_admin and request.args.get("recent") == "1":
+            recent = True
+            rows = conn.execute(
+                "SELECT * FROM files WHERE folder_path LIKE ? ESCAPE '\\' "
+                "ORDER BY uploaded_at DESC, id DESC LIMIT 24",
+                (f"{_sql_like_escape(folder)}/%",),
+            ).fetchall()
+            rows = [r for r in rows if not _is_print_ready_project_files_folder_path(r["folder_path"])]
+        else:
             rows = conn.execute(
                 "SELECT * FROM files WHERE folder_path=? ORDER BY uploaded_at DESC, id DESC",
                 (folder,),
-            ).fetchall()
-            # The top-level library has folders only. Keep the existing listing
-            # protocol for ordinary folders, shared links and non-admin accounts.
-            if not rows and current_user.is_admin and request.args.get("recent") == "1":
-                recent = True
-                rows = conn.execute(
-                    "SELECT * FROM files WHERE folder_path LIKE ? ESCAPE '\\' "
-                    "ORDER BY uploaded_at DESC, id DESC LIMIT 24",
-                    (f"{_sql_like_escape(folder)}/%",),
-                ).fetchall()
-                rows = [r for r in rows if not _is_print_ready_project_files_folder_path(r["folder_path"])]
-        else:
-            rows = conn.execute(
-                "SELECT * FROM files ORDER BY uploaded_at DESC, id DESC LIMIT 1000"
             ).fetchall()
 
         accessible_rows: list[sqlite3.Row] = []
@@ -17469,7 +17640,7 @@ def api_files_list():
             )
         )
 
-    zip_jobs = list_zip_jobs_for_folder(folder)
+    zip_jobs = [] if recent else list_zip_jobs_for_folder(folder)
 
     return jsonify({"ok": True, "folder": folder, "items": items, "zip_jobs": zip_jobs, "recent": recent})
 
@@ -17629,7 +17800,8 @@ def api_files_unseen_summary():
             _unseen_upload_params(current_user),
         ).fetchone()
         total = summary["total"]
-        rows = _unseen_file_rows_for_user(conn, current_user, limit=limit, offset=offset)
+        rows = [] if request.args.get("count_only") == "1" else _unseen_file_rows_for_user(
+            conn, current_user, limit=limit, offset=offset)
 
     items = [
         serialize_file_row(row, is_new=True)
@@ -17943,49 +18115,39 @@ def api_file_slice_outputs(file_id: int):
 @login_required
 def api_file_slice_result(file_id: int):
     with closing(get_conn()) as conn:
-        source_row = conn.execute("SELECT * FROM files WHERE id=?", (int(file_id),)).fetchone()
+        source_row = conn.execute("""
+            SELECT f.id, f.filename, f.folder_path, f.ext, f.slice_status, f.slice_job_id,
+                   f.slice_error, f.slice_updated_at, j.progress, j.attempts, j.result_id
+            FROM files AS f LEFT JOIN slice_jobs AS j ON j.job_id=f.slice_job_id AND j.file_id=f.id
+            WHERE f.id=?
+        """, (file_id,)).fetchone()
         if source_row is None:
-            return jsonify({"ok": False, "error": "Filen findes ikke"}), 404
-
+            return jsonify(ok=False, error="Filen findes ikke"), 404
         if not user_can_access_file(current_user, source_row, "view"):
-            return jsonify({"ok": False, "error": "Ingen adgang"}), 403
+            return jsonify(ok=False, error="Ingen adgang"), 403
 
-        folder_path = normalize_folder_path(str(source_row["folder_path"] or ""))
-        rows = conn.execute(
-            "SELECT * FROM files WHERE folder_path=? ORDER BY uploaded_at DESC, id DESC",
-            (folder_path,),
-        ).fetchall()
+        source = _slice_status_fields(source_row)
+        if source["slice_status"] != "ready":
+            progress = json.loads(source_row["progress"] or "{}")
+            if (source_row["attempts"] or 0) > 1:
+                progress["resumed"] = True
+            return jsonify(ok=True, source=source, progress=progress, item=None)
 
-    source_id = int(source_row["id"] or 0)
-    candidate_rows: list[sqlite3.Row] = []
-    for row in rows:
-        file_id_i = int(row["id"] or 0)
-        if file_id_i and file_id_i == source_id:
-            continue
-        if not user_can_access_file(current_user, row, "view"):
-            continue
-        candidate_rows.append(row)
+        # New jobs record the exact artifact. Only pre-migration results need
+        # the filename matching fallback, and only after the job is complete.
+        if source_row["attempts"] is not None:
+            output_row = conn.execute("SELECT * FROM files WHERE id=?", (source_row["result_id"],)).fetchone()
+        else:
+            rows = conn.execute("SELECT * FROM files WHERE folder_path=?", (source_row["folder_path"],)).fetchall()
+            outputs = _slice_output_rows_for_source_row(source_row, rows)
+            output_row = outputs[0] if outputs else None
 
-    output_rows = _slice_output_rows_for_source_row(source_row, candidate_rows)
-    output_row = output_rows[0] if output_rows and source_row["slice_status"] == "ready" else None
-
-    item: Optional[dict[str, Any]] = None
-    if output_row is not None:
+    item = None
+    if output_row is not None and user_can_access_file(current_user, output_row, "view"):
         item = _serialize_slice_output_row(output_row)
         item["summary"] = _extract_gcode_summary_from_row(output_row)
         item["can_delete"] = bool(user_can_access_file(current_user, output_row, "manage"))
-
-    return jsonify(
-        {
-            "ok": True,
-            "source": {
-                "id": source_id,
-                "slice_status": str(source_row["slice_status"] or "none").strip().lower() or "none",
-                "slice_error": str(source_row["slice_error"] or ""),
-            },
-            "item": item,
-        }
-    )
+    return jsonify(ok=True, source=source, item=item)
 
 
 @app.route("/api/files/<int:file_id>/thumb", methods=["GET"])
@@ -23151,6 +23313,7 @@ def api_share_info(token: str):
     )
 
 
+@app.post("/api/share/<token>/thumbnails")
 @app.route("/api/share/<token>/files", methods=["GET"])
 def api_share_files(token: str):
     row, err, folders = share_access(token, required="view")
@@ -23162,11 +23325,22 @@ def api_share_files(token: str):
         return jsonify({"ok": True, "items": []})
 
     where_sql, params = _folder_clauses(folders)
-    query = f"SELECT * FROM files WHERE {where_sql} ORDER BY uploaded_at DESC, id DESC"
+    thumbnails_only = request.method == "POST"
+    if thumbnails_only:
+        ids = _status_file_ids(request.get_json(silent=True))
+        if not ids:
+            return jsonify(ok=False, error="Vælg mellem 1 og 200 filer"), 400
+        placeholders = ",".join("?" for _ in ids)
+        query = ("SELECT id, folder_path, printed, thumb_rel, thumb_updated_at, thumb_status "
+                 f"FROM files WHERE ({where_sql}) AND id IN ({placeholders})")
+        params = [*params, *ids]
+    else:
+        query = f"SELECT * FROM files WHERE {where_sql} ORDER BY uploaded_at DESC, id DESC"
     with closing(get_conn()) as conn:
         rows = conn.execute(query, params).fetchall()
 
-    rows = [r for r in rows if not _is_print_ready_project_files_folder_path(str(r["folder_path"] or ""))]
+    rows = [r for r in rows if share_folder_allowed(r["folder_path"], folders)
+            and not _is_print_ready_project_files_folder_path(str(r["folder_path"] or ""))]
 
     allowed_ids = _share_row_file_ids(row)
     if allowed_ids:
@@ -23174,6 +23348,13 @@ def api_share_files(token: str):
         rows = [r for r in rows if int(r["id"] or 0) in allowed_set]
     if _share_row_printed_only(row):
         rows = [r for r in rows if bool(int(r["printed"] or 0))]
+
+    if thumbnails_only:
+        return jsonify(ok=True, items=[
+            dict(id=r["id"], thumb_status=r["thumb_status"] or "none",
+                 thumb_url=_thumb_url_for_row(r, "api_share_file_thumb", token=token, file_id=r["id"])
+                 if r["thumb_rel"] else "") for r in rows
+        ])
 
     touch_share_used(int(row["id"]))
 
@@ -23999,5 +24180,6 @@ install_hub_session_guard(app, managed=lambda: bool(_FJORDHUB_URL and _FJORDHUB_
     subject=lambda: ({'id': session.get('hub_user_id'), 'username': current_user.username} if current_user.is_authenticated else None), revoke=logout_user)
 
 if __name__ == "__main__":
+    resume_slice_queue()
     port = int(str(os.getenv("APP_PORT", "8080")) or "8080")
     app.run(host="0.0.0.0", port=port, debug=False)

@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from playwright.sync_api import sync_playwright, expect
 
@@ -242,10 +242,17 @@ def verify(url, login):
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.on("dialog", lambda d: d.accept("QA") if d.type=="prompt" else d.accept())
         page.clock.install()
+        requests = []
+        page.on("request", lambda r: requests.append(urlsplit(r.url)))
         page.goto(url + "/" + login)
         page.locator("#appOnboardingDoneBtn").wait_for()
         onboarding(page)
+        assert not any("recent=1" in req.query for req in requests if req.path == "/api/files")
         check_library_previews(page)
+        page.click("#recentFilesToggle")
+        expect(page.locator("#filesCaption")).to_have_text("Seneste filer")
+        page.click("#recentFilesToggle")
+        expect(page.locator("#fileGrid .file-card")).to_have_count(0)
         check_app_icons(page)
         check_layer_toolpaths(page)
         page.set_viewport_size(dict(width=1520, height=950))
@@ -269,9 +276,12 @@ def verify(url, login):
         page.locator('[data-file-id="1"][data-action="open-info"]').click()
         page.click("#fileInfoSliceBtn")
         page.wait_for_selector("#sliceModalStartBtn:enabled")
+        page.locator("#sliceModalFileName").evaluate("el => el.textContent = 'Long_project_name_'.repeat(8) + '.stl'")
         for w,h in ((320,700),(390,844),(844,390),(1024,768),(1520,950)):
             page.set_viewport_size(dict(width=w,height=h))
-            assert_fit(page, ["#sliceModal",".slice-studio-sidebar",".main"])
+            assert_fit(page, ["#sliceModal",".slice-modal-card",".slice-studio-sidebar",".main"])
+            for control in ("#sliceModalStartBtn", "#showProcess", '[data-workspace="printer"]'):
+                expect(page.locator(control)).to_be_in_viewport(ratio=0.99)
             assert page.locator("#slicePreviewCanvas").bounding_box()["height"]>=135
         models = page.locator("#slicePrinterSelect option").all_text_contents()
         assert len(models) == len(set(models)) and not any("nozzle" in name for name in models)
@@ -343,10 +353,14 @@ def verify(url, login):
         page.select_option("#paintBrush", "plane")
         page.click("#slicePreviewCanvas")
         expect(page.locator("#paintCount")).to_contain_text("2 malede")
+        requests.clear()
         with page.expect_response(lambda r: r.url.endswith("/slice")) as result:
             page.click("#sliceModalStartBtn")
         assert result.value.ok, result.value.text()
         expect(page.locator("#sliceModalStatus")).to_contain_text("Slicing færdig", timeout=45000)
+        assert not any(req.path in {"/api/files", "/api/files/search", "/api/slice/status"} for req in requests)
+        assert any(req.path == "/api/files/1/slice-result" for req in requests)
+        expect(page.locator("#sliceResultFileMeta")).to_contain_text(" lag")
         page.click('[data-workspace="printer"]')
         page.click("#lanBox details summary")
         page.fill("#lanHost", "192.168.1.40")

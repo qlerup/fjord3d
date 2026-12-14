@@ -2672,6 +2672,7 @@
       if (target !== "files") setThumbTopStatusVisible(false, false);
       else updateThumbTopStatus();
     }
+    syncThumbPoller();
     if (target !== "files") {
       clearNewUploadsDwellTimer();
     } else {
@@ -4019,6 +4020,7 @@
         limit: String(safeLimit),
         offset: String(safeOffset),
       });
+      if (!state.unseenUploadsExpanded) params.set("count_only", "1");
       const data = await api(`/api/files/unseen-summary?${params.toString()}`);
       if (requestToken !== state.unseenUploadsRequestToken) return;
 
@@ -4058,7 +4060,7 @@
     const list = els.newUploadsOverlayList;
     if (!list) return;
     const remaining = list.scrollHeight - list.scrollTop - list.clientHeight;
-    if (remaining > 90) return;
+    if (state.unseenUploads.length && remaining > 90) return;
     loadUnseenUploadsSummary({ reset: false }).catch(() => {});
   }
 
@@ -4255,17 +4257,33 @@
     const total = state.files.length;
     const meta = document.getElementById("libraryMeta");
     meta.textContent = search ? "“" + mapperSearchInputValue() + "”"
-      : root ? "Åbn en mappe, eller fortsæt med en af de seneste filer."
+      : root ? "Åbn en mappe for at se dens filer."
       : currentFolderAllowsUserWrites() ? "Træk filer eller mapper hertil for at uploade."
       : "Åbn en datomappe for at uploade.";
     document.getElementById("folderCount").textContent = count;
     document.getElementById("fileCount").textContent = total;
     document.getElementById("foldersHeading").classList.toggle("hidden", !count);
+    const toggle = document.getElementById("recentFilesToggle");
+    toggle.classList.toggle("hidden", !root || search);
+    toggle.setAttribute("aria-pressed", String(!!state.recent));
+    toggle.textContent = state.recent ? "Skjul seneste filer" : "Seneste filer";
     document.getElementById("filesHeading").classList.toggle("hidden", !total);
     document.getElementById("filesCaption").textContent = state.recent && !search ? "Seneste filer" : "Filer";
   }
 
   function bindLibrary() {
+    document.getElementById("recentFilesToggle").addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        await loadFiles({recent: !state.recent});
+        if (state.recent) document.getElementById("filesHeading").scrollIntoView({block:"start"});
+      } catch (err) {
+        showStatus(els.uploadStatus, err.message, "error");
+      } finally {
+        button.disabled = false;
+      }
+    });
     const sort = document.getElementById("librarySort");
     try {
       libraryView(localStorage.getItem("fjord3d.library.view"));
@@ -4327,12 +4345,15 @@
 
   function renderFolderBrowser() {
     if (!els.folderList) return;
+    folderTileObserver?.disconnect();
+    const folder = currentFolder() || state.homeFolder || "";
+    els.folderList.dataset.scope = folder;
     if (isMapperSearchFiltering()) {
+      delete els.folderList.dataset.scope;
       els.folderList.innerHTML = "";
       els.folderList.classList.add("hidden");
       return;
     }
-    const folder = currentFolder() || state.homeFolder || "";
     const children = listDirectChildren(folder);
     if (!children.length) {
       els.folderList.innerHTML = "";
@@ -4369,7 +4390,10 @@
       .join("");
 
     bindHoverMarqueeCards(els.folderList, ".folder-tile", ".folder-tile-name");
-    for (const child of children) loadFolderTilePreview(child.path);
+    for (const tile of els.folderList.querySelectorAll(".folder-tile")) {
+      if (folderTileObserver) folderTileObserver.observe(tile);
+      else loadFolderTilePreview(tile.dataset.folder);
+    }
   }
 
   function thumbnailUrl(file) {
@@ -4402,6 +4426,14 @@
         <img class="${item.imageClass}" src="${esc(item.url)}" alt="" loading="lazy" decoding="async">
       </span>`).join("");
   }
+
+  const folderTileObserver = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) {
+      if (!isIntersecting || !target.isConnected) continue;
+      folderTileObserver.unobserve(target);
+      loadFolderTilePreview(target.dataset.folder);
+    }
+  });
 
   async function loadFolderTilePreview(path) {
     if (state.folderPreviewCache[path] || state.folderPreviewLoading.has(path)) return;
@@ -4457,8 +4489,11 @@
         unseenMap[path] = count;
       }
     });
-    if (seenThroughId === state.markedSeenThroughId) state.folderUnseenCounts = unseenMap;
-    loadUnseenUploadsSummary().catch(() => {});
+    if (seenThroughId === state.markedSeenThroughId) {
+      state.folderUnseenCounts = unseenMap;
+      if (Object.keys(unseenMap).length) loadUnseenUploadsSummary().catch(() => {});
+      else resetUnseenUploads();
+    }
 
     const options = state.folders.map((f) => f.path);
     if (!state.currentFolder) {
@@ -4672,7 +4707,7 @@
     if (status === "none") return "";
 
     const meta = {
-      queued: { cls: "queued", text: "Stop slice i kø" },
+      queued: { cls: "queued", text: "Se kø" },
       publishing: { cls: "processing", text: "Gemmer printfil…" },
       canceled: { cls: "queued", text: "Slice annulleret" },
       processing: { cls: "processing", text: "Slicer…" },
@@ -4683,17 +4718,16 @@
     const fileId = Number(file.id || 0);
     const disabledAttr = SLICE_ACTIONS_DISABLED || status === "publishing" ? "disabled" : "";
     const titleAttr = SLICE_ACTIONS_DISABLED ? `title="${esc(SLICE_DISABLED_TITLE)}"` : "";
-    const action = ["processing", "queued"].includes(status) ? "stop-slice" : "open-slice";
     if (!fileId) {
       return `<span class="file-slice-badge ${meta.cls}">${esc(meta.text)}</span>`;
     }
-    return `<button class="file-slice-badge ${meta.cls}" type="button" data-action="${action}" data-file-id="${fileId}" ${disabledAttr} ${titleAttr}>${esc(meta.text)}</button>`;
+    return `<button class="file-slice-badge ${meta.cls}" type="button" data-action="open-slice" data-file-id="${fileId}" ${disabledAttr} ${titleAttr}>${esc(meta.text)}</button>`;
   }
 
   function sliceButtonLabelForStatus(status) {
-    if (status === "queued") return "Stop slice i kø";
+    if (status === "queued") return "Se kø";
     if (status === "publishing") return "Gemmer printfil…";
-    if (status === "processing") return "Stop slice";
+    if (status === "processing") return "Vis slicing";
     if (status === "ready") return "Slice igen";
     if (status === "error") return "Prøv slicing igen";
     return "Åbn slicer";
@@ -9702,17 +9736,7 @@
     preview.renderer.render(preview.scene, preview.camera);
   }
 
-  // ---- Lightweight global slice status bar + cancel ----
-  async function fetchSliceStatus() {
-    try {
-      const res = await fetch("/api/slice/status");
-      if (!res.ok) return null;
-      return await res.json();
-    } catch (_err) {
-      return null;
-    }
-  }
-
+  // Use the same scoped status snapshots as the library, including for cancellation.
   async function cancelSliceJob(fileId, jobId = fileById(fileId)?.slice_job_id) {
     const query = jobId ? "?job_id=" + encodeURIComponent(jobId) : "";
     return api("/api/files/" + fileId + "/slice/cancel" + query, { method: "POST" });
@@ -9742,67 +9766,36 @@
   function updateSliceStatusBarPosition(bar) {
     const drawer = document.getElementById("fileInfoDrawer");
     const isDrawerOpen = drawer && drawer.classList.contains("open");
-    // Drawer is min(430px, calc(100vw - 14px)) wide
-    bar.style.right = isDrawerOpen ? "450px" : "20px";
+    bar.style.right = isDrawerOpen && window.innerWidth > 880 ? "450px" : "16px";
   }
 
-  async function pollSliceStatusLoop() {
+  function updateSliceStatusBar() {
     if (state.role !== "admin") return;
     const bar = ensureSliceStatusBar();
+    const jobs = state.files.filter(f => ["queued", "processing"].includes(f.slice_status));
+    const show = jobs.length && !state.currentSliceFileId && isFilesTabVisible();
+    bar.style.display = show ? "flex" : "none";
+    if (!show) return;
     updateSliceStatusBarPosition(bar);
-    
-    const data = await fetchSliceStatus();
-    if (!data || !data.ok) {
-      bar.style.display = "none";
-      setTimeout(pollSliceStatusLoop, 3000);
-      return;
-    }
-    const stats = (data && data.data && data.data.stats) || { total: 0, completed: 0, processing: 0, errors: 0 };
-    const jobs = Object.entries(data.data.jobs || {});
-
-    // Hide if nothing actively processing
-    if (!jobs.length) {
-      bar.style.display = "none";
-      setTimeout(pollSliceStatusLoop, 3000);
-      return;
-    }
-    
-    bar.style.display = "block";
-
-    // Render text
-    const text = `Slicing: ${stats.completed}/${stats.total} • behandler: ${stats.processing} • fejl: ${stats.errors}`;
-    bar.innerHTML = `<span>${text}</span>`;
-
-    if (jobs.length) {
-      const btn = document.createElement("button");
-      btn.textContent = "Stop alle";
-      btn.style.marginLeft = "10px";
-      btn.style.padding = "5px 12px";
-      btn.style.borderRadius = "6px";
-      btn.style.border = "1px solid #e74c3c";
-      btn.style.background = "#c0392b";
-      btn.style.color = "#fff";
-      btn.style.cursor = "pointer";
-      btn.style.fontWeight = "600";
-      btn.onmouseenter = () => { btn.style.background = "#e74c3c"; };
-      btn.onmouseleave = () => { btn.style.background = "#c0392b"; };
-      btn.onclick = async () => {
-        btn.disabled = true;
-        const results = await Promise.allSettled(jobs.map(([id, token]) => cancelSliceJob(id, token)));
-        const failed = results.find(result => result.status === "rejected");
-        if (failed) showStatus(els.uploadStatus, failed.reason.message, "error");
-        await loadFiles();
-      };
-      bar.appendChild(btn);
-    }
-
-    setTimeout(pollSliceStatusLoop, 2500);
-  }
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => pollSliceStatusLoop());
-  } else {
-    pollSliceStatusLoop();
+    const file = jobs.find(f => f.slice_status === "processing") || jobs[0];
+    const progress = file.slice_progress;
+    const view = document.createElement("button");
+    view.type = "button";
+    view.textContent = progress?.stage
+      ? progress.stage + " · " + progress.percent + " %"
+      : file.slice_status === "queued" ? "Vis kø" : "Vis slicing";
+    view.onclick = () => openSliceModal(file.id).catch(err => showStatus(els.uploadStatus, err.message, "error"));
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = jobs.length === 1 ? "Stop" : "Stop alle (" + jobs.length + ")";
+    cancel.onclick = async () => {
+      cancel.disabled = true;
+      const results = await Promise.allSettled(jobs.map(f => cancelSliceJob(f.id, f.slice_job_id)));
+      const failed = results.find(result => result.status === "rejected");
+      if (failed) showStatus(els.uploadStatus, failed.reason.message, "error");
+      syncThumbPoller(0);
+    };
+    bar.replaceChildren(view, cancel);
   }
 
   function resizeSlicePreview(preview = state.slicePreview) {
@@ -10889,6 +10882,9 @@
   }
 
   function stopSliceResultWatch() {
+    state.sliceResultFetchToken += 1;
+    plateEl("sliceProgress").classList.add("hidden");
+    if (els.sliceModalCancelBtn) els.sliceModalCancelBtn.disabled = false;
     state.sliceResultWatchSourceId = 0;
     state.sliceResultJobId = null;
     if (els.sliceModalCancelBtn) els.sliceModalCancelBtn.textContent = "Luk";
@@ -10957,12 +10953,18 @@
     if (els.sliceResultFileMeta) {
       if (resultItem) {
         const metaParts = [];
-        if (filename) metaParts.push(filename);
+        els.sliceResultFileMeta.title = filename;
+        if (summary.layer_count) metaParts.push(summary.layer_count + " lag");
         if (fileSize > 0) metaParts.push(formatSize(fileSize));
         if (uploadedAt) metaParts.push(formatDate(uploadedAt));
-        els.sliceResultFileMeta.textContent = metaParts.length
-          ? metaParts.join(" · ")
-          : "Printfil blev oprettet, men metadata kunne ikke læses.";
+        els.sliceResultFileMeta.replaceChildren();
+        if (filename) {
+          const name = document.createElement("span");
+          name.className = "slice-result-name";
+          name.textContent = filename;
+          els.sliceResultFileMeta.append(name);
+        }
+        if (metaParts.length) els.sliceResultFileMeta.append(metaParts.join(" · "));
       } else {
         els.sliceResultFileMeta.textContent = "Kunne ikke finde slicet outputfil.";
       }
@@ -10998,113 +11000,110 @@
     plateEl("resultFold").setAttribute("aria-expanded", "true");
   }
 
-  async function loadSliceResultInfo(sourceFileId) {
-    const sourceId = Number(sourceFileId || 0);
-    if (!sourceId) return null;
-
-    const token = Number(state.sliceResultFetchToken || 0) + 1;
-    state.sliceResultFetchToken = token;
-
-    const data = await api(`/api/files/${sourceId}/slice-result`);
-    if (Number(state.sliceResultFetchToken || 0) !== token) return null;
-
-    const item = data && data.item && typeof data.item === "object" ? data.item : null;
-    renderSliceResultBox(item);
-    return data;
+  function isSlicePending(file) {
+    return ["queued", "processing", "publishing"].includes(file?.slice_status);
   }
 
-  function scheduleSliceResultWatchTick(delayMs = 2500) {
+  function showSliceProgress(status, progress = {}) {
+    showStatus(els.sliceModalStatus, "");
+    const saving = status === "publishing";
+    const stage = saving ? "Gemmer printfil" : status === "queued" ? "Venter i kø"
+      : progress.stage || "Forbereder modellen";
+    const label = (progress.resumed ? "Genstartet · " : "") + stage;
+    const stageEl = plateEl("sliceProgressStage");
+    if (stageEl.textContent !== label) stageEl.textContent = label;
+    const bar = plateEl("sliceProgressBar");
+    const percent = saving ? 99 : progress.percent;
+    if (Number.isFinite(percent)) bar.value = percent;
+    else bar.removeAttribute("value");
+    plateEl("sliceProgressPercent").textContent = Number.isFinite(percent) ? percent + " %" : "";
+    plateEl("sliceProgressLayers").textContent = progress.layer && progress.layers
+      ? "Lag " + progress.layer + " af " + progress.layers : "";
+    plateEl("sliceProgress").classList.remove("hidden");
+    els.sliceModalCancelBtn.disabled = saving;
+    els.sliceModalCancelBtn.textContent = saving ? "Gemmer…" : "Stop slicing";
+    els.sliceModalStartBtn.textContent = status === "queued" ? "I kø" : "Slicer…";
+    els.sliceModalStartBtn.disabled = true;
+  }
+
+  function scheduleSliceResultWatchTick(delayMs = 800) {
     clearSliceResultWatchTimer();
-    if (!state.sliceResultWatchSourceId) return;
-    state.sliceResultWatchTimer = window.setTimeout(() => {
-      runSliceResultWatchTick().catch(() => {
-        scheduleSliceResultWatchTick(2500);
-      });
-    }, Math.max(400, Number(delayMs || 0)));
+    if (!state.sliceResultWatchSourceId || document.hidden) return;
+    state.sliceResultWatchTimer = window.setTimeout(runSliceResultWatchTick, delayMs);
   }
 
   async function runSliceResultWatchTick() {
-    const sourceId = Number(state.sliceResultWatchSourceId || 0);
-    if (!sourceId) return;
-
-    const modalOpen = !!(els.sliceModal && !els.sliceModal.classList.contains("hidden"));
-    if (!modalOpen) {
-      stopSliceResultWatch();
-      return;
-    }
-
+    const sourceId = state.sliceResultWatchSourceId;
+    if (!sourceId || sourceId !== state.currentSliceFileId || document.hidden) return;
+    const token = ++state.sliceResultFetchToken;
+    const jobId = state.sliceResultJobId;
+    let data;
     try {
-      await loadFiles();
-    } catch (_err) {
-      scheduleSliceResultWatchTick(2500);
+      data = await api("/api/files/" + sourceId + "/slice-result", {
+        cache: "no-store", signal: AbortSignal.timeout?.(15000)
+      });
+      if (!data.source) throw new Error("Status mangler");
+    } catch (err) {
+      if (token !== state.sliceResultFetchToken) return;
+      plateEl("sliceProgress").classList.add("hidden");
+      if ([401,403,404].includes(err.status)) {
+        stopSliceResultWatch();
+        resetSliceModalStartButtonIdle();
+        showStatus(els.sliceModalStatus, err.message, "error");
+      } else {
+        showStatus(els.sliceModalStatus, "Kan ikke hente status. Prøver igen…", "warning");
+        scheduleSliceResultWatchTick(3000);
+      }
       return;
     }
-
-    if (state.sliceResultWatchSourceId !== sourceId) return;
-    const sourceFile = fileById(sourceId);
-    if (state.sliceResultJobId && sourceFile?.slice_job_id && sourceFile.slice_job_id !== state.sliceResultJobId) {
+    if (token !== state.sliceResultFetchToken) return;
+    const {source, item, progress} = data;
+    const status = source.slice_status;
+    updateFileStatus({ ...source, slice_progress: progress, ...(item && {slice_output:item}) });
+    if (jobId && jobId !== source.slice_job_id) {
       stopSliceResultWatch();
       resetSliceModalStartButtonIdle();
       showStatus(els.sliceModalStatus, "Et nyt job har overtaget filen.", "ok");
       return;
     }
-    if (!sourceFile) {
-      showStatus(els.sliceModalStatus, "Filen kunne ikke findes efter slicing.", "error");
-      stopSliceResultWatch();
-      resetSliceModalStartButtonIdle();
-      return;
-    }
-
-    const status = normalizedSliceStatus(sourceFile);
-    if (["queued", "processing", "publishing"].includes(status)) {
-      showStatus(els.sliceModalStatus, status === "publishing" ? "Gemmer printfil…" : "Slicing i gang...", "ok");
-      scheduleSliceResultWatchTick(2500);
+    if (isSlicePending(source)) {
+      state.sliceResultJobId = source.slice_job_id;
+      showSliceProgress(status, progress);
+      const writingLayers = progress?.percent >= 75 && progress.percent < 93;
+      scheduleSliceResultWatchTick(status === "queued" ? 2000 : writingLayers ? 400 : 800);
       return;
     }
 
     stopSliceResultWatch();
-
-    if (status === "canceled") {
-      showStatus(els.sliceModalStatus, "Slicing annulleret.", "ok");
-      resetSliceModalStartButtonIdle();
-      return;
-    }
-
-    if (status === "error") {
-      const errorMessage = String(sourceFile.slice_error || "Slicing fejlede.").trim() || "Slicing fejlede.";
-      showStatus(els.sliceModalStatus, errorMessage, "error");
-      resetSliceModalStartButtonIdle();
-      return;
-    }
-
-    if (status === "ready") {
-      try {
-        await loadSliceResultInfo(sourceId);
-        showStatus(els.sliceModalStatus, "Slicing færdig.", "ok");
-      } catch (err) {
-        showStatus(els.sliceModalStatus, (err && err.message) || "Slicing færdig, men kunne ikke hente resultat-info.", "error");
-      }
-      resetSliceModalStartButtonIdle();
-      return;
-    }
-
     resetSliceModalStartButtonIdle();
+    if (status === "ready") {
+      renderSliceResultBox(item);
+      const layers = item?.summary?.layer_count;
+      showStatus(els.sliceModalStatus, "Slicing færdig" + (layers ? " · " + layers + " lag" : "."), "ok");
+    } else if (status === "canceled") {
+      showStatus(els.sliceModalStatus, "Slicing annulleret.", "ok");
+    } else {
+      showStatus(els.sliceModalStatus, source.slice_error || "Slicing blev afbrudt.", "error");
+    }
   }
 
   function startSliceResultWatch(sourceFileId, jobId) {
-    const sourceId = Number(sourceFileId || 0);
-    if (!sourceId) return;
     stopSliceResultWatch();
-    state.sliceResultWatchSourceId = sourceId;
+    state.sliceResultWatchSourceId = Number(sourceFileId);
     state.sliceResultJobId = jobId;
-    if (els.sliceModalCancelBtn) els.sliceModalCancelBtn.textContent = jobId ? "Stop slicing" : "Luk";
-    scheduleSliceResultWatchTick(1100);
+    const file = fileById(sourceFileId);
+    showSliceProgress(file?.slice_status, file?.slice_progress);
+    scheduleSliceResultWatchTick(0);
   }
+
+  document.addEventListener("visibilitychange", () => {
+    scheduleSliceResultWatchTick(0);
+    syncThumbPoller(0);
+  });
 
   function closeSliceModal() {
     settleSliceNozzlePick("");
     stopSliceResultWatch();
-    state.sliceResultFetchToken = Number(state.sliceResultFetchToken || 0) + 1;
     clearSliceResultBox();
     state.slicePreviewLoadToken += 1;
     clearSlicePreview();
@@ -11148,6 +11147,7 @@
       els.sliceModalStartBtn.textContent = "Slice plade";
     }
     if (els.sliceModal) els.sliceModal.classList.add("hidden");
+    syncThumbPoller(0);
   }
 
   function closeSliceNozzlePickModal() {
@@ -11258,7 +11258,6 @@
       }).catch(err=>showStatus(els.sliceModalStatus,err.message,"error"));
     }
     stopSliceResultWatch();
-    state.sliceResultFetchToken = Number(state.sliceResultFetchToken || 0) + 1;
     clearSliceResultBox();
     state.slicePlateAssets = null;
     state.sliceProcessSettingsBase = {};
@@ -11269,8 +11268,11 @@
     state.sliceProcessSettingsActiveTab = "quality";
     state.sliceProcessSettingsLoadToken += 1;
     syncSliceProcessSettingsTabUi();
-    if (els.sliceModalFileName) els.sliceModalFileName.textContent = String(file.filename || "-");
+    if (els.sliceModalFileName) {
+      els.sliceModalFileName.title = els.sliceModalFileName.textContent = String(file.filename || "-");
+    }
     if (els.sliceModal) els.sliceModal.classList.remove("hidden");
+    syncThumbPoller();
     showWorkspace("setup");
     els.sliceModal.querySelectorAll(".workspace-panel").forEach(panel => { panel.scrollTop = 0; });
     plateEl("sliceGeometry").open = true;
@@ -11382,6 +11384,8 @@
       }
     }
 
+    if (Number(file.id) !== state.currentSliceFileId) return;
+    if (isSlicePending(file)) startSliceResultWatch(file.id, file.slice_job_id);
     setupSliceModalPreview(file).catch((err) => {
       setSlicePreviewFootprint(`Model · Preview fejl (${String((err && err.message) || err || "ukendt")})`, "error");
       setSlicePreviewHeight(`Model Z: Preview fejl (${String((err && err.message) || err || "ukendt")})`, "error");
@@ -11730,6 +11734,7 @@
     }
 
     const fileChanged = Number(state.fileInfoSliceOutputsFileId || 0) !== id;
+    if (!fileChanged && !force) return;
     if (fileChanged) {
       state.fileInfoSliceOutputs = [];
       state.fileInfoSliceOutputsFileId = id;
@@ -11969,7 +11974,7 @@
         els.fileInfoDrawer.classList.add("open");
         // Move slice status bar to the left when drawer opens
         const sliceBar = document.getElementById("sliceStatusBar");
-        if (sliceBar) sliceBar.style.right = "450px";
+        if (sliceBar) updateSliceStatusBarPosition(sliceBar);
       });
     }
 
@@ -11993,7 +11998,7 @@
     }
     // Move slice status bar back to the right when drawer closes
     const sliceBar = document.getElementById("sliceStatusBar");
-    if (sliceBar) sliceBar.style.right = "20px";
+    if (sliceBar) updateSliceStatusBarPosition(sliceBar);
     if (state.infoDrawerHideTimer) {
       clearTimeout(state.infoDrawerHideTimer);
     }
@@ -12300,6 +12305,64 @@
     return data.job_id;
   }
 
+  function fileCardHtml(file) {
+    const id = Number(file.id || 0);
+    const isSelected = isFileEffectivelySelected(file);
+    const sliceBadge = sliceBadgeHtml(file);
+    const isNew = state.role === "admin" && !!file.is_new && id > state.markedSeenThroughId;
+    const newBadge = isNew ? '<span class="file-new-badge" title="Ny fil">Ny</span>' : "";
+    const typeBadge = fileTypeBadgeHtml(file);
+    const displayName = fileDisplayName(file);
+    const externalSource = fileCardSourceLabel(file);
+    const captionClass = externalSource ? "file-caption file-caption-with-source" : "file-caption";
+    return `
+      <article class="file-card file-card-compact ${isSelected ? "selected" : ""}" data-file-id="${id}" tabindex="0" aria-label="${esc(displayName)}">
+        <div class="file-preview">
+          <span class="select-mark ${isSelected ? "selected" : ""}"></span>
+          ${newBadge}
+          ${typeBadge}
+          <button type="button" class="file-info-btn" data-action="open-info" data-file-id="${id}" aria-label="Vis fil-info" title="Filoplysninger">${uiIcon("more")}</button>
+          ${sliceBadge}
+          ${filePreviewHtml(file)}
+        </div>
+        <div class="${captionClass}" title="${esc(externalSource ? `${displayName} - ${externalSource}` : displayName)}">
+          <span class="hover-scroll-text" data-i18n-ignore>${esc(displayName)}</span>
+          <span class="file-caption-source">${esc(externalSource || formatSize(file.file_size))}${state.recent || isMapperSearchFiltering()
+            ? " · " + esc(String(file.folder_path || "").split("/").slice(1).join(" / "))
+            : " · " + esc(formatDate(file.uploaded_at).split(",")[0])}</span>
+        </div>
+        ${!SLICE_ACTIONS_DISABLED && !state.selectMode && state.role === "admin" && canUseSlicerForFile(file) && !["processing","publishing","queued"].includes(normalizedSliceStatus(file))
+          ? `<button type="button" class="quick-slice" data-action="open-slice" data-file-id="${id}" aria-label="Åbn slicer" title="Åbn slicer">${uiIcon("layers")}<span>Slicer</span></button>` : ""}
+      </article>
+    `;
+  }
+
+  function updateFileStatus(update) {
+    const id = Number(update.id);
+    const file = fileById(id);
+    if (!file) return;
+    const finished = isSlicePending(file) && update.slice_status === "ready";
+    const changed = ["thumb_status", "thumb_url", "slice_status", "slice_error", "slice_job_id"]
+      .some(key => key in update && update[key] !== file[key]);
+    Object.assign(file, update);
+    if (!changed) return;
+    const card = els.fileGrid.querySelector('.file-card[data-file-id="' + id + '"]');
+    if (card) {
+      const template = document.createElement("template");
+      template.innerHTML = fileCardHtml(file);
+      bindHoverMarqueeCards(template.content, ".file-card", ".file-caption");
+      const replacement = template.content.firstElementChild;
+      const focused = card.contains(document.activeElement);
+      card.replaceWith(replacement);
+      if (focused) replacement.focus({preventScroll:true});
+    }
+    if (state.currentInfoFileId === id) {
+      if (finished) state.fileInfoSliceOutputsFileId = 0;
+      renderFileInfoDrawer(file);
+    }
+    updateThumbTopStatus();
+  }
+
   function renderFiles() {
     if (!els.fileGrid) return;
     updateLibraryHeader();
@@ -12330,39 +12393,7 @@
       const byName = new Intl.Collator(document.documentElement.lang || "da", { numeric:true, sensitivity:"base" });
       files.sort((a,b) => byName.compare(fileDisplayName(a), fileDisplayName(b)));
     }
-    const html = files
-      .map((file) => {
-        const id = Number(file.id || 0);
-        const isSelected = isFileEffectivelySelected(file);
-        const sliceBadge = sliceBadgeHtml(file);
-        const isNew = state.role === "admin" && !!file.is_new && id > state.markedSeenThroughId;
-        const newBadge = isNew ? '<span class="file-new-badge" title="Ny fil">Ny</span>' : "";
-        const typeBadge = fileTypeBadgeHtml(file);
-        const displayName = fileDisplayName(file);
-        const externalSource = fileCardSourceLabel(file);
-        const captionClass = externalSource ? "file-caption file-caption-with-source" : "file-caption";
-        return `
-          <article class="file-card file-card-compact ${isSelected ? "selected" : ""}" data-file-id="${id}" tabindex="0" aria-label="${esc(displayName)}">
-            <div class="file-preview">
-              <span class="select-mark ${isSelected ? "selected" : ""}"></span>
-              ${newBadge}
-              ${typeBadge}
-              <button type="button" class="file-info-btn" data-action="open-info" data-file-id="${id}" aria-label="Vis fil-info" title="Filoplysninger">${uiIcon("more")}</button>
-              ${sliceBadge}
-              ${filePreviewHtml(file)}
-            </div>
-            <div class="${captionClass}" title="${esc(externalSource ? `${displayName} - ${externalSource}` : displayName)}">
-              <span class="hover-scroll-text" data-i18n-ignore>${esc(displayName)}</span>
-              <span class="file-caption-source">${esc(externalSource || formatSize(file.file_size))}${state.recent || isMapperSearchFiltering()
-                ? " · " + esc(String(file.folder_path || "").split("/").slice(1).join(" / "))
-                : " · " + esc(formatDate(file.uploaded_at).split(",")[0])}</span>
-            </div>
-            ${!SLICE_ACTIONS_DISABLED && !state.selectMode && state.role === "admin" && canUseSlicerForFile(file) && !["processing","publishing","queued"].includes(normalizedSliceStatus(file))
-              ? `<button type="button" class="quick-slice" data-action="open-slice" data-file-id="${id}" aria-label="Åbn slicer" title="Åbn slicer">${uiIcon("layers")}<span>Slicer</span></button>` : ""}
-          </article>
-        `;
-      })
-      .join("");
+    const html = files.map(fileCardHtml).join("");
     els.fileGrid.innerHTML = html;
 
     bindHoverMarqueeCards(els.fileGrid, ".file-card", ".file-caption");
@@ -12453,15 +12484,17 @@
       if (status === "none") continue;
       total += 1;
       if (status === "queued") queued += 1;
-      else if (status === "processing") processing += 1;
+      else if (status === "processing" || status === "publishing") processing += 1;
       else if (status === "ready") ready += 1;
       else if (status === "error") error += 1;
     }
 
     const pending = queued + processing;
     const done = ready + error;
-    const progress = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
-    return { total, queued, processing, ready, error, pending, done, progress };
+    const active = state.files.find(file => ["processing","publishing"].includes(file.slice_status));
+    const progress = pending ? (active?.slice_status === "publishing" ? 99 : active?.slice_progress?.percent || 0)
+      : total ? 100 : 0;
+    return { total, queued, processing, ready, error, pending, done, progress, active };
   }
 
   function clearSliceStatusHideTimer() {
@@ -12573,7 +12606,11 @@
     if (showSliceStatus && sliceStats.total > 0) {
       let sliceLabel = `Slicing: ${sliceStats.ready}/${sliceStats.total} færdig`;
       if (sliceStats.pending > 0) {
-        if (sliceStats.processing > 0) sliceLabel += ` · ${sliceStats.processing} behandler`;
+        const current = sliceStats.active?.slice_progress;
+        if (current?.layers) sliceLabel = "Lag " + current.layer + " af " + current.layers;
+        else if (sliceStats.processing) sliceLabel = "Slicing i gang";
+        else sliceLabel = "Slicing";
+        if (sliceStats.progress) sliceLabel += " · " + sliceStats.progress + " %";
         if (sliceStats.queued > 0) sliceLabel += ` · ${sliceStats.queued} i kø`;
         if (sliceStats.error > 0) sliceLabel += ` · fejl: ${sliceStats.error}`;
       } else if (sliceStats.error > 0) {
@@ -12664,36 +12701,84 @@
     }
   }
 
-  function hasPendingThumbs() {
-    return thumbQueueStats().pending > 0 || zipQueueStats().pending > 0 || sliceQueueStats().pending > 0;
+  function pendingFileIds() {
+    return state.files.filter(file => isSlicePending(file) || (file.thumb_supported && !file.thumb_url
+      && ["queued", "processing", "none"].includes(file.thumb_status))).map(file => Number(file.id));
   }
 
-  function syncThumbPoller() {
-    const needPoll = hasPendingThumbs();
-    if (needPoll && !state.thumbPollTimer) {
-      state.thumbPollTimer = window.setInterval(() => {
-        if (isMapperSearchFiltering()) {
-          runMapperSearchNow({ silent: true }).catch(() => {});
-        } else {
-          loadFiles().catch(() => {});
+  function libraryIsVisible() {
+    return !document.hidden && isFilesTabVisible() && !state.currentSliceFileId;
+  }
+
+  function syncThumbPoller(delay = 3500) {
+    window.clearTimeout(state.thumbPollTimer);
+    state.thumbPollTimer = null;
+    updateSliceStatusBar();
+    if (!libraryIsVisible() || state.statusPollRunning) return;
+    if (pendingFileIds().length || zipQueueStats().pending) {
+      state.thumbPollTimer = window.setTimeout(pollFileStatus, delay);
+    }
+  }
+
+  async function pollFileStatus() {
+    if (!libraryIsVisible() || state.statusPollRunning) return;
+    state.statusPollRunning = true;
+    const token = state.mapperSearchRequestToken;
+    const folder = state.recent || isMapperSearchFiltering() ? "" : currentFolder();
+    const ids = pendingFileIds();
+    const zip = !!zipQueueStats().pending;
+    const current = () => token === state.mapperSearchRequestToken && libraryIsVisible();
+    let denied = false;
+    try {
+      // Only a completed extraction changes the set of files in this folder.
+      for (let index = 0; index < ids.length || (zip && !index); index += 200) {
+        const batch = ids.slice(index, index + 200);
+        const data = await api("/api/files/status", {
+          method:"POST", body:{folder, file_ids:batch, zip:zip && !index},
+          signal:AbortSignal.timeout?.(15000)
+        });
+        if (!current()) return;
+        const missing = new Set(batch);
+        for (const update of data.items) {
+          missing.delete(update.id);
+          updateFileStatus(update);
         }
-      }, 5000);
-      return;
-    }
-    if (!needPoll && state.thumbPollTimer) {
-      window.clearInterval(state.thumbPollTimer);
-      state.thumbPollTimer = null;
+        if (missing.size) {
+          state.files = state.files.filter(f => !missing.has(Number(f.id)));
+          renderFiles();
+        }
+        if (zip && !index) {
+          state.zipJobs = data.zip_jobs;
+          updateThumbTopStatus();
+          if (!zipQueueStats().pending) {
+            await loadFiles();
+            return;
+          }
+        }
+      }
+    } catch (err) {
+      if (current() && [401,403].includes(err.status)) {
+        denied = true;
+        showStatus(els.uploadStatus, err.message, "error");
+        return;
+      }
+    } finally {
+      state.statusPollRunning = false;
+      if (!denied) {
+        updateThumbTopStatus();
+        syncThumbPoller();
+      }
     }
   }
 
-  async function loadFiles() {
+  async function loadFiles({recent: showRecent = false} = {}) {
     clearNewUploadsDwellTimer();
     const folder = currentFolder() || state.homeFolder || "";
     state.currentFolder = folder;
     if (els.folderSelect && folder) {
       els.folderSelect.value = folder;
     }
-    const recent = isAdminUsersRootFolder() ? "&recent=1" : "";
+    const recent = showRecent && isAdminUsersRootFolder() ? "&recent=1" : "";
     const token = ++state.mapperSearchRequestToken;
     const data = await api(`/api/files?folder=${encodeURIComponent(folder)}${recent}`);
     if (token !== state.mapperSearchRequestToken || folder !== currentFolder()) return;
@@ -12702,16 +12787,14 @@
     state.zipJobs = Array.isArray(data.zip_jobs) ? data.zip_jobs : [];
     const folderKey = String(folder || "");
     const currentFolderPreview = buildFolderPreviewEntry(state.files);
-    if (currentFolderPreview.length) {
+    if (!state.recent && currentFolderPreview.length) {
       state.folderPreviewCache[folderKey] = currentFolderPreview;
     }
     renderFiles();
-    renderFolderBrowser();
+    // Preserve focused folder tiles when loadFolders() has already rendered them.
+    if (els.folderList.dataset.scope !== folder) renderFolderBrowser();
     updateFolderUiState();
     scheduleNewUploadsDwellSeen();
-    if (state.role === "admin") {
-      loadUnseenUploadsSummary().catch(() => {});
-    }
   }
 
   function mapperSearchInputValue() {
@@ -18426,20 +18509,6 @@
       return;
     }
 
-    const stopSliceBtn = target.closest("[data-action='stop-slice']");
-    if (stopSliceBtn) {
-      const id = Number(stopSliceBtn.dataset.fileId || 0);
-      if (id) {
-        try {
-          await cancelSliceJob(id);
-          await loadFiles();
-        } catch (err) {
-          showStatus(els.uploadStatus, err.message || "Kunne ikke stoppe slicing", "error");
-        }
-      }
-      return;
-    }
-
     const modelBtn = target.closest("[data-action='open-3d']");
     if (modelBtn) {
       const id = Number(modelBtn.dataset.fileId || 0);
@@ -19277,16 +19346,6 @@
       els.fileInfoSliceBtn.addEventListener("click", async () => {
         const id = Number((els.fileInfoSliceBtn && els.fileInfoSliceBtn.dataset.fileId) || state.currentInfoFileId || 0);
         if (!id || els.fileInfoSliceBtn.disabled || SLICE_ACTIONS_DISABLED) return;
-        const status = els.fileInfoSliceBtn.dataset.sliceStatus || "";
-        if (status === "processing" || status === "queued") {
-          try {
-            await cancelSliceJob(id);
-            await loadFiles();
-          } catch (err) {
-            showStatus(els.uploadStatus, err.message || "Kunne ikke stoppe slicing", "error");
-          }
-          return;
-        }
         openSliceModal(id).catch((err) => {
           showStatus(els.uploadStatus, err.message || "Kunne ikke åbne slice-dialog", "error");
         });
@@ -19604,7 +19663,7 @@
           return;
         }
         stopSliceResultWatch();
-        state.sliceResultFetchToken = Number(state.sliceResultFetchToken || 0) + 1;
+        const token = state.sliceResultFetchToken;
         clearSliceResultBox();
         if (els.sliceModalStartBtn) {
           els.sliceModalStartBtn.disabled = true;
@@ -19658,23 +19717,19 @@
 
           showStatus(els.sliceModalStatus, "Starter slicing...", "ok");
           const jobId = await sliceFileById(id, profiles);
-          try {
-            await loadFiles();
-          } catch (_err) {
-            // Polling loop retries status refresh if this immediate update fails.
-          }
-          showStatus(els.sliceModalStatus, "Slicing startet. Vent mens filen behandles...", "ok");
-          if (els.sliceModalStartBtn) {
-            els.sliceModalStartBtn.textContent = "Slicer...";
-            els.sliceModalStartBtn.disabled = true;
+          updateFileStatus({id, slice_status:"queued", slice_job_id:jobId, slice_error:"", slice_progress:{}});
+          if (token !== state.sliceResultFetchToken || state.currentSliceFileId !== id) {
+            syncThumbPoller(0);
+            return;
           }
           keepWatching = true;
           startSliceResultWatch(id, jobId);
         } catch (err) {
+          if (token !== state.sliceResultFetchToken || state.currentSliceFileId !== id) return;
           stopSliceResultWatch();
           showStatus(els.sliceModalStatus, err.message || "Kunne ikke starte slicing", "error");
         } finally {
-          if (!keepWatching) {
+          if (!keepWatching && state.currentSliceFileId === id && !state.sliceResultWatchSourceId) {
             resetSliceModalStartButtonIdle();
           }
         }

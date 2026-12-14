@@ -123,6 +123,7 @@
 
         <div class="library-section-head" id="foldersHeading">
           <h2>Mapper</h2><span class="section-count" id="folderCount"></span>
+          <button type="button" class="btn small hidden" id="recentFilesToggle" aria-pressed="false" aria-controls="fileGrid">Seneste filer</button>
         </div>
         <div id="folderList" class="folder-browser"></div>
 
@@ -1227,7 +1228,7 @@
               <div class="slice-modal-field">
                 <label for="sliceNozzleLeftDiameterSelect">Diameter</label>
                 <select id="sliceNozzleLeftDiameterSelect" class="select">
-                  <option value="">Auto / fra profil</option>
+                  <option value="" title="Auto / fra profil">Auto</option>
                   <option value="0.2">0.2 mm</option>
                   <option value="0.4">0.4 mm</option>
                   <option value="0.6">0.6 mm</option>
@@ -1238,7 +1239,7 @@
               <div class="slice-modal-field">
                 <label for="sliceNozzleLeftFlowSelect">Flow</label>
                 <select id="sliceNozzleLeftFlowSelect" class="select">
-                  <option value="">Auto / fra profil</option>
+                  <option value="" title="Auto / fra profil">Auto</option>
                   <option value="standard">Standard</option>
                   <option value="high_flow">High Flow</option>
                   <option value="e3d_high_flow">E3D High Flow</option>
@@ -1253,7 +1254,7 @@
               <div class="slice-modal-field">
                 <label for="sliceNozzleRightDiameterSelect">Diameter</label>
                 <select id="sliceNozzleRightDiameterSelect" class="select">
-                  <option value="">Auto / fra profil</option>
+                  <option value="" title="Auto / fra profil">Auto</option>
                   <option value="0.2">0.2 mm</option>
                   <option value="0.4">0.4 mm</option>
                   <option value="0.6">0.6 mm</option>
@@ -1264,7 +1265,7 @@
               <div class="slice-modal-field">
                 <label for="sliceNozzleRightFlowSelect">Flow</label>
                 <select id="sliceNozzleRightFlowSelect" class="select">
-                  <option value="">Auto / fra profil</option>
+                  <option value="" title="Auto / fra profil">Auto</option>
                   <option value="standard">Standard</option>
                   <option value="high_flow">High Flow</option>
                   <option value="e3d_high_flow">E3D High Flow</option>
@@ -1477,6 +1478,14 @@
 
     <div class="slice-studio-footer">
       <div id="sliceModalStatus" class="status hidden" role="status"></div>
+      <div id="sliceProgress" class="slice-progress hidden">
+        <div class="slice-progress-label">
+          <span id="sliceProgressStage" role="status"></span>
+          <span id="sliceProgressLayers"></span>
+          <strong id="sliceProgressPercent"></strong>
+        </div>
+        <progress id="sliceProgressBar" max="100" aria-label="Slicing"></progress>
+      </div>
       <button id="sliceModalCancelBtn" class="btn" type="button">Luk</button>
       <button id="sliceModalStartBtn" class="btn primary" type="button" disabled>Slice plade</button>
     </div>

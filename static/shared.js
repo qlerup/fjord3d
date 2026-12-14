@@ -147,6 +147,7 @@
 
   function renderFiles() {
     if (!els.shareFileGrid) return;
+    syncThumbPoller();
     if (!state.files.length) {
       els.shareFileGrid.innerHTML = `<div class="panel"><p class="hint">Ingen filer i delingen endnu.</p></div>`;
       return;
@@ -162,7 +163,7 @@
         if (note) metaParts.push(note);
         metaParts.push(`Antal: ${Number(file.quantity || 1)}`);
         return `
-          <article class="file-card">
+          <article class="file-card" data-file-id="${id}">
             <div class="file-preview">${fileTypeBadgeHtml(file)}${filePreviewHtml(file)}</div>
             <div class="file-body">
               <div class="file-name">${esc(displayName)}</div>
@@ -176,31 +177,56 @@
         `;
       })
       .join("");
-    syncThumbPoller();
   }
 
-  function hasPendingThumbs() {
-    return state.files.some((f) => {
-      if (!f || !f.is_3d) return false;
-      if (f.thumb_url) return false;
-      const status = String(f.thumb_status || "").toLowerCase();
-      return status === "queued" || status === "processing" || status === "" || status === "none";
-    });
+  function pendingThumbs() {
+    return state.files.filter(f => f.thumb_supported && !f.thumb_url && ["queued", "processing"].includes(f.thumb_status));
   }
 
   function syncThumbPoller() {
-    const needPoll = hasPendingThumbs();
-    if (needPoll && !state.thumbPollTimer) {
-      state.thumbPollTimer = window.setInterval(() => {
-        loadFiles().catch(() => {});
-      }, 5000);
-      return;
-    }
-    if (!needPoll && state.thumbPollTimer) {
-      window.clearInterval(state.thumbPollTimer);
-      state.thumbPollTimer = null;
+    clearTimeout(state.thumbPollTimer);
+    if (!document.hidden && !state.polling && pendingThumbs().length) {
+      state.thumbPollTimer = setTimeout(pollThumbnails, 5000);
     }
   }
+
+  async function pollThumbnails() {
+    const files = state.files;
+    const pending = pendingThumbs();
+    state.polling = true;
+    try {
+      for (let i = 0; i < pending.length; i += 200) {
+        const batch = pending.slice(i, i + 200);
+        const data = await api("/api/share/" + encodeURIComponent(token) + "/thumbnails", {
+          method:"POST", body:{file_ids:batch.map(f => f.id)}, signal:AbortSignal.timeout?.(15000)
+        });
+        if (state.files !== files) return;
+        const updates = new Map(data.items.map(f => [f.id, f]));
+        for (const file of batch) {
+          const status = updates.get(file.id);
+          const card = els.shareFileGrid.querySelector('[data-file-id="' + file.id + '"]');
+          if (!status) {
+            card?.remove();
+            files.splice(files.indexOf(file), 1);
+            continue;
+          }
+          Object.assign(file, status);
+          if (card && file.thumb_url) card.querySelector(".file-preview").innerHTML = fileTypeBadgeHtml(file) + filePreviewHtml(file);
+        }
+      }
+    } catch (err) {
+      if ([401,403].includes(err.status) && state.files === files) {
+        state.files = [];
+        renderFiles();
+        showStatus(els.shareAuthStatus, err.message, "error");
+      }
+    } finally {
+      state.polling = false;
+      syncThumbPoller();
+    }
+  }
+
+  document.addEventListener("visibilitychange", syncThumbPoller);
 
   async function loadFiles() {
     const data = await api(`/api/share/${encodeURIComponent(token)}/files`);

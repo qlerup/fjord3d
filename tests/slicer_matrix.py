@@ -61,8 +61,7 @@ def run(app, machines, model, sizes, side="", flow="", geometry=None, overrides=
             patch.object(app, "_start_slice_worker_if_needed"):
         response = app.app.make_response(app.api_file_slice.__wrapped__(uid))
         assert response.status_code == 200 and response.get_json()["queued"], response.get_json()
-    app._process_slice_job_payload(app.SLICE_QUEUE.get_nowait())
-    app.SLICE_QUEUE.task_done()
+    app._process_slice_job_payload(app._next_slice_job())
     with app.app.test_request_context(), patch.object(app, "current_user", admin):
         result = app.api_file_slice_result.__wrapped__(uid).get_json()
         assert result["source"]["slice_status"] == "ready", result["source"]
