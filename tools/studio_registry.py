@@ -81,6 +81,9 @@ def generate(preset, config):
             continue
         category = re.search(r'def->category\s*=\s*L\("([^"]+)"', block)
         entry = dict(kind=kind, category=category[1] if category else "Other")
+        label = re.search(r'def->label\s*=\s*L\("([^"]+)"', block)
+        if label:
+            entry["label"] = label[1]
         for bound, number in re.findall(r'def->(min|max)\s*=\s*(-?[\d.]+)', block):
             entry[bound] = float(number)
         if kind == "Enum":

@@ -40,6 +40,29 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 .slice-preview-canvas-wrap {position:relative; min-height:0; min-width:0}
 .slice-preview-canvas {display:block; position:absolute; inset:0; width:100%; height:100%; touch-action:none; cursor:grab}
 .slice-preview-canvas:active {cursor:grabbing}
+.slice-model-loading {
+  position:absolute; inset:0; z-index:2;
+  width:max-content; max-width:calc(100% - 24px); height:max-content; margin:auto;
+  display:flex; align-items:center; gap:10px; padding:10px 15px;
+  border:1px solid #536071; border-radius:9px; background:#262c36; color:#f4f6fb;
+  box-shadow:0 6px 18px #13171d80; font-size:14px; font-weight:600; pointer-events:none;
+  animation:slice-model-loading-drop 580ms both;
+}
+.slice-model-loading-spinner {
+  flex:none; width:15px; height:15px; border:2px solid #718096;
+  border-top-color:var(--orange); border-radius:50%;
+  animation:slice-model-loading-spin 740ms linear infinite;
+}
+@keyframes slice-model-loading-drop {
+  0% {transform:translateY(-42px); opacity:0; animation-timing-function:ease-in}
+  52% {transform:translateY(0); opacity:1; animation-timing-function:ease-out}
+  72% {transform:translateY(-9px); animation-timing-function:ease-in}
+  90%, 100% {transform:translateY(0)}
+}
+@keyframes slice-model-loading-spin {to {transform:rotate(360deg)}}
+@media (prefers-reduced-motion: reduce) {
+  .slice-model-loading,.slice-model-loading-spinner {animation:none}
+}
 .stage-machine {
   pointer-events:none; position:absolute; left:22px; top:22px; gap:9px;
   z-index:1; font-size:13px; font-weight:550; color:#e4e9f1;

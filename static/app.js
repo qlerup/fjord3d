@@ -380,6 +380,7 @@
     slicePrintProfileSelect: document.getElementById("slicePrintProfileSelect"),
     sliceFilamentProfileSelect: document.getElementById("sliceFilamentProfileSelect"),
     slicePreviewCanvas: document.getElementById("slicePreviewCanvas"),
+    sliceModelLoading: document.getElementById("sliceModelLoading"),
     slicePreviewBed: document.getElementById("slicePreviewBed"),
     slicePreviewFootprint: document.getElementById("slicePreviewFootprint"),
     slicePreviewHeight: document.getElementById("slicePreviewHeight"),
@@ -5080,7 +5081,7 @@
       painted = {};
       resetObjects();
       clearSliceResultBox();
-      loadSlicePreviewModel(fileById(state.currentSliceFileId)).catch(err => showStatus(els.sliceModalStatus,err.message,"error"));
+      loadSlicePreviewModel(fileById(state.currentSliceFileId));
     };
     const custom = plateEl("customProfile");
     const storage = () => "fjord3d:profiles:"+state.username;
@@ -5490,6 +5491,11 @@
     let down, stroke;
     const canvas=els.slicePreviewCanvas;
     canvas.addEventListener("pointerdown", e => {
+      const preview = state.slicePreview;
+      if (preview?.modelDropOffset != null) {
+        preview.modelDropOffset = null;
+        renderSlicePreview();
+      }
       down = null;
       if (!painting() || e.button!==0) return;
       if (plateEl("paintBrush").value!=="brush") { down=[e.clientX,e.clientY]; return; }
@@ -9062,8 +9068,8 @@
       const canonical = canonicalSliceProcessKey(key);
       if (activeTab === "registry") {
         const spec = state.sliceRegistry[key];
-        const label = spec.native;
-        return {key, label, labelLower: label, category: {tab: "registry", section: spec.category}};
+        const label = spec.label || sliceProcessSettingLabel(spec.native);
+        return {key, label, labelLower: label.toLowerCase(), category: {tab: "registry", section: spec.category}};
       }
       let category = sliceProcessSettingCategory(key);
       if (activeTab === "support" && canonical === "top_z_distance" && raftLayersEnabled) {
@@ -9084,6 +9090,7 @@
       if (activeTab !== "registry" && !shouldRenderSliceProcessSettingEntry(entry, base, overrides)) return false;
       if (!search) return true;
       if (entry.key.toLowerCase().includes(search)) return true;
+      if (state.sliceRegistry?.[entry.key]?.native?.includes(search)) return true;
       if (entry.labelLower.includes(search)) return true;
       if (String(entry.category.section || "").toLowerCase().includes(search)) return true;
       return false;
@@ -9733,7 +9740,43 @@
     const preview = state.slicePreview;
     if (!preview || !preview.renderer || !preview.scene || !preview.camera) return;
     syncSliceRotateAxisArrowsToGizmoScale(preview);
-    preview.renderer.render(preview.scene, preview.camera);
+    const model = preview.modelGroup;
+    if (!model || !preview.modelDropOffset) {
+      preview.renderer.render(preview.scene, preview.camera);
+      return;
+    }
+    // Keep the landing motion out of the model's dimensions, placement and raycasts.
+    const settledZ = model.position.z;
+    model.position.z += preview.modelDropOffset;
+    try {
+      preview.renderer.render(preview.scene, preview.camera);
+    } finally {
+      model.position.z = settledZ;
+      model.updateMatrixWorld(true);
+    }
+  }
+
+  function animateSliceModelLanding(preview, model, loadToken) {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const height = Math.min(42, Math.max(12, preview.halfBase * 0.18));
+    const start = performance.now();
+    preview.modelDropOffset = height;
+    const frame = (now) => {
+      if (loadToken !== state.slicePreviewLoadToken || preview.modelGroup !== model || preview.modelDropOffset == null) return;
+      const elapsed = now - start;
+      if (elapsed < 340) {
+        preview.modelDropOffset = height * (1 - (elapsed / 340) ** 2);
+      } else if (elapsed < 690) {
+        const secondBounce = elapsed >= 565;
+        const progress = secondBounce ? (elapsed - 565) / 125 : (elapsed - 340) / 225;
+        preview.modelDropOffset = height * (secondBounce ? 0.05 : 0.21) * 4 * progress * (1 - progress);
+      } else {
+        preview.modelDropOffset = null;
+      }
+      renderSlicePreview();
+      if (elapsed < 690) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
   }
 
   // Use the same scoped status snapshots as the library, including for cancellation.
@@ -10422,6 +10465,8 @@
     if (!els.slicePreviewCanvas) return null;
 
     const modules = await ensureThreeModules();
+    if (state.slicePreview) return state.slicePreview;
+    if (!state.currentSliceFileId) return null;
     const { THREE, OrbitControls, TransformControls } = modules;
     const canvas = els.slicePreviewCanvas;
 
@@ -10554,6 +10599,7 @@
       bedOutline,
       axisGrid,
       modelGroup: null,
+      modelDropOffset: null,
       rotateAxisArrowGroup: null,
       rotateAxisArrowUsesGizmoScale: false,
       rotateAxisArrowWorldPos: null,
@@ -10588,6 +10634,7 @@
     updateSliceTransformControlsAttachment();
     resizeSlicePreview(preview);
     updateSlicePreviewCursor(preview);
+    refreshSlicePreviewBedFromSelection();
     return preview;
   }
 
@@ -10748,14 +10795,39 @@
   }
 
   async function loadSlicePreviewModel(file) {
-    const preview = await ensureSlicePreviewRenderer();
-    if (!preview || !file) return;
+    if (!els.slicePreviewCanvas || !file) return;
+    const loadToken = ++state.slicePreviewLoadToken;
+    els.sliceModelLoading.classList.remove("hidden");
+    els.slicePreviewCanvas.setAttribute("aria-busy", "true");
+    setSlicePreviewFootprint("Model · Indlæser model...");
+    setSlicePreviewHeight("Model Z: Indlæser model...");
+    try {
+      const preview = await ensureSlicePreviewRenderer();
+      if (!preview || loadToken !== state.slicePreviewLoadToken) return;
+      await loadSlicePreviewGeometry(preview, file, loadToken);
+    } catch (err) {
+      if (loadToken !== state.slicePreviewLoadToken) return;
+      const message = err?.message || String(err);
+      setSlicePreviewFootprint(`Model · Preview fejl (${message})`, "error");
+      setSlicePreviewHeight(`Model Z: Preview fejl (${message})`, "error");
+    } finally {
+      if (loadToken === state.slicePreviewLoadToken) resetSliceModelLoading();
+    }
+  }
 
+  function resetSliceModelLoading() {
+    els.sliceModelLoading.classList.add("hidden");
+    els.slicePreviewCanvas.removeAttribute("aria-busy");
+  }
+
+  async function loadSlicePreviewGeometry(preview, file, loadToken) {
     if (preview.modelGroup) {
       clearSliceRotateAxisArrows(preview);
       preview.scene.remove(preview.modelGroup);
       disposeSlicePreviewObject(preview.modelGroup);
       preview.modelGroup = null;
+      preview.modelDropOffset = null;
+      renderSlicePreview();
     }
 
     const ext = String(file.ext || "").toLowerCase();
@@ -10767,13 +10839,9 @@
       return;
     }
 
-    state.slicePreviewLoadToken += 1;
-    const loadToken = state.slicePreviewLoadToken;
     const modules = await ensureThreeModules();
     const { THREE, STLLoader } = modules;
-
-    setSlicePreviewFootprint("Model · Indlæser model...");
-    setSlicePreviewHeight("Model Z: Indlæser model...");
+    if (loadToken !== state.slicePreviewLoadToken) return;
 
     const loader = new STLLoader();
     const geometry = await (async () => {
@@ -10818,19 +10886,13 @@
     modelGroup.userData.sliceContactOutlier = !!contact.hasOutlier;
     preview.scene.add(modelGroup);
     preview.modelGroup = modelGroup;
+    animateSliceModelLanding(preview, modelGroup, loadToken);
     redrawPaint();
     rebuildSliceRotateAxisArrows(preview);
     updateSliceTransformControlsAttachment();
 
     setSliceModalRotation(currentSliceRotation());
     setSliceModalLiftMm(currentSliceLiftMm());
-  }
-
-  async function setupSliceModalPreview(file) {
-    if (!els.slicePreviewCanvas) return;
-    await ensureSlicePreviewRenderer();
-    refreshSlicePreviewBedFromSelection();
-    await loadSlicePreviewModel(file);
   }
 
   async function loadSliceProfiles(force = false, keepSelection = false) {
@@ -11106,6 +11168,7 @@
     stopSliceResultWatch();
     clearSliceResultBox();
     state.slicePreviewLoadToken += 1;
+    resetSliceModelLoading();
     clearSlicePreview();
     state.currentSliceFileId = 0;
     state.sliceProcessSettingsBase = {};
@@ -11289,8 +11352,7 @@
       els.sliceProcessSettingsSearchInput.value = "";
     }
     updateSliceSupportControlsUi();
-    setSlicePreviewFootprint("Model · Klargør preview...");
-    setSlicePreviewHeight("Model Z: Klargør preview...");
+    loadSlicePreviewModel(file);
     if (els.sliceModalStartBtn) {
       els.sliceModalStartBtn.textContent = "Slice plade";
       els.sliceModalStartBtn.disabled = true;
@@ -11386,10 +11448,6 @@
 
     if (Number(file.id) !== state.currentSliceFileId) return;
     if (isSlicePending(file)) startSliceResultWatch(file.id, file.slice_job_id);
-    setupSliceModalPreview(file).catch((err) => {
-      setSlicePreviewFootprint(`Model · Preview fejl (${String((err && err.message) || err || "ukendt")})`, "error");
-      setSlicePreviewHeight(`Model Z: Preview fejl (${String((err && err.message) || err || "ukendt")})`, "error");
-    });
   }
 
   function selectedSliceProfiles() {

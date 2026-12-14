@@ -18617,6 +18617,8 @@ def api_slice_process_settings():
             "inherits_chain": [],
             "catalog_settings_count": len(catalog_settings),
             "resolved_settings_count": 0,
+            "studio_version": slicer_options.STUDIO["version"],
+            "registry": slicer_options.registry_fields(),
         })
 
     settings, setting_options, inherits_chain = _resolve_effective_process_profile_settings(

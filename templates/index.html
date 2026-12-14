@@ -1450,6 +1450,10 @@
           <div class="slice-preview-canvas-wrap">
             <div class="stage-machine"><span class="stage-plate" id="stagePlate">01</span><span id="stageMachine"></span></div>
             <canvas id="slicePreviewCanvas" class="slice-preview-canvas" aria-label="Printplade preview"></canvas>
+            <div id="sliceModelLoading" class="slice-model-loading hidden" role="status">
+              <span class="slice-model-loading-spinner" aria-hidden="true"></span>
+              <span>Indlæser model…</span>
+            </div>
 
             <div id="sliceResultBox" class="slice-result-box hidden" aria-live="polite">
               <button type="button" id="resultFold" aria-expanded="true" aria-controls="sliceResultBox" title="Vis eller skjul resultat">{{ icon("layers") }} Printfil</button>
