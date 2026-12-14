@@ -38,6 +38,10 @@ jobs:
           python -m pip install playwright
           python -m playwright install --with-deps chromium
           python tests/slicer_browser.py fjord3d:regression
+      - name: Check the isolated Studio panel with networking disabled
+        run: |
+          docker build --target cloud-studio --tag fjord3d:studio-test .
+          python tests/slicer_studio.py fjord3d:regression fjord3d:studio-test
       - name: Report new upstream release
         if: github.event_name == 'schedule'
         env:

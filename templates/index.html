@@ -3,6 +3,7 @@
 {% block head %}
   <link rel="stylesheet" href="{{ url_for('static', filename='library.css', v=app_build) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='studio.css', v=app_build) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='slice-workspace.css', v=app_build) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='filaments.css', v=app_build) }}">
 {% endblock %}
 {% block body %}
@@ -94,6 +95,9 @@
             <p class="hint" id="libraryMeta"></p>
           </div>
           <div class="mapper-current-actions">
+            {% if current_user.is_admin %}
+            <button type="button" class="btn" id="openSlicerPicker" title="Indlæs model i sliceren" aria-label="Indlæs model i sliceren">{{ icon("layers") }}<span>Slicer</span></button>
+            {% endif %}
             <span id="mapperSelectSummary" class="mapper-select-summary hidden" aria-live="polite"></span>
             <button id="mapperDesktopUploadBtn" class="btn primary mapper-desktop-upload-btn" type="button">{{ icon("upload") }} Upload</button>
             <button id="mapperAddLinkBtn" class="btn" type="button" title="Tilføj link" aria-label="Tilføj link">{{ icon("link") }} <span>Tilføj link</span></button>
@@ -1180,6 +1184,73 @@
     </section>
   </div>
 </dialog>
+{% include 'slice-workspace.html' %}
+<dialog id="studioConsole" class="studio-dialog" aria-labelledby="studioTitle">
+  <header>
+    <h2 id="studioTitle">{{ icon("printer") }} Bambu Cloud</h2>
+    <span id="studioSelection" data-i18n-ignore></span>
+    <button class="btn small" id="studioExpand" type="button" hidden>Vis hele panelet</button>
+    <button class="btn small" id="studioZoom" type="button" aria-pressed="false">1:1</button>
+    <button class="btn small" id="studioHide" type="button">Skjul</button>
+    <button class="icon-btn" id="studioEnd" type="button" title="Afslut Bambu-session" aria-label="Afslut Bambu-session">{{ icon("x") }}</button>
+  </header>
+  <div id="studioDisplay">
+    <canvas id="studioScreen" width="1280" height="900" aria-label="Bambu Studio på serveren" tabindex="0"></canvas>
+    <div id="studioNotice" role="status"></div>
+    <div id="studioSetup" hidden>
+      {{ icon("printer") }}
+      <h3>Forbind til Bambu Cloud</h3>
+      <p class="hint">Fjord3D henter Bambus netværksplugin i en midlertidig session på serveren. Log ind, så du kan kontrollere printer, plade og filamenter, før du godkender printet.</p>
+      <button id="studioConnect" type="button" class="btn primary">Forbind Bambu</button>
+    </div>
+  </div>
+  <footer>
+    <div class="hint" id="studioInstructions" role="status">Vælg Device for at se eller stoppe et print. Afvent overførslen, før du lukker.</div>
+    <button type="button" class="btn small" id="studioRead" disabled>Hent K-værdier</button>
+    <button type="button" class="btn primary" id="studioNext" hidden>Fortsæt</button>
+    <button type="button" class="btn small" id="studioReturn" hidden>Tilbage</button>
+    <button type="button" class="btn small" id="studioKeys">Tastatur</button>
+    <input id="studioType" type="password" autocomplete="off" aria-label="Skriv i det valgte felt i Bambu-panelet" autocorrect="off" autocapitalize="off">
+  </footer>
+</dialog>
+<dialog id="studioReview" class="studio-dialog" aria-labelledby="studioReviewTitle">
+  <header>
+    <h2 id="studioReviewTitle">{{ icon("printer") }} K-værdier fra Bambu</h2>
+    <button class="icon-btn" type="button" id="studioReviewClose" aria-label="Luk">{{ icon("x") }}</button>
+  </header>
+  <div class="review-body">
+    <div class="hint">Kontrollér printer, dyse og diameter. Tabellen gemmes på din konto uden at ændre filamentprofilerne.</div>
+    <div class="review-fields">
+      <label>Printer
+        <input id="studioDevice" class="input" maxlength="96" required list="studioDevices" autocomplete="off" placeholder="Printernavn">
+        <datalist id="studioDevices" data-i18n-ignore></datalist>
+      </label>
+      <label>Dyse
+        <select id="studioSide" class="select" required>
+          <option value="">Vælg dyse</option>
+          <option value="left">Venstre</option>
+          <option value="right">Højre</option>
+          <option value="single">Enkelt</option>
+          <option value="all">Alle positioner</option>
+          {% for n in range(1,10) %}<option value="{{ n }}">Dyse {{ n }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Diameter
+        <select id="studioDiameter" class="select" required>
+          <option value="">Vælg mm</option>
+          {% for n in ['0.2','0.4','0.6','0.8'] %}<option value="{{ n }}">{{ n }} mm</option>{% endfor %}
+        </select>
+      </label>
+    </div>
+    <div id="studioComparison" class="hint" hidden></div>
+    <div class="calibration-rows" id="studioRows"></div>
+    <div class="hint" id="studioSaveStatus" role="status"></div>
+  </div>
+  <footer>
+    <button type="button" class="btn" id="studioBack">Tilbage</button>
+    <button type="button" class="btn primary" id="studioSave">Gem i Fjord3D</button>
+  </footer>
+</dialog>
 <div id="sliceModal" class="modal slice-studio-modal hidden" role="dialog" aria-modal="true" aria-labelledby="sliceModalFileName">
   <div class="modal-backdrop"></div>
   <div class="modal-card slice-modal-card">
@@ -1189,6 +1260,7 @@
         <span class="studio-name">{{ icon("layers") }} Slicer</span>
         <span id="sliceModalFileName" data-i18n-ignore></span>
       </div>
+      <button id="sliceLoadModel" type="button" aria-label="Indlæs model" title="Indlæs model">{{ icon("upload") }}<span>Indlæs model</span></button>
       <button id="showProcess" type="button" title="Skift printprofil">
         {{ icon("settings") }} <span id="activeProcess"></span>
       </button>
@@ -1275,6 +1347,18 @@
               </div>
             </div>
           </div>
+          <div id="h3cRoles" class="hidden">
+            <div class="h3c-primary">
+              <label for="h3cPrimaryNozzle">Primær</label>
+              <select id="h3cPrimaryNozzle" class="select"></select>
+            </div>
+            <div id="h3cMaterial"></div>
+            <div id="h3cFeatures"></div>
+            <label class="h3c-support"><input type="checkbox" id="h3cSupportEnabled"> Aktivér support</label>
+            <p class="hint" id="h3cSupportNotice" hidden>Support er slået fra. Valget af støttedyser bruges først, når du aktiverer support.</p>
+            <p class="hint">Top og bund omfatter også massivt fyld. Kontaktlag følger support, indtil du vælger en anden dyse.</p>
+            <p id="h3cMessage" class="hint" role="status" hidden></p>
+          </div>
           <div id="nozzleRack" class="plate-controls hidden"></div>
           <div id="nozzleFlowNote" class="hint hidden" role="status">Flowtypen følger den valgte filamentprofil.</div>
           <div class="hint">Profilerne følger den valgte diameter.</div>
@@ -1284,7 +1368,7 @@
           <div class="slice-studio-card-title">{{ icon("layers") }} Filamenter
             <button type="button" id="editFilaments" class="btn small">Bibliotek</button>
           </div>
-          <div class="material-primary">
+          <div class="material-primary" id="primaryMaterial">
             <label id="plateFirstColor" title="Farve til filament 1">
               <span class="sr-only">Farve til filament 1</span><input type="color" value="#ff6832">
             </label>
@@ -1339,6 +1423,19 @@
           </div>
         </section>
         <section class="workspace-panel hidden" role="tabpanel" aria-labelledby="tab-objects-workspace" id="objects-workspace">
+          {% include 'slice-cut.html' %}
+          <section class="slice-studio-card" id="plateTreeBox">
+            <div class="slice-studio-card-title">{{ icon("layers") }} Plader og objekter
+              <button type="button" class="btn small" id="treeAdd">{{ icon("plus") }} Indlæs model</button>
+            </div>
+            <div id="plateTree"></div>
+            <div class="tree-actions">
+              <select id="movePartTo" class="select" aria-label="Flyt valgt del til plade"></select>
+              <button id="arrangeParts" type="button" class="btn small">Arrangér</button>
+              <button id="removePart" type="button" class="btn small">Fjern del</button>
+            </div>
+            <p class="hint" id="partsHint">Vælg en del for at flytte, skalere eller skære den. Fjernelse påvirker kun pladen.</p>
+          </section>
           <div class="slice-studio-card">
           <details id="sliceGeometry" open>
             <summary>Flyt, skalér og spejl</summary>
@@ -1355,7 +1452,7 @@
           </details>
           </div>
           <div class="slice-studio-card">
-          <details id="objectBox" class="plate-controls"><summary>Objekter på pladen</summary>
+          <details id="objectBox" class="plate-controls"><summary>Avanceret objektliste</summary>
             <label><input type="checkbox" id="useObjects"> Brug objektliste i stedet for farvemaling og opgaver</label>
             <label>Enkelt filament<select id="objectSide" class="select"><option value="left">Venstre dyse</option><option value="right">Højre dyse</option></select></label>
             <label><input type="checkbox" id="manualObjects"> Manuel placering fra pladens midte i mm</label>
@@ -1366,6 +1463,7 @@
           </div>
         </section>
         <section class="workspace-panel hidden" role="tabpanel" aria-labelledby="tab-printer-workspace" id="printer-workspace">
+          {% include 'slice-cloud.html' %}
           <div class="slice-studio-card">
           <details class="plate-controls" id="lanBox"><summary>Printer på LAN</summary>
             <select class="select" id="lanSerial"></select>
@@ -1416,7 +1514,7 @@
       <section class="slice-studio-stage">
         <div class="slice-stage-toolbar" role="toolbar" aria-label="Slicer værktøjer">
           <div class="slice-stage-tool-strip">
-            {% for tool, glyph, label in [('View','orbit','Kamera'),('Rotate','rotate','Rotér'),('Move','move','Flyt'),('Scale','scale','Skalér'),('Mirror','mirror','Spejl'),('Fit','fit','Vis plade')] %}
+            {% for tool, glyph, label in [('View','orbit','Kamera'),('Rotate','rotate','Rotér'),('Move','move','Flyt'),('Scale','scale','Skalér'),('Mirror','mirror','Spejl'),('Cut','cut','Skær'),('Fit','fit','Vis plade')] %}
             <button id="sliceTool{{ tool }}Btn" type="button" class="slice-stage-tool-btn" title="{{ label }}" aria-label="{{ label }}">
               {{ icon(glyph) }}<span>{{ label }}</span>
             </button>
@@ -1448,6 +1546,13 @@
         </div>
         <div class="slice-preview-wrap">
           <div class="slice-preview-canvas-wrap">
+            <div class="plate-navigator">
+              <nav id="workPlates" aria-label="Printplader"></nav>
+              <button type="button" id="addWorkPlate" title="Tilføj plade" aria-label="Tilføj plade">{{ icon("plus") }}</button>
+              <button type="button" id="allWorkPlates" title="Vis alle plader" aria-label="Vis alle plader" hidden>{{ icon("library") }}</button>
+            </div>
+            <button id="emptyPlateLoad" type="button" hidden>{{ icon("upload") }} Indlæs model</button>
+            <div id="sliceDropOverlay" class="hidden">{{ icon("upload") }}<strong>Slip modeller her</strong><small id="sliceDropDest"></small></div>
             <div class="stage-machine"><span class="stage-plate" id="stagePlate">01</span><span id="stageMachine"></span></div>
             <canvas id="slicePreviewCanvas" class="slice-preview-canvas" aria-label="Printplade preview"></canvas>
             <div id="sliceModelLoading" class="slice-model-loading hidden" role="status">
@@ -1467,6 +1572,7 @@
               <div class="slice-result-actions">
                 <button id="openLayers" class="btn small" type="button">Vis lag</button>
                 <a id="sliceResultDownloadLink" class="btn small" href="#" target="_blank" rel="noopener">{{ icon("download") }} Hent .gcode.3mf</a>
+                <button id="resultCloud" class="btn small primary" type="button">{{ icon("wifi") }} Cloudprint…</button>
               </div>
             </div>
           </div>
@@ -1819,8 +1925,11 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="https://cdn.jsdelivr.net/npm/tus-js-client@4.2.3/dist/tus.min.js" crossorigin="anonymous"></script>
+<script src="{{ url_for('static', filename='vendor/tus.min.js', v=app_build) if local_tus else 'https://cdn.jsdelivr.net/npm/tus-js-client@4.2.3/dist/tus.min.js' }}" crossorigin="anonymous"></script>
 <script type="module" src="https://unpkg.com/@google/model-viewer@4.3.1/dist/model-viewer.min.js" integrity="sha384-cprcVQt7wbUl0xngF3PGP6yBB7n4/t+4AoAMG9biiMCGFiWOdzUH10Ie2COTqFNW" crossorigin="anonymous"></script>
 <script src="{{ url_for('static', filename='filaments.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='slice-workspace.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='slice-cut.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='slice-cloud.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='app.js', v=app_build) }}"></script>
 {% endblock %}

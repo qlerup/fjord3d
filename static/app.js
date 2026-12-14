@@ -2292,9 +2292,15 @@
   );
   const SLICER_PLATE_MODEL_ALIASES = Object.freeze({
     "bambu-a1-mini": ["a1m", "a1-mini", "a1mini"],
-    "bambu-a1": ["a1"],
-    "bambu-p1s": ["p1s", "p1", "o1s"],
-    "bambu-p1p": ["p1p", "p1", "o1s"],
+    "bambu-a1": ["x1"],
+    "bambu-a2l": ["a2l", "h2c"],
+    "bambu-p1s": ["p1s", "x1"],
+    "bambu-p1p": ["p1p", "x1"],
+    "bambu-p2s": ["p2s", "x1"],
+    "bambu-p3c": ["p3c", "x1"],
+    "bambu-x2d": ["x2d", "x1"],
+    "bambu-h2s": ["h2s", "o1s"],
+    "bambu-h3c": ["h3c"],
     "bambu-x1": ["x1"],
     "bambu-x1-carbon": ["x1c", "x1-carbon", "x1"],
     "bambu-x1e": ["x1e", "x1"],
@@ -5078,6 +5084,11 @@
       renderPlate();
     };
     plateEl("sourcePlate").onchange = () => {
+      cutTool?.close();
+      if (workPlate?.focus) {
+        workPlate.focus.source=sourceNumber();
+        workPlate.result=null;
+      }
       painted = {};
       resetObjects();
       clearSliceResultBox();
@@ -5098,8 +5109,8 @@
         const map = saved(), p = selectedSliceProfiles();
         if (map.has(name) && !confirm("Erstat "+name+"?")) return;
         map.set(name,{printer:p.printer_profile,process:p.print_profile,settings:p.process_overrides,
-          rows:[{profile:p.filament_profile,color:plateEl("plateFirstColor").querySelector("input").value},
-            ...plateExtras.map(({profile,diameter,color,flow})=>({profile,diameter,color,flow}))],
+          rows:[primaryRow(),...plateExtras.map(({profile,diameter,color,flow,slot,linked})=>({profile,diameter,color,flow,slot,linked}))],
+          h3cSizes,
           paint:{}, mode:plateEl("plateMode").value, roles:plateChoices, controls:p});
         localStorage.setItem(storage(), JSON.stringify([...map]));
         refresh(map);
@@ -5115,7 +5126,12 @@
       refresh(map);
     };
   }
+  let cloudPanel;
   function bindPrinter() {
+    cloudPanel = window.initSliceCloud({
+      api, getFile:()=>Number(plateEl("openLayers").dataset.file),
+      profile:()=>state.sliceProfiles?.machines[els.slicePrinterSelect.value]
+    });
     const box=plateEl("lanBox"), picker=plateEl("lanSerial"), send=plateEl("lanSend");
     const mapping=plateEl("lanMapping"), message=plateEl("lanMessage");
     const file = () => Number(plateEl("openLayers").dataset.file);
@@ -5136,7 +5152,7 @@
       plateEl("lanSlots").textContent=status.slots.map(describe).join("\n") || "Ingen AMS-pladser registreret";
       send.disabled = !plan || !["IDLE","FINISH"].includes(status.state) || !!Number(status.error);
     }
-    const describe = s => "AMS "+s.unit+" · "+(s.slot+1)+" "+s.material+" "+s.color;
+    const describe = s => sliceTrayName(s)+" · "+s.material+" "+s.color;
     const visible = () => box.open && !els.sliceModal.classList.contains("hidden");
     async function monitor() {
       const token=++epoch;
@@ -5274,6 +5290,8 @@
     }
     if (project.rows.length) {
       plateExtras = project.rows.slice(1).map(row => ({...row, file_id:id}));
+      primarySlot = project.rows[0].slot || 1;
+      h3cSizes = project.h3cSizes || {};
       plateEl("plateFirstColor").querySelector("input").value = project.rows[0].color;
       plateEl("plateMode").value = saved?.mode || (Object.keys(painted).length ? "paint" : "roles");
       plateChoices = project.roles || {};
@@ -5293,7 +5311,8 @@
     const plate = currentPlate();
     if (!plate || plate.rows.length===1) return;
     const assignments = plate.rows.map((r,i) => ({
-      filament: i+1, tray: plateEl("ams"+i).value, profile:r.profile, color:r.color, diameter:r.diameter
+      filament: i+1, tray: plateEl("ams"+(plate.nozzle_slots ? plate.nozzle_slots[i]-1 : i)).value,
+      profile:r.profile, color:r.color, diameter:r.diameter
     }));
     const slots = assignments.map(a => a.tray).filter(Boolean);
     if (slots.length !== new Set(slots).size) throw new Error("Samme AMS-plads er valgt flere gange.");
@@ -5355,6 +5374,7 @@
     mesh.material.vertexColors = enabled;
     mesh.material.color.set(enabled ? 0xffffff : plateEl("plateFirstColor").querySelector("input").value);
     mesh.material.needsUpdate = true;
+    for (const other of preview.otherParts?.children || []) other.material.color.copy(mesh.material.color);
     renderSlicePreview();
   }
 
@@ -5410,17 +5430,264 @@
     redrawPaint();
   }
 
+  // A plate owns its print setup. Each printable instance owns a transform,
+  // even when several identical dowels refer to one library file.
+  let workPlates = [], workPlate = null, workId = 0, cutTool = null;
+  let workspaceReady = false, workspaceChanged = false;
+  function modelPart(file, original=null, name="") {
+    const id = ++workId;
+    return {id, group:original?.group || id, model:original?.model || file.filename.replace(/\.[^.]+$/,""),
+      file, name:name || file.filename, source:1, lock:true, rotation:{x:0,y:0,z:0},
+      geometry:{x:0,y:0,sx:100,sy:100,sz:100}};
+  }
+  function newWorkPlate() {
+    const plate={id:++workId,parts:[],focus:null};
+    workPlates.push(plate);
+    return plate;
+  }
+  function plateFile(id) {
+    for (const plate of workPlates) {
+      const match = plate.parts.find(part=>Number(part.file.id)===id);
+      if (match) return match.file;
+    }
+  }
+  function snapshotPlate() {
+    if (!workPlate) return;
+    if (workPlate.focus) Object.assign(workPlate.focus,{
+      geometry:geometrySettings(), rotation:currentSliceRotation(), lock:plateEl("geoLock").checked, source:sourceNumber()
+    });
+    workPlate.setup = {
+      printer:els.slicePrinterSelect.value, process:els.slicePrintProfileSelect.value, primary:primaryRow(),
+      base:state.sliceProcessSettingsBase, apiBase:state.sliceProcessSettingsBaseApi,
+      options:state.sliceProcessSettingsOptions, key:state.sliceProcessSettingsProfileKey,
+      settings:{...state.sliceProcessSettingsOverrides}, registry:state.sliceRegistry,
+      extras:plateExtras.map(row=>({...row})), choices:{...plateChoices}, sizes:{...h3cSizes},
+      mode:plateEl("plateMode").value, paint:painted, history:paintHistory, objects:objectRows,
+      use:plateEl("useObjects").checked, manual:plateEl("manualObjects").checked, side:plateEl("objectSide").value,
+      rightFlow:els.sliceNozzleRightFlowSelect.value, rightDiameter:els.sliceNozzleRightDiameterSelect.value,
+      ams:Array.from(plateEl("amsSlots").querySelectorAll("select"),e=>[e.id,e.value]),
+      bed:resolveSelectedSliceBedSize(), bedKey:resolveSelectedSlicePlateModelKey()
+    };
+  }
+  function restorePlate(setup) {
+    const part=workPlate.focus;
+    const multi=workPlate.parts.length>1;
+    const keep=setup===workPlate.setup;
+    const id=state.currentSliceFileId=Number(part?.file.id || 0);
+    renderPrinterModels(setup.printer);
+    applySlicePrintProfileFilterForSelectedPrinter(setup.process);
+    applySliceFilamentFilterForSelectedPrinter(setup.primary.profile);
+    updateSliceNozzleUiForSelectedPrinter();
+    resetObjects();
+    syncPrinterSizes(true);
+    els.sliceNozzleLeftFlowSelect.value=setup.primary.flow;
+    els.sliceNozzleRightFlowSelect.value=setup.rightFlow;
+    els.sliceNozzleRightDiameterSelect.value=setup.rightDiameter;
+    plateEl("plateFirstColor").querySelector("input").value=setup.primary.color;
+    primarySlot=setup.primary.slot;
+    plateExtras=setup.extras.map(r=>({...r,file_id:keep ? r.file_id : id}));
+    plateChoices={...setup.choices};
+    h3cSizes={...setup.sizes};
+    plateEl("plateMode").value=multi || !keep ? "roles" : setup.mode;
+    if (keep && !multi && setup.objects?.[0]?.file_id===id) {
+      objectRows=setup.objects;
+      painted=setup.paint;
+      paintHistory=setup.history;
+      plateEl("useObjects").checked=setup.use;
+      plateEl("manualObjects").checked=setup.manual;
+      plateEl("objectSide").value=setup.side;
+    }
+    plateEl("objectBox").parentElement.classList.toggle("hidden",multi);
+    state.sliceProcessSettingsLoadToken++;
+    state.sliceProcessSettingsBase=setup.base;
+    state.sliceProcessSettingsBaseApi=setup.apiBase;
+    state.sliceProcessSettingsOverrides={...setup.settings};
+    state.sliceProcessSettingsOptions=setup.options;
+    state.sliceProcessSettingsProfileKey=setup.key;
+    state.sliceRegistry=setup.registry;
+    renderSliceProcessSettingsList();
+    updateSliceSupportControlsUi();
+    if (setup.key!==sliceProcessSettingsProfileKey()) loadSliceProcessSettings(true).catch(e=>showStatus(els.sliceModalStatus,e.message,"error"));
+    resetGeometry();
+    if (part) {
+      plateEl("geoLock").checked=part.lock;
+      for (const axis of "XYZ") {
+        const val=part.geometry["s"+axis.toLowerCase()];
+        plateEl("geoS"+axis).value=Math.abs(val);
+        plateEl("geoM"+axis).checked=val<0;
+      }
+      plateEl("geoX").value=part.geometry.x;
+      plateEl("geoY").value=part.geometry.y;
+    }
+    setSliceModalRotation(part?.rotation || {x:0,y:0,z:0});
+    renderPlate();
+    for (const [key,value] of setup.ams) if (plateEl(key)) plateEl(key).value=value;
+    refreshSlicePreviewBedFromSelection();
+  }
+  function updateWorkTree() {
+    if (!workPlate) return;
+    window.renderSliceTree({plates:workPlates,active:workPlate,select:selectWorkPlate,remove:removeWorkPlate,uiIcon});
+    updateStudioHeader();
+  }
+  function configureSource(part) {
+    const file=part?.file, source=plateEl("sourcePlate");
+    const isProject=!!file && fileNormalizedExt(file)===".3mf";
+    plateEl("projectInfo").classList.toggle("hidden",!isProject);
+    source.replaceChildren(new Option("Plade "+(part?.source || 1),part?.source || 1));
+    if (isProject) {
+      api("/api/files/"+file.id+"/slice-preview/plates").then(({plates})=>{
+        if (part!==workPlate?.focus || !plates.length) return;
+        source.replaceChildren(...plates.map((p,i)=>new Option((i+1)+" · "+p.name+" ("+p.count+")",i+1)));
+        source.value=part.source;
+      }).catch(err=>{ if (part===workPlate?.focus) showStatus(els.sliceModalStatus,err.message,"error"); });
+    }
+  }
+  function canChangePlate() {
+    return workspaceReady && !cutTool?.pending && !plateEl("sliceNozzlePickModal")?.matches(":not(.hidden)") &&
+      !(els.sliceModalStartBtn.disabled && els.sliceModalStartBtn.textContent==="Starter...");
+  }
+  function selectWorkPlate(plate,part=plate.focus || plate.parts[0],save=true) {
+    if (!canChangePlate()) return;
+    if (save && plate===workPlate && part===plate.focus) return;
+    cutTool?.close();
+    if (save) snapshotPlate();
+    const setup=plate.setup || workPlate.setup;
+    workPlate=plate;
+    workPlate.focus=part || null;
+    stopSliceResultWatch();
+    clearSliceResultBox();
+    clearWorkModels(state.slicePreview);
+    state.slicePreviewLoadToken++;
+    resetSliceModelLoading();
+    setSliceToolMode("view");
+    configureSource(part);
+    restorePlate(setup);
+    els.sliceModalFileName.title=els.sliceModalFileName.textContent=part?.file.filename || "Tom plade";
+    resetSliceModalStartButtonIdle();
+    updateWorkTree();
+    showStatus(els.sliceModalStatus,part ? "Klar til slicing" : "Indlæs en model på pladen.","ok");
+    if (part) {
+      loadSlicePreviewModel(part.file);
+      if (isSlicePending(part.file)) startSliceResultWatch(part.file.id,part.file.slice_job_id);
+      else if (plate.result && plate.resultSource===part.file.id) renderSliceResultBox(plate.result);
+    } else {
+      updateSlicePreviewFootprint();
+      renderSlicePreview();
+    }
+  }
+  function removeWorkPlate(plate) {
+    if (!canChangePlate() || workPlates.length<=1) return;
+    if (plate.parts.length && !confirm("Fjern pladen fra sliceren? Filerne bevares i biblioteket.")) return;
+    const i=workPlates.indexOf(plate);
+    workPlates.splice(i,1);
+    if (workPlate===plate) selectWorkPlate(workPlates[Math.max(0,i-1)]);
+    else updateWorkTree();
+  }
+  function moveWorkPart(destination) {
+    const part=workPlate?.focus;
+    if (!part || !canChangePlate()) return;
+    if (destination?.parts.length>=32) return showStatus(els.sliceModalStatus,"Der er plads til 32 dele pr. plade.","error");
+    snapshotPlate();
+    workPlate.parts.splice(workPlate.parts.indexOf(part),1);
+    workPlate.result=null;
+    workPlate.focus=workPlate.parts[0] || null;
+    if (destination) {
+      destination.parts.push(part);
+      destination.arrange=true;
+      destination.result=null;
+      selectWorkPlate(destination,part,false);
+    } else selectWorkPlate(workPlate,workPlate.focus,false);
+  }
+  function replaceWithCut(data,count) {
+    const part=workPlate.focus;
+    snapshotPlate();
+    const added=data.items.flatMap((file,i)=>{
+      const key=data.parts[i];
+      if (key==="pins") return Array.from({length:count},(_,n)=>modelPart(file,part,"Dyvel "+(n+1)));
+      return [modelPart(file,part,(part.name===part.file.filename ? "" : part.name+" · ")+"Del "+key.toUpperCase())];
+    });
+    workPlate.parts.splice(workPlate.parts.indexOf(part),1,...added);
+    workPlate.result=null;
+    workPlate.arrange=true;
+    workspaceChanged=true;
+    selectWorkPlate(workPlate,added[0],false);
+    showWorkspace("objects");
+    plateEl("objects-workspace").scrollTop=0;
+  }
+  async function addWorkModels(files,separate) {
+    if (!files.length) return;
+    if (!separate && (workPlate?.parts.length || 0)+files.length>32) throw Error("Der er plads til 32 dele pr. plade.");
+    if (!workPlate) {
+      await openSliceModal(files[0].id, files[0]);
+      files=files.slice(1);
+      if (!files.length || !workPlate) return;
+    }
+    if (!canChangePlate()) throw Error("Vent på den aktuelle handling.");
+    snapshotPlate();
+    let first=null, focus=null;
+    for (const file of files) {
+      const target=separate && (workPlate.parts.length || first) ? newWorkPlate() : workPlate;
+      const part=modelPart(file);
+      if (target!==workPlate) target.setup={...workPlate.setup,mode:"roles",objects:null};
+      target.parts.push(part);
+      target.focus ||= part;
+      target.result=null;
+      target.arrange=target.parts.length>1;
+      first ||= target;
+      focus ||= part;
+    }
+    selectWorkPlate(first,focus,false);
+    showWorkspace("objects");
+    plateEl("objects-workspace").scrollTop=0;
+  }
+  function bindWorkPlates() {
+    window.bindSlicePicker({
+      api,uiIcon,children:listDirectChildren,canOpen:canUseSlicerForFile,
+      ready:()=>!workPlate || canChangePlate(),
+      initialFolder:()=>workPlate?.focus?.file.folder_path || currentFolder() || state.homeFolder,
+      destination:()=>normalizeFolderPath(state.homeFolder+"/Slicer"),
+      upload:async(file,path,progress)=>{
+        if (isUploadRunning() || activeTusUpload) throw Error("Vent på den igangværende upload.");
+        const id=makeClientUploadId();
+        await uploadSingleTus(file,path,path,id,(done,total)=>progress(Math.round(done/total*100)),false);
+        workspaceChanged=true;
+        const {item}=await api("/api/files/by-upload-client/"+encodeURIComponent(id));
+        return item;
+      },
+      openModels:addWorkModels,
+    });
+    plateEl("addWorkPlate").onclick=()=>{ if (canChangePlate()) selectWorkPlate(newWorkPlate()); };
+    plateEl("movePartTo").onchange=e=>{
+      if (!e.target.value || !canChangePlate()) return;
+      moveWorkPart(e.target.value==="new" ? newWorkPlate() : workPlates.find(p=>p.id===Number(e.target.value)));
+    };
+    plateEl("removePart").onclick=()=>moveWorkPart(null);
+    plateEl("arrangeParts").onclick=()=>{
+      if (!canChangePlate()) return;
+      snapshotPlate();
+      workPlate.arrange=true;
+      selectWorkPlate(workPlate,workPlate.focus,false);
+    };
+    plateEl("allWorkPlates").onclick=()=>{
+      if (!canChangePlate()) return;
+      snapshotPlate();
+      window.showPlateOverview({plates:workPlates,active:workPlate,select:selectWorkPlate,modules:ensureThreeModules,
+        geometry:readPartGeometry,dispose:disposeSlicePreviewObject,assets:loadSlicerPlateAssets,pick:pickSlicerPlateAssetForModel});
+    };
+  }
+
   function updateStudioHeader() {
-    const machine = state.sliceProfiles.machines?.[els.slicePrinterSelect.value];
+    const machine = state.sliceProfiles?.machines?.[els.slicePrinterSelect.value];
     const label = machine?.model || els.slicePrinterSelect.selectedOptions[0]?.text || "Printer";
     plateEl("stageMachine").textContent = label;
-    plateEl("stagePlate").textContent = String(sourceNumber()).padStart(2, "0");
+    plateEl("stagePlate").textContent = String(workPlate ? workPlates.indexOf(workPlate)+1 : sourceNumber()).padStart(2, "0");
     const preset = els.sliceProcessProfileSelect.value;
     plateEl("activeProcess").textContent = preset.split(" @")[0] || "Printprofil";
     plateEl("showProcess").title = preset || "Vælg printprofil";
   }
 
   function showWorkspace(key, focus = false) {
+    if (key!=="objects") cutTool?.close();
     for (const button of els.sliceModal.querySelectorAll("[data-workspace]")) {
       const current = button.dataset.workspace === key;
       button.setAttribute("aria-selected", String(current));
@@ -5430,9 +5697,20 @@
     }
     // A hidden LAN panel must not continue polling the printer.
     plateEl("lanBox").open = key === "printer";
+    cloudPanel?.show(key === "printer");
   }
 
   function bindStudio() {
+    bindWorkPlates();
+    cutTool=window.initSliceCut({
+      api,uiIcon,preview:()=>state.slicePreview,bounds:getSliceModelBounds,render:renderSlicePreview,
+      dispose:disposeSlicePreviewObject,open:()=>{setSliceToolMode("view"); showWorkspace("objects");},
+      selected:()=>workPlate?.focus,
+      input:()=>({source_plate:sourceNumber(),geometry:geometrySettings(),rotation:currentSliceRotation()}),
+      problem:text=>showStatus(els.sliceModalStatus,text,"error"),finish:replaceWithCut,
+      capacity:()=>33-workPlate.parts.length,
+      refresh:()=>{ if (state.currentSliceFileId && !state.sliceResultWatchSourceId) resetSliceModalStartButtonIdle(); }
+    });
     const tabs = Array.from(els.sliceModal.querySelectorAll("[data-workspace]"));
     tabs.forEach((tab, i) => {
       tab.onclick = () => showWorkspace(tab.dataset.workspace);
@@ -5487,7 +5765,7 @@
     };
     plateEl("paintClear").onclick = () => { remember(); painted = {}; redrawPaint(); };
     plateEl("paintUndo").onclick = () => { painted = paintHistory.pop() || painted; redrawPaint(); };
-    plateEl("plateFirstColor").oninput = redrawPaint;
+    plateEl("plateFirstColor").oninput = () => h3cEnabled() ? renderPlate() : redrawPaint();
     let down, stroke;
     const canvas=els.slicePreviewCanvas;
     canvas.addEventListener("pointerdown", e => {
@@ -5497,7 +5775,7 @@
         renderSlicePreview();
       }
       down = null;
-      if (!painting() || e.button!==0) return;
+      if (cutTool?.active || !painting() || e.button!==0) return;
       if (plateEl("paintBrush").value!=="brush") { down=[e.clientX,e.clientY]; return; }
       e.stopImmediatePropagation();
       canvas.setPointerCapture(e.pointerId);
@@ -5784,10 +6062,13 @@
       painted = {};
       plateEl("amsSlots").replaceChildren();
       plateChoices = {};
+      h3cSizes = {};
+      primarySlot = 1;
       plateEl("plateMode").value = "roles";
     }
     plateEl("plateControls").classList.toggle("hidden", !active);
     plateEl("nozzleRack").classList.add("hidden");
+    renderH3CRoles({},null);
     if (!active) return;
     const sizes = Object.keys(printerVariants()).sort();
     for (const select of [els.sliceNozzleLeftDiameterSelect, els.sliceNozzleRightDiameterSelect]) {
@@ -5898,16 +6179,234 @@
       || names.find(n => n.startsWith("Bambu PLA Basic @")) || names[0] || "";
   }
 
+  // Numbered slots describe physical H3C nozzles. Studio's filament indices
+  // are dense and start at F1, even if the user prints with nozzles 3 and 7.
+  const h3cFeatures = [
+    ["sparse_infill_filament","Fyld"], ["solid_infill_filament","Top og bund"],
+    ["support_filament","Support"], ["support_interface_filament","Kontaktlag"]
+  ];
+  let primarySlot = 1, h3cSizes = {}, h3cPlan = null;
+  const isH3C = () => state.sliceProfiles?.machines[els.slicePrinterSelect.value]?.model === "Bambu Lab H3C";
+  const h3cEnabled = () => isH3C() && plateEl("plateMode").value === "roles" && !plateEl("useObjects").checked;
+  const h3cInfo = name => ownFilament(name) || state.sliceProfiles.filament_info[name] || {};
+  function primaryRow() {
+    return {diameter:els.sliceNozzleLeftDiameterSelect.value, profile:els.sliceFilamentProfileSelect.value,
+      flow:els.sliceNozzleLeftFlowSelect.value || "standard", color:plateEl("plateFirstColor").querySelector("input").value,
+      slot:primarySlot};
+  }
+  function nextNozzle() {
+    const used = new Set([primarySlot,...plateExtras.map(r=>r.slot)]);
+    return Array.from({length:9},(_,i)=>i+1).find(n=>!used.has(n));
+  }
+  function h3cProfiles(variant) {
+    return variant.filaments.filter(name => availableFlows(variant,name,0).length);
+  }
+  function matchH3C(source, variant, rows) {
+    const original = h3cInfo(source.profile);
+    const plain = name => name.split(" @")[0].trim().toLowerCase();
+    const available = h3cProfiles(variant);
+    const candidates = [...rows.filter(r=>r.diameter===variant.diameter && available.includes(r.profile)),
+      ...available.map(profile=>({profile,color:h3cInfo(profile).color || ""}))];
+    let best = null, score = 0;
+    for (const candidate of candidates) {
+      const info = h3cInfo(candidate.profile);
+      if (!original.material || original.material !== info.material) continue;
+      const sameName = plain(source.profile) === plain(candidate.profile);
+      const sameId = original.filament_id && info.filament_id === original.filament_id;
+      const sameColor = candidate.color.toLowerCase() === source.color.toLowerCase();
+      // A user copy can share its parent's ID but have different settings.
+      const rank = 1 + (sameName || sameId ? 64 : 0) + (sameColor ? 32 : 0) +
+        (sameName ? 16 : 0) + (sameId ? 8 : 0) +
+        (!candidate.color ? 4 : 0) + (candidate.slot ? 2 : 0) + (info.vendor === original.vendor ? 1 : 0);
+      if (rank > score) { best=candidate; score=rank; }
+    }
+    return best;
+  }
+  function makeH3CRow(variant, profile, color, linked) {
+    const slot = nextNozzle();
+    if (!slot) return null;
+    const row = {diameter:variant.diameter, profile, color, slot, linked,
+      flow:availableFlows(variant,profile,0)[0], file_id:Number(state.currentSliceFileId)};
+    plateExtras.push(row);
+    return row;
+  }
+  function resolveH3CRoles(variants, primary) {
+    const roles = {wall_filament:1}, messages = [];
+    // Rebuild only automatically assigned rows. Explicitly edited nozzles,
+    // including their colour and flow, remain configured across changes.
+    const manual = plateExtras.filter(row => !row.linked);
+    const pinned = Object.fromEntries(Object.entries(plateChoices).map(([k,n])=>[k,plateExtras[n-2]]));
+    plateExtras = manual;
+    for (const [key,label] of h3cFeatures) {
+      const contact = key === "support_interface_filament";
+      const fallback = contact ? roles.support_filament : 1;
+      const parent = plateExtras[fallback-2] || primary;
+      if (pinned[key] && manual.includes(pinned[key])) plateChoices[key] = manual.indexOf(pinned[key])+2;
+      if (plateChoices[key] > 1 && !pinned[key]) delete plateChoices[key];
+      const size = h3cSizes[key];
+      if (!size) {
+        roles[key] = plateChoices[key] || fallback;
+        continue;
+      }
+      const variant = variants[size];
+      const best = variant && matchH3C(parent,variant,[primary,...plateExtras]);
+      let row = best;
+      if (best && !best.slot) {
+        row = makeH3CRow(variant,best.profile,parent.color,true);
+      }
+      if (!row) {
+        roles[key] = 0;
+        messages.push(label + " · " + (best ? "Ingen ledig dyse." : "Vælg en kompatibel filamentprofil."));
+        continue;
+      }
+      roles[key] = row===primary ? 1 : plateExtras.indexOf(row)+2;
+      if (row.profile.split(" @")[0] !== parent.profile.split(" @")[0] &&
+          (!h3cInfo(row.profile).filament_id || h3cInfo(row.profile).filament_id !== h3cInfo(parent.profile).filament_id)) {
+        messages.push(label + " · " + "Samme materiale, anden profil.");
+      }
+    }
+    return {roles,messages};
+  }
+  function selectH3CPrimary(slot) {
+    const old = primaryRow(), index = plateExtras.findIndex(row=>row.slot === slot);
+    if (index < 0) return;
+    const next = plateExtras[index];
+    const variant = printerVariants()[next.diameter];
+    plateExtras[index] = {...old,file_id:Number(state.currentSliceFileId)};
+    primarySlot = slot;
+    for (const [key,n] of Object.entries(plateChoices)) {
+      if (key === "wall_filament") continue;
+      if (n === index+2) plateChoices[key]=1;
+      else if (n===1) plateChoices[key]=index+2;
+    }
+    els.slicePrinterSelect.selectedOptions[0].value = variant.name;
+    els.sliceNozzleLeftDiameterSelect.value = variant.diameter;
+    applySlicePrintProfileFilterForSelectedPrinter();
+    applySliceFilamentFilterForSelectedPrinter(next.profile);
+    els.sliceNozzleLeftFlowSelect.value = next.flow;
+    plateEl("plateFirstColor").querySelector("input").value = next.color;
+    refreshSlicePreviewBedFromSelection();
+    renderPlate();
+    if (old.diameter !== next.diameter) {
+      loadSliceProcessSettings(true).catch(err=>showStatus(els.sliceModalStatus,err.message,"error"));
+    }
+  }
+  function renderH3CRoles(variants,plan) {
+    const active = Boolean(plan);
+    plateEl("h3cRoles").classList.toggle("hidden",!active);
+    const primary = plateEl("primaryMaterial");
+    if (active && primary.parentElement !== plateEl("h3cMaterial")) plateEl("h3cMaterial").append(primary);
+    else if (!active && primary.parentElement === plateEl("h3cMaterial")) plateEl("filamentWarnings").before(primary);
+    if (!active) return;
+    const rows = [primaryRow(),...plateExtras];
+    const nozzle = plateEl("h3cPrimaryNozzle");
+    nozzle.replaceChildren(...rows.map((row,i)=>new Option("Dyse "+row.slot+" · F"+(i+1)+" · "+row.diameter+" mm",row.slot)));
+    nozzle.disabled = rows.length===1;
+    nozzle.onchange = () => selectH3CPrimary(Number(nozzle.value));
+    const box = plateEl("h3cFeatures");
+    box.replaceChildren();
+    for (const [key,label] of h3cFeatures) {
+      const inherited = key==="support_interface_filament" ? "Support" : "Primær";
+      const index = plan.roles[key];
+      const current = rows[index-1];
+      const diameter = h3cSizes[key] || (plateChoices[key] ? current?.diameter : "");
+      const target = variants[diameter || current?.diameter] || variants[rows[0].diameter];
+      const line = document.createElement("div");
+      line.className="h3c-feature";
+      const text = document.createElement("label");
+      text.textContent = label;
+      const size = document.createElement("select");
+      size.className="select";
+      text.htmlFor = size.id = "diameter-"+key;
+      size.append(new Option(inherited,""),...Object.keys(variants).sort().filter(d=>variants[d].mixed).map(d=>new Option(d+" mm",d)));
+      size.value = diameter;
+      size.onchange = () => {
+        delete plateChoices[key];
+        h3cSizes[key] = size.value;
+        renderPlate();
+      };
+      const material = document.createElement("select");
+      material.className="select";
+      material.id="profile-"+key;
+      material.setAttribute("aria-label",label+" · Filament");
+      const profiles = h3cProfiles(target);
+      groupFilaments(material,profiles);
+      const installed = document.createElement("optgroup");
+      installed.label="Aktive dyser";
+      rows.forEach((row,i)=>{
+        if (row.diameter === target.diameter) installed.append(new Option(
+          "F"+(i+1)+" · "+row.profile.split(" @")[0]+" · Dyse "+row.slot, String(i+1)));
+      });
+      if (installed.childNodes.length) material.prepend(installed);
+      if (!current) material.prepend(new Option("Vælg filamentprofil",""));
+      material.value = current ? String(index) : "";
+      material.title = current ? current.profile+" · "+current.color : "";
+      material.onchange = () => {
+        if (!material.value) return;
+        let n = Number(material.value);
+        if (!Number.isInteger(n) || !rows[n-1]) {
+          const profile=material.value;
+          const color=h3cInfo(profile).color || (key==="support_interface_filament" ?
+            rows[plan.roles.support_filament-1]?.color : "") || rows[0].color;
+          const reusable=current?.linked && Object.values(plan.roles).filter(v=>v===index).length===1;
+          const row = reusable ? current : makeH3CRow(target,profile,color,false);
+          if (!row) {
+            material.value=current ? String(index) : "";
+            showStatus(els.sliceModalStatus,"Ingen ledig dyse.","error");
+            return;
+          }
+          Object.assign(row,{profile,color});
+          n = plateExtras.indexOf(row)+2;
+        }
+        if (n>1) plateExtras[n-2].linked=false;
+        plateChoices[key]=n;
+        delete h3cSizes[key];
+        renderPlate();
+      };
+      const group = document.createElement("div"), dot = document.createElement("span");
+      group.className="h3c-filament";
+      dot.className="material-dot";
+      dot.style.backgroundColor = current?.color || "transparent";
+      group.append(dot,material);
+      line.append(text,size,group);
+      box.append(line);
+    }
+    const message = plateEl("h3cMessage");
+    message.hidden = !plan.messages.length;
+    message.textContent = plan.messages.join(" ");
+    syncH3CSupport();
+  }
+
+  function syncH3CSupport() {
+    const control=plateEl("h3cSupportEnabled");
+    if (!control || !h3cPlan) return;
+    const base=state.sliceProcessSettingsBase || {};
+    const setting=Object.keys(base).find(k=>canonicalSliceProcessKey(k)==="enable_support");
+    control.disabled=!setting;
+    control.checked=isSliceProcessSupportEnabled(base,state.sliceProcessSettingsOverrides);
+    control.onchange=()=>updateSliceProcessSettingOverride(setting,control.checked,"bool");
+    const roles=h3cPlan.roles;
+    plateEl("h3cSupportNotice").hidden=control.checked ||
+      (roles.support_filament===1 && roles.support_interface_filament===1);
+  }
+
   function renderPlate() {
     const active = state.sliceProfiles.machines[els.slicePrinterSelect.value];
     if (!active) return;
+    const variants = printerVariants();
+    const h3c = isH3C();
+    if (h3c) {
+      for (const row of plateExtras) row.slot ||= nextNozzle();
+    }
+    h3cPlan = h3cEnabled() ? resolveH3CRoles(variants,primaryRow()) : null;
     const multi = plateExtras.length > 0;
     const dual = slicePrinterUsesDualNozzle(active.model);
     plateEl("objectSide").parentElement.classList.toggle("hidden",!dual || multi);
-    const variants = printerVariants();
     const mode = plateEl("plateMode");
-    if (plateExtras.length >= plateRoles.length && mode.value === "roles") mode.value = "objects";
-    mode.options[0].disabled = plateExtras.length >= plateRoles.length;
+    if (workPlate?.parts.length>1) mode.value="roles";
+    mode.disabled=workPlate?.parts.length>1;
+    mode.options[0].disabled = !h3c && plateExtras.length >= plateRoles.length;
+    if (mode.options[0].disabled && mode.value === "roles") mode.value = "objects";
     const objects = mode.value === "objects";
     plateEl("plateAssignments").classList.toggle("hidden", !multi || plateEl("useObjects").checked);
     renderObjects();
@@ -5935,7 +6434,7 @@
     rack.replaceChildren();
     rack.classList.toggle("hidden", !interchangeable);
     if (interchangeable) {
-      els.sliceNozzleLeftDiameterSelect.closest(".slice-nozzle-col").querySelector(".slice-nozzle-col-title").textContent = "Dyse 1 · F1";
+      els.sliceNozzleLeftDiameterSelect.closest(".slice-nozzle-col").querySelector(".slice-nozzle-col-title").textContent = "Dyse "+primarySlot+" · F1";
       const grid = document.createElement("div");
       grid.className = "slice-nozzle-grid";
       rack.append("Aktive dyser " + (plateExtras.length+1) + " / " + max, grid);
@@ -5945,17 +6444,17 @@
         if (row && !sizes.includes(row.diameter)) row.diameter = active.diameter;
         const options = sizes.map(d => [d, d+" mm"]);
         if (i>=plateExtras.length-1) options.unshift(["", "Ikke aktiv"]);
-        const control = select(grid, "Dyse "+(i+2)+" · F"+(i+2), options, row?.diameter || "", value => {
+        const slot = h3c ? row?.slot || Array.from({length:max},(_,j)=>j+1)
+          .filter(n=>n!==primarySlot && !plateExtras.some(r=>r.slot===n))[i-plateExtras.length] : i+2;
+        const control = select(grid, "Dyse "+slot+" · F"+(i+2), options, row?.diameter || "", value => {
           if (!value) {
-            plateExtras.pop();
-            paintHistory = [];
-            painted = {};
-            plateChoices = {};
+            removePlateFilament(i);
           } else {
-            if (!row) addPlateFilament();
+            if (!row) addPlateFilament(value);
+            pinH3CRow(plateExtras[i]);
             plateExtras[i].diameter = value;
+            renderPlate();
           }
-          renderPlate();
         });
         control.disabled = i>plateExtras.length;
       }
@@ -5964,12 +6463,13 @@
     plateExtras.forEach((row, i) => {
       const box = document.createElement("fieldset");
       const title = document.createElement("legend");
-      title.textContent = "Filament " + (i + 2) + (interchangeable ? " · Dyse "+(i+2)+" · "+row.diameter+" mm" : "");
+      title.textContent = "Filament " + (i + 2) + (interchangeable ? " · Dyse "+(row.slot || i+2)+" · "+row.diameter+" mm" : "");
       box.append(title);
       const color = field(box, "Farve", document.createElement("input"));
       color.type = "color";
       color.value = row.color;
-      color.oninput = () => { row.color = color.value; redrawPaint(); };
+      color.oninput = () => { pinH3CRow(row); row.color = color.value; redrawPaint(); };
+      color.onchange = () => { if (h3cPlan) renderPlate(); };
       if (!active.mixed || !variants[row.diameter]) row.diameter = active.diameter;
       if (dual && !i) els.sliceNozzleRightDiameterSelect.value = row.diameter;
       if (active.mixed && !dual && !interchangeable) {
@@ -5987,7 +6487,7 @@
           row.flow = flows.includes(row.flow) ? row.flow : flows[0] || "standard";
           if (!secondaryFlow) {
             secondaryFlow = select(box, "Flow", [], row.flow,
-              value => { row.flow = value; materialWarnings(); });
+              value => { pinH3CRow(row); row.flow = value; materialWarnings(); });
             secondaryFlow.dataset.filamentFlow = String(i + 2);
           }
           secondaryFlow.replaceChildren(...flows.map(f => new Option(FLOW_LABELS[f],f)));
@@ -6008,7 +6508,11 @@
         materialWarnings();
         redrawPaint();
       }
-      const material = select(box, "Filament", [], row.profile, updateMaterial);
+      const material = select(box, "Filament", [], row.profile, value => {
+        pinH3CRow(row);
+        updateMaterial(value);
+        if (h3cPlan) renderPlate();
+      });
       groupFilaments(material, names);
       material.value = row.profile;
       if (previousProfile !== row.profile) updateMaterial(row.profile);
@@ -6021,32 +6525,27 @@
       remove.type = "button";
       remove.className = "btn plate-remove";
       remove.textContent = "Fjern filament";
-      remove.onclick = () => {
-        plateExtras.splice(i, 1);
-        paintHistory = [];
-        painted = {};
-        plateChoices = {};
-        if (!plateExtras.length) els.sliceNozzleRightDiameterSelect.value = active.diameter;
-        renderPlate();
-      };
+      remove.onclick = () => removePlateFilament(i);
       box.append(remove);
       rows.append(box);
     });
     refreshFlowControls();
     materialWarnings();
     const slots = plateEl("amsSlots");
-    const previous = Array.from(slots.querySelectorAll("select"), s => s.value);
+    const previous = new Map(Array.from(slots.querySelectorAll("select"), s => [s.id,s.value]));
     slots.replaceChildren();
     if (multi) {
       const trays = [["", "Auto"], ...Array.from("ABCD").flatMap(letter =>
         [1,2,3,4].map(n => [letter+n, letter+n]))];
       for (let i=0; i<=plateExtras.length; i++) {
-        select(slots, "F"+(i+1), trays, previous[i] ?? "", () => {}).id = "ams"+i;
+        const id = "ams"+(h3c ? (i ? plateExtras[i-1].slot : primarySlot)-1 : i);
+        select(slots, "F"+(i+1), trays, previous.get(id) ?? "", () => {}).id = id;
       }
     }
     const roles = plateEl("plateRoles");
     roles.replaceChildren();
-    if (!objects && multi && !painting()) {
+    renderH3CRoles(variants,h3cPlan);
+    if (!objects && multi && !painting() && !h3c) {
       const options = [active, ...plateExtras].map((r, i) => [i+1, "F" + (i+1) + " · " + r.diameter + " mm"]);
       for (const [key, label, fallback] of plateRoles) {
         plateChoices[key] ||= fallback;
@@ -6069,8 +6568,39 @@
       (active.mixed ? "" : " Samme dysestørrelse til alle farver.");
   }
 
-  function addPlateFilament() {
-    const diameter = els.sliceNozzleRightDiameterSelect.value || els.sliceNozzleLeftDiameterSelect.value;
+  function pinH3CRow(row) {
+    if (!row?.linked || !h3cPlan) return;
+    row.linked=false;
+    const index=plateExtras.indexOf(row)+2;
+    for (const [key] of h3cFeatures) {
+      if (h3cPlan.roles[key]===index && h3cSizes[key]) {
+        plateChoices[key]=index;
+        delete h3cSizes[key];
+      }
+    }
+  }
+  function removePlateFilament(i) {
+    pinH3CRow(plateExtras[i]);
+    plateExtras.splice(i,1);
+    paintHistory=[];
+    painted={};
+    for (const [key,n] of Object.entries(plateChoices)) {
+      if (n===i+2) delete plateChoices[key];
+      else if (n>i+2) plateChoices[key]--;
+    }
+    if (!plateExtras.length) els.sliceNozzleRightDiameterSelect.value = els.sliceNozzleLeftDiameterSelect.value;
+    renderPlate();
+  }
+  function addPlateFilament(size) {
+    const diameter = typeof size==="string" ? size : els.sliceNozzleRightDiameterSelect.value || els.sliceNozzleLeftDiameterSelect.value;
+    if (isH3C()) {
+      const primary = primaryRow(), target = printerVariants()[diameter];
+      const best = matchH3C(primary,target,[]);
+      const profile = best?.profile || h3cProfiles(target)[0];
+      makeH3CRow(target,profile,h3cInfo(profile).color || primary.color,false);
+      renderPlate();
+      return;
+    }
     plateExtras.push({ diameter, color: plateColors[plateExtras.length], flow: "standard",
       profile: els.sliceFilamentProfileSelect.value, file_id: Number(state.currentSliceFileId) });
     renderPlate();
@@ -6078,7 +6608,7 @@
 
   function currentPlate() {
     const layout = plateEl("useObjects").checked;
-    if (!plateExtras.length && !layout) return null;
+    if (!h3cPlan && !plateExtras.length && !layout && primarySlot===1) return null;
     if (plateExtras.length && slicePrinterUsesDualNozzle(els.slicePrinterSelect.value)
         && !(materialSides(els.sliceFilamentProfileSelect.value) & 1)) {
       throw new Error("F1 skal passe til venstre ekstruder. Flyt profilen til F2.");
@@ -6086,9 +6616,22 @@
     const rows = [{ diameter: els.sliceNozzleLeftDiameterSelect.value,
       profile: els.sliceFilamentProfileSelect.value, color: plateEl("plateFirstColor").querySelector("input").value },
       ...plateExtras.map(row => ({ ...row }))];
-    if (layout) return {rows,side:plateEl("objectSide").value,layout:{manual:plateEl("manualObjects").checked,objects:objectRows.map(r=>({...r}))}};
-    if (painting()) return { rows, paint: painted };
-    return { rows, roles: plateEl("plateMode").value === "roles" ? { ...plateChoices } : null };
+    const plate = {rows};
+    if (isH3C()) plate.nozzle_slots = [primarySlot,...plateExtras.map(row=>row.slot)];
+    if (layout) return {...plate,side:plateEl("objectSide").value,layout:{manual:plateEl("manualObjects").checked,objects:objectRows.map(r=>({...r}))}};
+    if (painting()) return { ...plate, paint: painted };
+    if (h3cPlan) {
+      const roles = {...h3cPlan.roles};
+      if (!isSliceProcessSupportEnabled(state.sliceProcessSettingsBase,state.sliceProcessSettingsOverrides)) {
+        roles.support_filament = roles.support_interface_filament = 1;
+      }
+      if (Object.values(roles).includes(0)) throw new Error(h3cPlan.messages.join(" "));
+      const used = [...new Set(Object.values(roles))].sort((a,b)=>a-b);
+      if (used.length===1 && primarySlot===1) return null;
+      return {rows:used.map(n=>rows[n-1]), nozzle_slots:used.map(n=>plate.nozzle_slots[n-1]),
+        roles:Object.fromEntries(Object.entries(roles).map(([k,n])=>[k,used.indexOf(n)+1]))};
+    }
+    return { ...plate, roles: plateEl("plateMode").value === "roles" ? { ...plateChoices } : null };
   }
 
   function applySlicePrintProfileFilterForSelectedPrinter(preferredValue = "") {
@@ -6274,7 +6817,7 @@
         const ext = String(item.ext || "").trim().toLowerCase();
         const url = String(item.url || "").trim();
         if (!name || !ext || !url) return null;
-        return { name, stem, ext, url };
+        return { name, stem, ext, url, models:toStringList(item.models) };
       })
       .filter(Boolean);
   }
@@ -6301,6 +6844,14 @@
     if (!key) return null;
     const list = Array.isArray(assets) ? assets : [];
     if (!list.length) return null;
+    const model = state.sliceProfiles?.machines[els.slicePrinterSelect.value]?.model;
+    // Prefer Studio's explicit bed_model. Several machines share a mesh
+    // with an unrelated name (e.g. H2S uses O1S, A1 uses X1).
+    const exact = list.find(asset=>asset.models.includes(model));
+    if (exact && key === guessBedMapModelKeyFromPrinterName(model)) return exact;
+    const mapped = list.find(asset=>asset.models.some(name=>guessBedMapModelKeyFromPrinterName(name)===key));
+    if (mapped) return mapped;
+    if (exact && !guessBedMapModelKeyFromPrinterName(model)) return exact;
     const tokens = plateTokensForModel(key);
     if (!tokens.length) return null;
 
@@ -9022,6 +9573,7 @@
 
   function renderSliceProcessSettingsList() {
     if (!els.sliceProcessSettingsList) return;
+    syncH3CSupport();
     const base = state.sliceProcessSettingsBase && typeof state.sliceProcessSettingsBase === "object"
       ? state.sliceProcessSettingsBase
       : {};
@@ -10419,13 +10971,7 @@
       }
     }
 
-    if (preview.scene && preview.modelGroup) {
-      clearSliceRotateAxisArrows(preview);
-      preview.scene.remove(preview.modelGroup);
-      disposeSlicePreviewObject(preview.modelGroup);
-      preview.modelGroup = null;
-      updateSliceTransformControlsAttachment();
-    }
+    clearWorkModels(preview);
 
     clearSlicePreviewPlate(preview);
 
@@ -10757,6 +11303,7 @@
   }
 
   function setSliceToolMode(mode = "view") {
+    cutTool?.close();
     state.sliceActiveTool = String(mode || "").toLowerCase() === "rotate" ? "rotate" : "view";
     updateSliceToolUi();
     updateSliceTransformControlsAttachment();
@@ -10820,39 +11367,116 @@
     els.slicePreviewCanvas.removeAttribute("aria-busy");
   }
 
-  async function loadSlicePreviewGeometry(preview, file, loadToken) {
-    if (preview.modelGroup) {
-      clearSliceRotateAxisArrows(preview);
-      preview.scene.remove(preview.modelGroup);
-      disposeSlicePreviewObject(preview.modelGroup);
-      preview.modelGroup = null;
-      preview.modelDropOffset = null;
-      renderSlicePreview();
+  function clearWorkModels(preview) {
+    if (!preview) return;
+    clearSliceRotateAxisArrows(preview);
+    for (const key of ["modelGroup","otherParts"]) {
+      if (!preview[key]) continue;
+      preview.scene.remove(preview[key]);
+      disposeSlicePreviewObject(preview[key]);
+      preview[key]=null;
     }
+    preview.modelDropOffset=null;
+    updateSliceTransformControlsAttachment();
+  }
 
-    const ext = String(file.ext || "").toLowerCase();
-    const modelUrl = ext === ".3mf" ? "/api/files/"+file.id+"/slice-preview/model?plate="+sourceNumber() : String(file.content_url || "").trim();
-    if (!modelUrl) {
-      setSlicePreviewFootprint("Model · Kunne ikke finde STL", "error");
-      setSlicePreviewHeight("Model Z: Kunne ikke finde STL", "error");
-      renderSlicePreview();
-      return;
+  async function readPartGeometry(part) {
+    const {STLLoader}=await ensureThreeModules();
+    const loader=new STLLoader(), file=part.file;
+    if (fileNormalizedExt(file)!==".3mf") {
+      if (!file.content_url) throw Error("Kunne ikke finde STL.");
+      return loader.loadAsync(file.content_url);
     }
+    // Read names and printable geometry from the very same 3MF traversal.
+    const response=await fetch("/api/files/"+file.id+"/slice-preview/model?plate="+part.source+"&structure=1");
+    if (!response.ok) {
+      const problem=await response.json().catch(()=>null);
+      throw Error(problem?.error || "Kunne ikke indlæse den valgte 3MF-plade.");
+    }
+    const buffer=await response.arrayBuffer();
+    const size=new DataView(buffer).getUint32(0,true);
+    part.structure=JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,4,size)));
+    return loader.parse(buffer.slice(4+size));
+  }
 
-    const modules = await ensureThreeModules();
-    const { THREE, STLLoader } = modules;
-    if (loadToken !== state.slicePreviewLoadToken) return;
+  function placeOtherPart(mesh,part,THREE) {
+    const g=part.geometry, r=part.rotation;
+    mesh.scale.set(g.sx/100,g.sy/100,g.sz/100);
+    mesh.rotation.set(r.x*Math.PI/180,r.y*Math.PI/180,r.z*Math.PI/180,"ZYX");
+    mesh.position.set(0,0,0);
+    const box=new THREE.Box3().setFromObject(mesh,true);
+    const center=box.getCenter(new THREE.Vector3());
+    mesh.position.set(g.x-center.x,g.y-center.y,-box.min.z);
+    return box.getSize(new THREE.Vector3());
+  }
 
-    const loader = new STLLoader();
-    const geometry = await (async () => {
-      if (ext !== ".3mf") return loader.loadAsync(modelUrl);
-      const response = await fetch(modelUrl);
-      if (!response.ok) {
-        const problem = await response.json().catch(() => null);
-        throw new Error(problem?.error || "Kunne ikke indlæse den valgte 3MF-plade.");
+  function arrangeWorkParts(objects,bed) {
+    const gap=5;
+    // Try rows and columns. Keep the candidate with the smallest overflow.
+    let best;
+    for (const flip of [false,true]) {
+      const width=flip ? bed.depth_mm : bed.width_mm;
+      const height=flip ? bed.width_mm : bed.depth_mm;
+      const items=objects.map(({part,size})=>({part,w:flip ? size.y : size.x,h:flip ? size.x : size.y}));
+      items.sort((a,b)=>b.h-a.h || b.w-a.w);
+      const lines=[];
+      for (const item of items) {
+        let line=lines.find(row=>row.w+gap+item.w<=width);
+        if (!line) { line={w:0,h:item.h,items:[]}; lines.push(line); }
+        item.x=line.w+(line.w ? gap : 0)+item.w/2;
+        line.w=item.x+item.w/2;
+        line.items.push(item);
       }
-      return loader.parse(await response.arrayBuffer());
-    })();
+      const total=lines.reduce((s,row)=>s+row.h+gap,-gap);
+      const score=Math.max(total/height,...lines.map(row=>row.w/width));
+      if (!best || score<best.score) best={lines,total,flip,score};
+    }
+    let y=-best.total/2;
+    for (const row of best.lines) {
+      for (const item of row.items) {
+        const x=item.x-row.w/2, z=y+row.h/2;
+        item.part.geometry.x=Number((best.flip ? z : x).toFixed(3));
+        item.part.geometry.y=Number((best.flip ? x : z).toFixed(3));
+      }
+      y+=row.h+gap;
+    }
+    return best.score<=1.00001;
+  }
+
+  async function loadWorkSiblings(preview,token) {
+    const plate=workPlate, {THREE}=preview;
+    const siblings=new THREE.Group();
+    preview.otherParts=siblings;
+    preview.scene.add(siblings);
+    const objects=[{part:plate.focus,size:getSliceModelBounds(preview).getSize(new THREE.Vector3())}];
+    for (const part of plate.parts) {
+      if (part===plate.focus) continue;
+      const geo=await readPartGeometry(part);
+      if (token!==state.slicePreviewLoadToken) { geo.dispose(); return; }
+      geo.computeVertexNormals();
+      const mesh=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color:primaryRow().color,roughness:.7,metalness:.1}));
+      mesh.userData.partId=part.id;
+      const size=placeOtherPart(mesh,part,THREE);
+      objects.push({part,mesh,size});
+      siblings.add(mesh);
+    }
+    if (plate.arrange) {
+      const fits=arrangeWorkParts(objects,resolveSelectedSliceBedSize());
+      for (const {part,mesh} of objects) if (mesh) placeOtherPart(mesh,part,THREE);
+      plateEl("geoX").value=plate.focus.geometry.x;
+      plateEl("geoY").value=plate.focus.geometry.y;
+      plate.arrange=false;
+      applySlicePreviewRotation();
+      if (!fits) showStatus(els.sliceModalStatus,"Delene kan ikke være på én plade. Flyt en del til en ny plade.","error");
+    }
+    updateWorkTree();
+    renderSlicePreview();
+  }
+
+  async function loadSlicePreviewGeometry(preview, file, loadToken) {
+    clearWorkModels(preview);
+    const {THREE}=preview;
+    const geometry=await readPartGeometry(workPlate.focus);
 
     if (loadToken !== state.slicePreviewLoadToken || !state.slicePreview) {
       if (geometry && typeof geometry.dispose === "function") geometry.dispose();
@@ -10893,6 +11517,7 @@
 
     setSliceModalRotation(currentSliceRotation());
     setSliceModalLiftMm(currentSliceLiftMm());
+    await loadWorkSiblings(preview,loadToken);
   }
 
   async function loadSliceProfiles(force = false, keepSelection = false) {
@@ -10912,6 +11537,7 @@
       printers: toStringList(profiles.printers),
       print_profiles: toStringList(profiles.print_profiles),
       filament_profiles: toStringList(profiles.filament_profiles),
+      filament_info: profiles.filament_info || {},
       private_filaments: Array.isArray(profiles.private_filaments) ? profiles.private_filaments : [],
       printer_beds: parseSlicePrinterBeds(profiles.printer_beds),
       printer_bed_map: parseSlicePrinterBeds(profiles.printer_bed_map),
@@ -10928,9 +11554,9 @@
   function resetSliceModalStartButtonIdle() {
     if (!els.sliceModalStartBtn) return;
     els.sliceModalStartBtn.textContent = "Slice plade";
-    if (SLICE_ACTIONS_DISABLED) {
+    if (SLICE_ACTIONS_DISABLED || !state.currentSliceFileId || cutTool?.active) {
       els.sliceModalStartBtn.disabled = true;
-      els.sliceModalStartBtn.title = SLICE_DISABLED_TITLE;
+      els.sliceModalStartBtn.title = SLICE_ACTIONS_DISABLED ? SLICE_DISABLED_TITLE : "";
       return;
     }
     els.sliceModalStartBtn.disabled = false;
@@ -10986,6 +11612,7 @@
 
     plateEl("openLayers").dataset.file = item?.id || "";
     plateEl("openLayers").disabled = !item?.id;
+    plateEl("resultCloud").disabled = !item?.id;
     const resultItem = item && typeof item === "object" ? item : null;
     const summary = resultItem && resultItem.summary && typeof resultItem.summary === "object"
       ? resultItem.summary
@@ -11139,6 +11766,7 @@
     stopSliceResultWatch();
     resetSliceModalStartButtonIdle();
     if (status === "ready") {
+      if (workPlate) { workPlate.result=item; workPlate.resultSource=sourceId; }
       renderSliceResultBox(item);
       const layers = item?.summary?.layer_count;
       showStatus(els.sliceModalStatus, "Slicing færdig" + (layers ? " · " + layers + " lag" : "."), "ok");
@@ -11164,6 +11792,16 @@
   });
 
   function closeSliceModal() {
+    if (cutTool?.pending) return;
+    cloudPanel?.show(false);
+    cutTool?.close();
+    workPlates=[];
+    workPlate=null;
+    workspaceReady=false;
+    if (workspaceChanged) {
+      workspaceChanged=false;
+      loadFolders().then(()=>loadFiles()).catch(err=>showStatus(els.uploadStatus,err.message,"error"));
+    }
     settleSliceNozzlePick("");
     stopSliceResultWatch();
     clearSliceResultBox();
@@ -11299,27 +11937,26 @@
     setSliceModalLiftMm(clampSliceLiftMm(saved.lift_z_mm, 0));
   }
 
-  async function openSliceModal(fileId) {
+  async function openSliceModal(fileId, externalFile=null) {
     if (SLICE_ACTIONS_DISABLED) {
       showStatus(els.uploadStatus, `${SLICE_DISABLED_TITLE}.`, "error");
       return;
     }
-    const file = fileById(fileId);
+    const file = externalFile || fileById(fileId);
     if (!file || !canUseSlicerForFile(file) || state.role !== "admin") return;
 
+    workspaceReady=false;
+    workPlates=[];
+    workPlate=newWorkPlate();
+    workPlate.focus=modelPart(file);
+    workPlate.parts.push(workPlate.focus);
+    const openingPlate=workPlate;
     state.currentSliceFileId = Number(file.id || 0);
     resetGeometry();
-    plateEl("projectInfo").classList.toggle("hidden", fileNormalizedExt(file) !== ".3mf");
+    configureSource(workPlate.focus);
     resetObjects();
+    plateEl("objectBox").parentElement.classList.remove("hidden");
     plateEl("lanBox").open=false;
-    const source=plateEl("sourcePlate");
-    source.replaceChildren(new Option("Plade 1",1));
-    if (fileNormalizedExt(file)===".3mf") {
-      api("/api/files/"+file.id+"/slice-preview/plates").then(({plates})=>{
-        if (Number(file.id)===state.currentSliceFileId && plates.length)
-          source.replaceChildren(...plates.map((p,i)=>new Option((i+1)+" · "+p.name+" ("+p.count+")",i+1)));
-      }).catch(err=>showStatus(els.sliceModalStatus,err.message,"error"));
-    }
     stopSliceResultWatch();
     clearSliceResultBox();
     state.slicePlateAssets = null;
@@ -11335,6 +11972,7 @@
       els.sliceModalFileName.title = els.sliceModalFileName.textContent = String(file.filename || "-");
     }
     if (els.sliceModal) els.sliceModal.classList.remove("hidden");
+    updateWorkTree();
     syncThumbPoller();
     showWorkspace("setup");
     els.sliceModal.querySelectorAll(".workspace-panel").forEach(panel => { panel.scrollTop = 0; });
@@ -11361,6 +11999,7 @@
 
     try {
       const profiles = await loadSliceProfiles(true);
+      if (workPlate!==openingPlate) return;
       renderPrinterModels(state.lastSliceSelection.printer_profile);
       renderSliceSelect(els.slicePrintProfileSelect, profiles.print_profiles, "Auto / fra config");
       renderSliceSelect(els.sliceProcessProfileSelect, profiles.print_profiles, "Auto / fra config");
@@ -11446,7 +12085,8 @@
       }
     }
 
-    if (Number(file.id) !== state.currentSliceFileId) return;
+    if (Number(file.id) !== state.currentSliceFileId || workPlate!==openingPlate) return;
+    workspaceReady=true;
     if (isSlicePending(file)) startSliceResultWatch(file.id, file.slice_job_id);
   }
 
@@ -11551,7 +12191,7 @@
   function fileById(fileId) {
     const id = Number(fileId || 0);
     if (!id) return null;
-    return state.files.find((f) => Number(f.id || 0) === id) || null;
+    return state.files.find((f) => Number(f.id || 0) === id) || plateFile(id) || null;
   }
 
   function fileInfoLinkChip(label, value) {
@@ -12333,6 +12973,7 @@
     if (profiles.plate) body.plate = profiles.plate;
     else if (profiles.filament_color) body.filament_color = profiles.filament_color;
     if (profiles.geometry) body.geometry = profiles.geometry;
+    if (profiles.parts) body.parts = profiles.parts;
     if (profiles.source_plate) body.source_plate = profiles.source_plate;
     if (printerProfile) body.printer_profile = printerProfile;
     if (printProfile) body.print_profile = printProfile;
@@ -12976,7 +13617,7 @@
     });
   }
 
-  function uploadSingleTus(file, folder, baseFolder, clientUploadId, onProgress) {
+  function uploadSingleTus(file, folder, baseFolder, clientUploadId, onProgress, resume=true) {
     return new Promise((resolve, reject) => {
       if (!(window.tus && typeof window.tus.Upload === "function")) {
         reject(new Error("tus-js-client er ikke tilgængelig"));
@@ -13017,6 +13658,7 @@
       });
       activeTusUpload = upload;
       activeTusReject = finishReject;
+      if (!resume) { upload.start(); return; }
       upload.findPreviousUploads().then((previousUploads) => {
         if (previousUploads && previousUploads.length) {
           upload.resumeFromPreviousUpload(previousUploads[0]);
@@ -19463,6 +20105,7 @@
     if (els.sliceFilamentProfileSelect) {
       els.sliceFilamentProfileSelect.addEventListener("change", () => {
         syncPrimaryColor(true);
+        if (isH3C()) renderPlate();
         loadSliceProcessSettings(true).catch((err) => {
           showStatus(els.sliceProcessSettingsStatus, err.message || "Kunne ikke hente process settings", "error");
         });
@@ -19652,7 +20295,7 @@
     };
     plateEl("plateAdd").addEventListener("click", addPlateFilament);
     window.initFilamentLibrary?.({
-      api, load: () => loadSliceProfiles(true, true),
+      api, uiIcon, load: () => loadSliceProfiles(true, true),
       selected: () => ({machine:els.slicePrinterSelect.value, name:els.sliceFilamentProfileSelect.value}),
       choose: name => {
         applySliceFilamentFilterForSelectedPrinter(name);
@@ -19669,10 +20312,10 @@
       if (variant) {
         els.slicePrinterSelect.selectedOptions[0].value = variant.name;
         if (!plateExtras.length) els.sliceNozzleRightDiameterSelect.value = variant.diameter;
-        renderPlate();
       }
       applySlicePrintProfileFilterForSelectedPrinter();
       applySliceFilamentFilterForSelectedPrinter();
+      renderPlate();
       refreshSlicePreviewBedFromSelection();
       loadSliceProcessSettings(true).catch(err => showStatus(els.sliceProcessSettingsStatus, err.message, "error"));
     });
@@ -19716,6 +20359,13 @@
           if (profiles.plate) amsPlan();
           profiles.geometry = geometrySettings();
           profiles.source_plate = sourceNumber();
+          if (workPlate?.parts.length>1) {
+            if (workPlate.arrange || !state.slicePreview?.modelGroup || els.slicePreviewCanvas.hasAttribute("aria-busy"))
+              throw Error("Vent på, at alle dele er indlæst.");
+            profiles.parts=workPlate.parts.filter(p=>p!==workPlate.focus).map(p=>({
+              file_id:p.file.id,source_plate:p.source,geometry:p.geometry,rotation:p.rotation
+            }));
+          }
         } catch (err) {
           showStatus(els.sliceModalStatus, (err && err.message) || "Ugyldige process-indstillinger", "error");
           return;

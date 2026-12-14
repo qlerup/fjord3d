@@ -44,6 +44,11 @@
 .material-row small {color:var(--quiet); margin-top:1px}
 .material-row:hover {background:#edf0f4}
 .material-row[aria-pressed=true] {border-color:#f5beaa; background:#fff0ea; color:var(--accent-2)}
+.material-folder .ui-icon, .material-back .ui-icon {flex:none; color:var(--quiet); width:17px; height:17px}
+.material-folder .ui-icon:last-child {width:14px; height:14px}
+.material-folder small, .material-back small {margin-left:auto; font-variant-numeric:tabular-nums}
+.material-back {position:sticky; top:0; z-index:1; color:var(--accent-2); background:#f7f8fa}
+.material-back .ui-icon, .material-folder:hover .ui-icon:first-child {color:var(--accent-2)}
 .material-import {border-top:1px solid var(--border); padding-top:14px}
 .material-import .btn {width:100%; background:#fff}
 .material-import p {margin:9px 0 0; font-size:12px}

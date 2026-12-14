@@ -25,7 +25,7 @@ import zipfile
 from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -35,6 +35,7 @@ from zoneinfo import ZoneInfo
 
 from flask import (
     Flask,
+    abort,
     jsonify,
     make_response,
     redirect,
@@ -6296,9 +6297,9 @@ def _write_centered_stl_for_slicing(
         return False
 
 
-def _slice_machine_catalog(data):
+def _slice_machine_catalog(data, filament_info=None):
     root = data.get("profile_root")
-    return slice_materials.catalog(Path(root), data, _read_profile_json_payload) if root else {}
+    return slice_materials.catalog(Path(root), data, _read_profile_json_payload, filament_info) if root else {}
 
 
 def _prepare_plate(body, source, printer, process, filament, overrides, private=None):
@@ -6321,7 +6322,7 @@ def _prepare_plate(body, source, printer, process, filament, overrides, private=
     right = _normalize_slice_nozzle_flow(body.get("nozzle_right_flow"))
     for i, item in enumerate(plan["rows"]):
         default = left if limits == [1] or i == 0 else right
-        if len(plan["rows"]) == 1 and plan["side"] == "right" and len(limits) == 2:
+        if len(plan["rows"]) == 1 and plan.get("side") == "right" and len(limits) == 2:
             default = right
         if not request_plate["rows"][i].get("flow"):
             item["flow"] = default or "standard"
@@ -6361,6 +6362,33 @@ def _prepare_plate(body, source, printer, process, filament, overrides, private=
     return plan
 
 
+def _prepare_model_parts(parts):
+    if not isinstance(parts, list) or not 1 <= len(parts) <= 31:
+        raise ValueError("Vælg højst 32 dele pr. plade.")
+    resolved = []
+    with closing(get_conn()) as conn:
+        for item in parts:
+            fid = item.get("file_id") if isinstance(item, dict) else None
+            if type(fid) is not int or not 0 < fid < 2**63:
+                raise ValueError("Ugyldig model på pladen.")
+            row = conn.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
+            if not row or not user_can_access_file(current_user, row, "upload"):
+                raise ValueError("Du har ikke adgang til alle dele på pladen.")
+            path = file_disk_path(row)
+            if (not path.is_file() or path.suffix.lower() not in {".stl", ".3mf"}
+                    or path.name.lower().endswith(".gcode.3mf")):
+                raise ValueError("Vælg STL- eller 3MF-modeller.")
+            plate_no, rotation = item.get("source_plate", 1), item.get("rotation", {})
+            if type(plate_no) is not int or plate_no < 1 or not isinstance(rotation, dict):
+                raise ValueError("Ugyldig plade eller rotation.")
+            angles = [rotation.get(k, 0) for k in "xyz"]
+            if any(type(n) not in (int, float) or not -180 <= n <= 180 for n in angles):
+                raise ValueError("Ugyldig rotation.")
+            resolved.append(dict(path=str(path), geometry=slice_geometry.transform(item.get("geometry", {})),
+                                 rotation=angles, source_plate=plate_no))
+    return resolved
+
+
 def _slice_material_plate(executable, plan, settings, source, output, manual=False):
     machine_path = settings.split(";")[0]
     machine = _read_profile_json_payload(Path(machine_path))
@@ -6390,7 +6418,7 @@ def _slice_material_plate(executable, plan, settings, source, output, manual=Fal
     proc, details = _run_bambu_with_runtime_fallback(cmd, executable)
     if proc.returncode or not archive.is_file():
         raise ValueError("Bambu Studio kunne ikke slice pladen. " + details[-650:])
-    slice_materials.verify(archive, plan, machine)
+    slice_materials.verify(archive, plan, machine, positioned=manual)
     if not _adopt_sliced_3mf_archive(archive, output, source_model_path=source):
         raise ValueError("Ugyldig printfil fra Bambu Studio.")
 
@@ -6868,12 +6896,14 @@ def _slice_stl_to_gcode(
         if geometry:
             settings = modern_profile_args[modern_profile_args.index("--load-settings") + 1]
             machine = _read_profile_json_payload(Path(settings.split(";")[0]))
-            manual = bool(geometry["x"] or geometry["y"])
+            manual = bool(geometry["x"] or geometry["y"] or geometry.get("parts"))
             bed = _extract_printer_bed_size_mm(machine) if manual else None
             if manual and not bed:
                 raise ValueError("Ukendt pladestørrelse.")
             model = slice_geometry.load(input_stl)
             slice_geometry.arrange(model, geometry, (rotation_x_degrees, rotation_y_degrees, rotation_z_degrees), bed)
+            if geometry.get("parts"):
+                model = slice_geometry.combine_parts(model, geometry["parts"], bed)
             if plate and plate.get("paint"):
                 prepared = output_gcode.with_name("paint.3mf")
                 slice_geometry.painted_project(model, plate["paint"], len(plate["rows"]), prepared)
@@ -10100,6 +10130,19 @@ def init_db() -> None:
                 file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
                 sha256 TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS bambu_cloud_sessions (
+                owner INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                client TEXT NOT NULL, auth BLOB, expires INTEGER NOT NULL,
+                sent INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+                checked INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS bambu_calibrations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                printer TEXT NOT NULL, side TEXT NOT NULL, diameter TEXT NOT NULL,
+                recorded INTEGER NOT NULL, readings TEXT NOT NULL,
+                UNIQUE (owner, printer, side, diameter)
+            );
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 username TEXT UNIQUE NOT NULL,
@@ -12591,6 +12634,8 @@ def upsert_file_record(
     disk_path: Path,
     uploaded_by: str,
     upload_client_id: Optional[str],
+    *,
+    transaction: Optional[sqlite3.Connection] = None,
 ) -> sqlite3.Row:
     folder = normalize_folder_path(folder_path)
     rel_path = upload_relative_path(folder, filename)
@@ -12609,7 +12654,7 @@ def upsert_file_record(
     except Exception:
         file_size = 0
 
-    with closing(get_conn()) as conn:
+    with (nullcontext(transaction) if transaction is not None else closing(get_conn())) as conn:
         conn.execute(
             """
             INSERT INTO files(
@@ -12668,7 +12713,8 @@ def upsert_file_record(
         ).fetchone()
         if row is not None:
             conn.execute("DELETE FROM slice_jobs WHERE file_id=?", (row["id"],))
-        conn.commit()
+        if transaction is None:
+            conn.commit()
 
     if row is None:
         raise RuntimeError("Kunne ikke oprette filpost")
@@ -16558,6 +16604,7 @@ def inject_template_globals():
         app_lang = DEFAULT_USER_LANGUAGE
     return {
         "app_build": APP_BUILD,
+        "local_tus": (ROOT_DIR / "static" / "vendor" / "tus.min.js").is_file(),
         "ui_version_marker": UI_VERSION_MARKER,
         "app_lang": app_lang,
         "language_options": USER_LANGUAGE_OPTIONS,
@@ -17037,6 +17084,11 @@ def profile_signup(token: str):
 @app.route("/logout")
 @login_required
 def logout():
+    if "bambu_client" in session:
+        with closing(get_conn()) as db:
+            bambu_cloud.forget_session(db)
+    if "studio_session" in session:
+        studio_bridge.end_session()
     logout_user()
     return redirect(url_for("login"))
 
@@ -17875,6 +17927,10 @@ def _studio_plate_materials(path, plate, raw, machines, machine):
         default = min(faces)
         roles = {k: v or default for k, v in roles.items()}
         used = sorted(set(roles.values()))
+        if machine["model"] == "Bambu Lab H3C":
+            # The primary nozzle drives the process preset and wall features.
+            used.remove(roles["wall_filament"])
+            used.insert(0, roles["wall_filament"])
     else:
         used = sorted(faces)
     if not used or len(used) > min(9, machine["capacity"]) or max(used) > len(materials):
@@ -17963,6 +18019,88 @@ def _import_studio_project(path, plate=1, private=()):
                 settings=overrides, warning=warning)
 
 
+_cut_lock = threading.BoundedSemaphore(1)
+
+
+def _store_cut_parts(source, directory, keys):
+    """Publish every output together. A failed cut never replaces a library file."""
+    folder, destination = folder_abs_path(source["folder_path"])
+    stem = Path(source["filename"]).stem.encode("utf-8")[:180].decode("utf-8", "ignore")
+    labels = {"a": "A", "b": "B", "pins": "Dyvel"}
+    created, records = [], []
+    try:
+        with closing(get_conn()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current = conn.execute("SELECT * FROM files WHERE id=?", (source["id"],)).fetchone()
+            if (not current or current["rel_path"] != source["rel_path"]
+                    or current["uploaded_at"] != source["uploaded_at"]
+                    or not user_can_access_file(current_user, current, "upload")):
+                raise ValueError("Originalen er flyttet eller ændret. Åbn modellen igen.")
+            for key in keys:
+                name = _allocate_unique_move_filename(conn, folder, f"{stem} - {labels[key]}.stl", 0)
+                path = destination / name
+                with (directory / (key + ".stl")).open("rb") as src, path.open("xb") as dst:
+                    created.append(path)
+                    shutil.copyfileobj(src, dst)
+                records.append(upsert_file_record(folder, name, path, current_user.username,
+                                                  None, transaction=conn))
+    except Exception:
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise
+    for row in records:
+        try:
+            enqueue_thumbnail(row["id"])
+        except Exception:
+            app.logger.exception("Could not enqueue cut thumbnail")
+    return [serialize_file_row(row) for row in records]
+
+
+@app.post("/api/files/<int:file_id>/cut")
+@login_required
+def api_cut_model(file_id):
+    if not current_user.is_admin:
+        abort(403)
+    if (request.content_length or 0) > 16384:
+        abort(413)
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify(ok=False, error="Kontrollér indstillingerne for snittet."), 400
+    with closing(get_conn()) as conn:
+        row = conn.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
+    if not row or not user_can_access_file(current_user, row, "upload"):
+        return jsonify(ok=False, error="Ingen adgang."), 403
+    source = file_disk_path(row)
+    if (not source.is_file() or source.suffix.lower() not in {".stl", ".3mf"}
+            or source.name.lower().endswith(".gcode.3mf")):
+        return jsonify(ok=False, error="Vælg en STL- eller 3MF-model."), 400
+    if not _cut_lock.acquire(blocking=False):
+        return jsonify(ok=False, error="Et andet snit er i gang. Prøv igen om lidt."), 409
+    try:
+        with tempfile.TemporaryDirectory(prefix="fjord-cut-") as workdir:
+            worker = subprocess.run(
+                [sys.executable, str(ROOT_DIR / "slice_cut.py"), str(source), workdir],
+                input=json.dumps(body).encode(), capture_output=True, timeout=75,
+                env={**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"})
+            if worker.returncode:
+                return jsonify(ok=False, error="Modellen kunne ikke skæres. Kontrollér filen og snittet."), 400
+            result = json.loads(worker.stdout)
+            if result.get("error"):
+                return jsonify(ok=False, error=result["error"]), 400
+            items = _store_cut_parts(row, Path(workdir), result["parts"])
+            return jsonify(ok=True, items=items, parts=result["parts"])
+    except subprocess.TimeoutExpired:
+        return jsonify(ok=False, error="Snittet tog for lang tid. Prøv en enklere model."), 408
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except Exception:
+        app.logger.exception("Could not store cut model")
+        return jsonify(ok=False, error="Kunne ikke gemme delene i mappen."), 500
+    finally:
+        _cut_lock.release()
+
+
+
 @app.get("/api/files/<int:file_id>/slice-preview/<kind>")
 @login_required
 def api_slice_preview(file_id, kind):
@@ -17983,8 +18121,15 @@ def api_slice_preview(file_id, kind):
                 private = filament_profiles.list_profiles(conn, int(current_user.id))
             return jsonify(ok=True, project=_import_studio_project(path, plate, private))
         if kind == "model":
-            data = slice_geometry.project_mesh(path, plate=plate).export(file_type="stl")
-            return send_file(io.BytesIO(data), mimetype="model/stl")
+            structure = []
+            data = slice_geometry.project_mesh(path, plate=plate, structure=structure).export(file_type="stl")
+            response = send_file(io.BytesIO(data), mimetype="model/stl")
+            # Keep large project structures out of HTTP headers.
+            if request.args.get("structure") == "1":
+                metadata = json.dumps(structure).encode()
+                response = app.response_class(len(metadata).to_bytes(4, "little") + metadata + data,
+                                              mimetype="application/octet-stream")
+            return response
         if kind == "layers":
             with zipfile.ZipFile(path) as archive:
                 info = archive.getinfo("Metadata/plate_1.gcode")
@@ -18550,12 +18695,15 @@ def api_slice_profiles():
     last_selection = _load_user_slice_selection(int(current_user.id))
     with closing(get_conn()) as conn:
         private = filament_profiles.list_profiles(conn, int(current_user.id))
+    filament_info = {}
+    machines = filament_profiles.extend(_slice_machine_catalog(data, filament_info), private)
     return jsonify(
         {
             "ok": True,
             "profiles": {
                 "printers": data.get("printers", []),
-                "machines": filament_profiles.extend(_slice_machine_catalog(data), private),
+                "machines": machines,
+                "filament_info": filament_info,
                 "print_profiles": data.get("print_profiles", []),
                 "filament_profiles": data.get("filament_profiles", []) + [p["name"] for p in private],
                 "private_filaments": private,
@@ -18710,6 +18858,36 @@ def api_slice_process_settings():
     )
 
 
+def _studio_bed_models():
+    """Only serve meshes named by installed Studio machine models."""
+    root = _find_bambu_profile_root(_resolve_bambustudio_executable())
+    beds = {}
+    if not root:
+        return beds
+    for path in (Path(root) / "machine").glob("*.json"):
+        config = _read_profile_json_payload(path) or {}
+        name, filename = config.get("name"), config.get("bed_model")
+        if (config.get("type") != "machine_model" or not name or not isinstance(filename, str)
+                or not re.fullmatch(r"[\w .-]+\.(?:stl|obj)", filename, re.I)):
+            continue
+        mesh = Path(root) / filename
+        if mesh.is_file() and not mesh.is_symlink():
+            beds.setdefault(mesh, []).append(name)
+    return beds
+
+
+@app.get("/api/slicer/plates/<name>")
+@login_required
+def api_studio_bed(name):
+    if not current_user.is_admin:
+        abort(403)
+    for mesh in _studio_bed_models():
+        if mesh.name == name:
+            return send_file(mesh, mimetype="model/stl" if mesh.suffix.lower() == ".stl" else "model/obj",
+                             max_age=86400)
+    abort(404)
+
+
 @app.route("/api/slicer/plates", methods=["GET"])
 @login_required
 def api_slicer_plates():
@@ -18718,13 +18896,18 @@ def api_slicer_plates():
 
     items: list[dict[str, Any]] = []
     try:
+        for mesh, models in _studio_bed_models().items():
+            items.append(dict(name=mesh.name, stem=mesh.stem, ext=mesh.suffix.lower(),
+                              models=models, size=mesh.stat().st_size,
+                              url=url_for("api_studio_bed", name=mesh.name, v=mesh.stat().st_mtime_ns)))
         if SLICER_PLATE_ASSET_DIR.exists():
             for path in sorted(SLICER_PLATE_ASSET_DIR.iterdir(), key=lambda p: p.name.lower()):
                 if not path.is_file():
                     continue
                 name = path.name
                 ext = path.suffix.lower()
-                if ext not in SLICER_PLATE_ASSET_ALLOWED_EXTS:
+                if (ext not in SLICER_PLATE_ASSET_ALLOWED_EXTS or name.lower() == "bbl-3dp-hotend.stl"
+                        or any(item["name"] == name for item in items)):
                     continue
                 rel = f"slicer-plates/{name}"
                 items.append(
@@ -18908,6 +19091,10 @@ def api_file_slice(file_id: int):
         if type(source_plate) is not int or source_plate < 1:
             raise ValueError("Ugyldig plade.")
         geometry = slice_geometry.transform(body.get("geometry", {}))
+        if "parts" in body:
+            if plate and not plate.get("roles"):
+                raise ValueError("Brug fordeling på samme model for at slice pladens dele sammen.")
+            geometry["parts"] = _prepare_model_parts(body["parts"])
         if plate and plate.get("layout") and (geometry["x"] or geometry["y"]):
             raise ValueError("Brug X og Y i objektlisten. Nulstil modellens position først.")
         if (geometry["x"] or geometry["y"]) and plate and plate.get("extra"):
@@ -24173,7 +24360,11 @@ except Exception as exc:
 
 import sys
 import printer_api
+import bambu_cloud
+import studio_bridge
 printer_api.register(sys.modules[__name__])
+bambu_cloud.register(sys.modules[__name__])
+studio_bridge.register(sys.modules[__name__])
 filament_profiles.register(sys.modules[__name__])
 
 from hub_session_guard import install as install_hub_session_guard

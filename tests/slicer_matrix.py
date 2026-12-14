@@ -221,6 +221,10 @@ def main():
             except Exception as exc:
                 failed += 1
                 print("FAIL",model,sizes,side,flow,process or "",type(exc).__name__,repr(str(exc))[:800],flush=True)
+        # A published plate also queues a thumbnail. Let its database write
+        # finish before TemporaryDirectory removes the test storage.
+        app.THUMB_QUEUE.join()
+        app.THUMB_DETAIL_QUEUE.join()
         print(f"{len(cases)-failed}/{len(cases)} passed")
         if failed:
             raise SystemExit(1)

@@ -1,0 +1,194 @@
+#studioConsole[open] {width:min(1360px,98vw); height:min(1020px,98dvh); color:var(--text)}
+#studioConsole[open].auth {width:min(562px,98vw); height:min(760px,96dvh)}
+#studioConsole[open].job {width:min(930px,98vw); height:min(960px,98dvh)}
+#studioConsole[open].setup {width:min(500px,96vw); height:min(380px,96dvh)}
+#studioConsole.auth #studioDisplay, #studioConsole.job #studioDisplay, #studioConsole.tip #studioDisplay {background:white}
+#studioConsole[open].tip {width:min(505px,97vw); height:min(675px,98dvh)}
+#studioConsole.tip :is(#studioKeys,#studioRead,#studioZoom,#studioSelection) {display:none}
+#studioConsole.tip #studioScreen {pointer-events:none}
+#studioConsole.tip #studioExpand {margin-left:auto}
+#studioConsole.tip #studioNext {min-width:100px}
+#studioConsole.setup :is(footer,#studioZoom,#studioHide,#studioScreen,#studioSelection) {display:none}
+#studioConsole:is(.setup,.job) #studioExpand {margin-left:auto}
+#studioConsole.setup #studioDisplay {background:var(--panel)}
+#studioConsole.setup #studioSetup {margin:auto; padding:24px; text-align:center; display:grid; justify-items:center; gap:15px}
+#studioSetup>.ui-icon {color:var(--accent); width:32px; height:32px}
+#studioSetup .btn {width:100%}
+#studioConsole.setup h2 {font-size:15px}
+#studioConsole.auth #studioNotice, #studioConsole.job #studioNotice {color:var(--text); background:var(--panel)}
+#studioConsole:is(.auth,.job) #studioNotice.cloud-error {color:var(--danger)}
+#studioConsole.job #studioRead {display:none}
+#studioConsole.auth #studioZoom, #studioConsole.auth #studioRead {display:none}
+#studioConsole.auth #studioSelection {display:none}
+#studioConsole.auth #studioExpand {margin-left:auto}
+#studioConsole.auth #studioTitle {font-size:15px}
+#studioConsole.auth #studioHide {display:none}
+#studioConsole header {gap:8px; padding:10px 14px}
+@media (max-width:680px) {
+  #studioConsole:not(.auth,.setup) header #studioTitle {display:none}
+  #studioConsole header #studioExpand {margin-right:auto; margin-left:0}
+}
+#studioConsole header :is(h2,button) {flex:none}
+#studioConsole #studioSelection {min-width:0; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px}
+#studioConsole footer {padding:10px 14px; position:relative; gap:10px}
+#studioConsole #studioKeys {flex:none}
+#studioConsole #studioRead {flex:none; margin-left:auto}
+#studioConsole #studioInstructions.cloud-error, #studioSaveStatus {color:var(--danger)}
+#studioReview[open] {width:min(650px,96vw); height:min(660px,94dvh)}
+#studioReview .review-body {min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:16px 20px}
+#studioReview .review-fields {display:grid; grid-template-columns:1.5fr 1fr 1fr; gap:12px; margin:14px 0}
+#studioReview label {display:grid; min-width:0; gap:6px; font-size:13px}
+#studioReview :is(.input,.select) {width:100%; min-width:0}
+#studioReview #studioSaveStatus:not(:empty) {margin:10px 0}
+@media(max-width:650px) {
+  #studioReview .review-fields {grid-template-columns:1fr 1fr; gap:8px}
+  #studioReview label:first-child {grid-column:span 2}
+  #studioConsole footer {flex-wrap:wrap}
+  #studioConsole footer .hint {flex-basis:100%}
+  #studioConsole #studioRead {flex:1}
+}
+#studioType {position:absolute; bottom:14px; right:20px; opacity:0; width:1px; height:1px; padding:0; pointer-events:none; font-size:16px}
+#studioDisplay {display:flex; min-width:0; min-height:0; overflow:auto; position:relative; background:#151922; overscroll-behavior:contain}
+#studioScreen {margin:auto; display:block; max-width:none; flex:none; outline:none; touch-action:pan-x pan-y pinch-zoom}
+#studioNotice {color:white; position:absolute; inset:0; background:#151922db; display:grid; place-content:center; padding:20px; text-align:center}
+#studioNotice.cloud-error {color:#ffd2b8}
+#studioZoom[aria-pressed=true] {color:var(--accent); background:var(--accent-soft,#fff3ea)}
+#resultCloud {flex-basis:100%}
+@media (max-width:560px) {
+  #studioConsole header {padding:7px; gap:5px}
+  #studioConsole header h2 {font-size:14px; gap:4px}
+  #studioConsole header .btn {padding:6px; font-size:12px}
+  #studioConsole footer .hint {font-size:11px}
+  #studioSelection {display:none}
+}
+
+/* Model picker and build plates */
+#sliceLoadModel,.plate-navigator button,#emptyPlateLoad {
+  display:flex; align-items:center; justify-content:center; flex:none; gap:8px;
+  min-height:36px; border-radius:9px; border:1px solid #444d5c; color:#e4e9f1;
+  background:#262c36; padding:7px 12px; font-size:13px; font-weight:580; cursor:pointer
+}
+#sliceLoadModel {margin-left:auto}
+#sliceLoadModel:hover,.plate-navigator button:hover,#emptyPlateLoad:hover {background:#353d4c; color:white}
+#sliceLoadModel .ui-icon {color:#ff9367; width:17px}
+#sliceModal [hidden],.studio-dialog [hidden] {display:none!important}
+.plate-navigator,#workPlates {display:flex; align-items:center; gap:5px; min-width:0}
+.plate-navigator {position:absolute; z-index:2; left:18px; bottom:14px; max-width:calc(100% - 36px);
+  background:#181d26e8; padding:5px; border-radius:11px; border:1px solid #465060}
+#workPlates {overflow-x:auto; scrollbar-width:thin}
+.plate-navigator button {font-variant-numeric:tabular-nums; min-height:31px; min-width:33px; padding:5px 8px; border-radius:6px; border-color:transparent}
+.plate-navigator button .ui-icon {width:16px; height:16px}
+.plate-navigator button[aria-pressed=true] {border-color:#ff8a59; background:#ff7f422b; color:#ffb38d}
+#emptyPlateLoad {position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:1; white-space:nowrap; padding:14px 20px}
+#sliceDropOverlay {position:absolute; inset:12px; z-index:6; pointer-events:none; display:grid; justify-items:center; align-content:center; gap:10px;
+  border:2px dashed #ff986c; border-radius:12px; color:white; background:#18202ceb; overflow-wrap:anywhere}
+#sliceDropOverlay .ui-icon {width:36px; height:36px; color:#ff986c}
+.studio-dialog {padding:0; width:min(940px,calc(100vw - 32px)); max-width:100vw; max-height:96dvh;
+  background:white; color:var(--text); box-shadow:0 20px 70px #080f2059; border:none; border-radius:17px; overflow:hidden}
+.studio-dialog[open] {display:grid; grid-template-rows:auto minmax(0,1fr) auto; height:min(630px,92dvh)}
+.studio-dialog::backdrop {background:#101827a3; backdrop-filter:blur(4px)}
+.studio-dialog header,.studio-dialog footer,.studio-dialog h2,.picker-server-head,#pickerPath,.picker-row {display:flex; align-items:center; gap:12px}
+.studio-dialog header,.studio-dialog footer {justify-content:space-between; padding:14px 19px; border-bottom:1px solid var(--border)}
+.studio-dialog h2 {margin:0; font-size:19px; letter-spacing:-.03em}
+.studio-dialog h2 .ui-icon {color:var(--accent); width:21px; height:21px}
+.studio-dialog h3 {margin:0; font-size:15px; letter-spacing:-.015em}
+.studio-dialog .hint {margin:0; font-size:12px; line-height:1.55; overflow-wrap:anywhere}
+.studio-dialog footer {border-top:1px solid var(--border); border-bottom:0}
+.studio-dialog footer .btn {min-width:135px}
+.studio-dialog footer .select {width:auto; min-width:0}
+.picker-layout {display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); min-height:0}
+.picker-local,.picker-server {min-height:0; display:grid; gap:14px; padding:20px; grid-template-rows:auto auto minmax(0,1fr)}
+.picker-local {background:#f7f8fa; border-right:1px solid var(--border); grid-template-rows:auto minmax(0,1fr) auto}
+#pickerDrop {display:flex; flex-direction:column; gap:8px; align-items:center; justify-content:center; background:white;
+  border:1.5px dashed #afbacd; border-radius:12px; padding:18px; font-size:14px; color:var(--text); text-align:center}
+#pickerDrop .ui-icon {width:32px; height:32px; color:var(--accent); margin-bottom:9px}
+#pickerDrop strong {font-size:16px}
+#pickerDrop span {color:var(--accent-2); font-weight:590}
+#pickerDrop small {color:var(--muted)}
+#pickerDrop:hover,#pickerDrop.dragging {border-color:var(--accent); background:#fff1ea}
+.picker-server-head {justify-content:space-between}
+#pickerSearch {width:min(54%,230px); min-width:0}
+#pickerPath {gap:6px; overflow:auto; scrollbar-width:thin; padding:2px 0; color:var(--muted)}
+#pickerPath .ui-icon {width:14px; height:14px; flex:none}
+#pickerPath button {flex:none; display:flex; align-items:center; gap:7px; color:var(--quiet); font-size:13px; background:none; border:none; padding:4px}
+#pickerPath button:hover,#pickerPath button:last-child {color:var(--accent-2)}
+#pickerList {min-height:0; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin}
+.picker-row {width:100%; min-width:0; padding:9px 10px; text-align:left; font-size:14px; font-weight:560; border:1px solid transparent;
+  background:transparent; color:var(--text); border-radius:9px; min-height:48px}
+.picker-row img,.picker-row .ui-icon {width:27px; height:27px; flex:none; object-fit:contain; border-radius:4px}
+.picker-row.folder .ui-icon {color:#66728a; padding:2px}
+.picker-row span {flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.picker-row .ui-icon:last-child {width:18px}
+.picker-row small {color:var(--quiet); font-size:12px}
+.picker-row:hover {background:#f4f6f9}
+.picker-row[aria-pressed=true] {border-color:#f5beaa; background:#fff1ea; color:var(--accent-2)}
+#pickerStatus.error,#cutStatus {color:var(--danger)}
+#plateOverview[open] {width:min(1250px,96vw); height:min(850px,93dvh)}
+#overviewScene {position:relative; min-height:0; background:radial-gradient(ellipse at center,#353c46,#1a202b)}
+#overviewCanvas {position:absolute; width:100%; height:100%; touch-action:none; cursor:grab}
+#overviewStatus {position:absolute; left:12px; top:12px; color:white; font-size:13px; pointer-events:none}
+#overviewList {display:flex; gap:7px; overflow:auto; padding:14px}
+#overviewList button {max-width:230px; flex:none; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; display:block}
+#plateTreeBox .slice-studio-card-title button,#cutTitle button {margin-left:auto}
+#plateTree {display:grid; gap:6px; font-size:13px; overflow-wrap:anywhere}
+#plateTree details {min-width:0; padding:4px 0}
+#plateTree details>details {margin-left:14px; border-left:1px solid #dfe4eb; padding:0 0 0 5px}
+#plateTree details[open]>summary {margin-bottom:2px}
+#plateTree summary,.tree-part {list-style:none; display:flex; width:100%; border:0; align-items:center; gap:7px;
+  text-align:left; background:transparent; border-radius:7px; padding:7px 8px; font-size:13px; cursor:pointer}
+#plateTree summary>span,.tree-part span {white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+#plateTree summary::before {content:""; width:5px; height:5px; transform:rotate(-45deg); border:solid currentColor; border-width:0 1.5px 1.5px 0; flex:none; margin-right:4px}
+#plateTree details[open]>summary::before {transform:rotate(45deg)}
+#plateTree .ui-icon {width:15px; height:15px; color:var(--muted); flex:none}
+#plateTree summary small {margin-left:auto; font-variant-numeric:tabular-nums; font-weight:500; color:var(--muted)}
+#plateTree .tree-plate {background:#f6f7fa; border-radius:10px; padding:5px}
+#plateTree .selected>summary>.ui-icon {color:var(--accent)}
+#plateTree .icon-btn,.cut-pin .icon-btn {min-width:25px; width:25px; height:25px; padding:3px; flex:none}
+.tree-part,.tree-native {font-weight:510; color:var(--quiet); padding-left:25px}
+.tree-native {display:block; padding:5px 10px}
+#plateTree summary:hover,.tree-part:hover {background:#e8edf4}
+.tree-part[aria-pressed=true] {background:#ffe9df; color:var(--accent-2)}
+.tree-actions,.cut-buttons,.cut-check {display:flex; align-items:center; gap:8px}
+.tree-actions .btn {flex:none}
+.tree-actions #removePart {color:var(--danger)}
+#partsHint,#cutCard p {margin:0}
+#cutSettings,#cutConnections {border:none; min-width:0; margin:0; padding:0; display:grid; gap:11px}
+.cut-grid {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px}
+.cut-grid label {display:grid; gap:6px; align-content:end}
+#cutRange {width:100%; accent-color:var(--accent); margin:0}
+#cutSizes {display:block; font-variant-numeric:tabular-nums; text-align:center}
+#cutPins {display:grid; gap:6px}
+.cut-pin {display:flex; align-items:center; gap:8px; font-size:13px}
+.cut-pin label {display:flex; gap:6px; align-items:center}
+.cut-buttons {justify-content:flex-end}
+#sliceModal.cut-pending :is(.slice-studio-header,.slice-studio-stage,.slice-studio-sidebar,.slice-studio-footer) {pointer-events:none}
+@media(max-width:1100px) {
+  #sliceLoadModel span,#openSlicerPicker span {display:none}
+  #sliceLoadModel {padding:6px 9px}
+}
+@media(max-width:880px),(max-height:590px) {
+  .plate-navigator {bottom:4px; left:6px; padding:2px; gap:2px; border-radius:7px; max-width:calc(100% - 12px)}
+  .plate-navigator button {min-width:25px; min-height:25px; padding:3px 5px; font-size:11px}
+  .plate-navigator button .ui-icon {width:14px; height:14px}
+  #workPlates {gap:2px}
+  .slice-stage-tool-strip .slice-stage-tool-btn {min-width:34px; padding:6px}
+}
+@media(max-width:690px) {
+  .studio-dialog[open] {width:100vw; height:100dvh; max-height:100dvh; border-radius:0}
+  .studio-dialog header,.studio-dialog footer {padding:10px 12px; gap:7px}
+  .picker-layout {grid-template-columns:1fr; grid-template-rows:auto minmax(0,1fr)}
+  .picker-server,.picker-local {padding:12px; gap:8px; min-width:0}
+  .picker-local {border-bottom:1px solid var(--border); grid-template-rows:auto auto}
+  .picker-local h3 {display:none}
+  #pickerDrop {display:grid; grid-template-columns:auto 1fr; gap:4px; padding:12px; text-align:left; font-size:12px}
+  #pickerDrop .ui-icon {width:23px; height:23px; grid-row:1/3; margin:0 10px}
+  #pickerDrop strong {font-size:13px}
+  #pickerDrop small {display:none}
+  .studio-dialog footer {flex-wrap:wrap}
+  .studio-dialog footer .select {flex:1; font-size:12px; padding:8px 4px}
+  .studio-dialog footer .btn {padding:9px; font-size:12px; min-width:110px}
+  #pickerStatus {order:-1; width:100%}
+  #pickerStatus:empty {display:none}
+  .tree-actions {flex-wrap:wrap}
+}
+@media(max-height:500px) { .picker-layout {overflow:auto; grid-template-rows:minmax(260px,1fr)} }

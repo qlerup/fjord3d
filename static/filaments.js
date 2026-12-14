@@ -50,8 +50,16 @@
   const use = $("materialUse"), save = $("materialSave"), remove = $("materialDelete");
   const upload = $("materialFiles"), importer = $("materialImport");
   if (!open) return;
-  window.initFilamentLibrary = ({api, load, selected, choose}) => {
-    let catalog, profiles = new Map(), scope, inSlice, entry, changes, token = 0, pending = false;
+  window.initFilamentLibrary = ({api, uiIcon, load, selected, choose}) => {
+    let catalog, profiles = new Map(), scope, folder = "", inSlice, entry, changes, token = 0, pending = false;
+    const sort = new Intl.Collator(undefined, {numeric:true, sensitivity:"base"}).compare;
+    const info = name => profiles.get(name) || catalog.filament_info[name] || {};
+    const tr = text => window.Fjord3DI18n?.translateText(text) || text;
+    function materialFamily(name) {
+      // Studio distinguishes ABS-GF, PLA-CF, etc. Preserve the full type in the editor.
+      const type = (info(name).material || "").trim().toUpperCase();
+      return type.split(/[-+\s]/)[0] || tr("Andre materialer");
+    }
     const post = body => api("/api/slice/filaments", {method:"POST", body});
     const message = (text="", error=false) => {
       status.hidden = !text;
@@ -74,6 +82,15 @@
       use.hidden = !inSlice;
       use.disabled = !editable || Boolean(dirty()) || !entry?.profile.printers.includes(selected().machine);
     }
+    function navigate(key) {
+      const previous = folder;
+      folder = key;
+      renderList();
+      list.scrollTo(0,0);
+      const target = key ? list.querySelector(".material-back") :
+        [...list.querySelectorAll(".material-folder")].find(b => b.dataset.family === previous);
+      target?.focus();
+    }
     function renderList() {
       const names = machine.value ? catalog.machines[machine.value].filaments : catalog.filament_profiles;
       const query = search.value.toLowerCase().trim();
@@ -84,9 +101,38 @@
       document.querySelectorAll("[data-material-scope]").forEach(b =>
         b.setAttribute("aria-pressed", String(b.dataset.materialScope === scope)));
       const fragment = document.createDocumentFragment();
-      for (const name of scope === "personal" ? own : stock) {
-        const profile = profiles.get(name);
-        if (!([name, profile?.material, profile?.vendor].join(" ").toLowerCase().includes(query))) continue;
+      const visible = (scope === "personal" ? own : stock).filter(name => {
+        const p = info(name);
+        return !query || [name,p.material,p.vendor].join(" ").toLowerCase().includes(query);
+      }).sort(sort);
+      const folders = new Map();
+      for (const name of visible) {
+        const family = materialFamily(name);
+        if (!folders.has(family)) folders.set(family, []);
+        folders.get(family).push(name);
+      }
+      if (!query && !folders.has(folder)) folder = "";
+      if (!query && !folder) {
+        for (const family of [...folders.keys()].sort(sort)) {
+          const button = node("button","material-row material-folder");
+          button.type = "button";
+          button.dataset.family = family;
+          button.innerHTML = uiIcon("folder");
+          button.append(node("strong", null, family),node("small", null, folders.get(family).length));
+          button.insertAdjacentHTML("beforeend", uiIcon("next"));
+          button.onclick = () => navigate(family);
+          fragment.append(button);
+        }
+      } else if (!query) {
+        const back = node("button","material-row material-back");
+        back.type = "button";
+        back.innerHTML = uiIcon("back");
+        back.append(node("strong",null,tr("Alle materialer")),node("small",null,folder));
+        back.onclick = () => navigate("");
+        fragment.append(back);
+      }
+      for (const name of query ? visible : (folders.get(folder) || [])) {
+        const profile = info(name);
         const row = node("button", "material-row");
         const [title, ...suffix] = name.split(" @");
         const text = node("span");
@@ -101,9 +147,17 @@
         fragment.append(row);
       }
       if (!fragment.childNodes.length) {
-        fragment.append(node("p","hint",query ? "Ingen match." : "Vælg en standardprofil og gem en kopi, eller importér dine profiler fra Bambu Studio."));
+        if (scope === "personal" && machine.value && profiles.size && !own.length) {
+          const all = node("button","material-row material-back",tr("Alle printere og dyser"));
+          all.type = "button";
+          all.onclick = () => { machine.value=""; machine.onchange(); };
+          fragment.append(node("p","hint",tr("Ingen egne profiler til denne dyse.")), all);
+        } else {
+          fragment.append(node("p","hint",tr(query ? "Ingen match." : "Vælg en standardprofil og gem en kopi, eller importér dine profiler fra Bambu Studio.")));
+        }
       }
       list.replaceChildren(fragment);
+      return visible[0];
     }
     function setWarning(lines) {
       const caution = $("materialCaution");
@@ -261,8 +315,9 @@
         ...Object.keys(catalog.machines).sort().map(key=>new Option(key,key)));
       machine.value=machineName;
       scope=newScope;
+      folder="";
       search.value="";
-      renderList();
+      return renderList();
     }
     async function refresh() {
       catalog = await load(true);
@@ -283,8 +338,8 @@
         await refresh();
         if (!open.open) return;
         const current = selected();
-        display(inSlice ? current.machine : "", (inSlice ? profiles.has(current.name) : profiles.size) ? "personal" : "stock");
-        const first = inSlice && current.name ? current.name : list.querySelector("button")?.title;
+        const initial = display(inSlice ? current.machine : "", (inSlice ? profiles.has(current.name) : profiles.size) ? "personal" : "stock");
+        const first = inSlice && current.name ? current.name : initial;
         if (first) await loadEntry(first);
         else message("Der er ingen tilgængelige profiler.");
       } catch (e) { message(e.message,true); }
@@ -310,6 +365,7 @@
           editor.hidden=true;
           message("Profilen er slettet.");
         } else {
+          folder=materialFamily(result.profile.name);
           await loadEntry(result.profile.name,"Profilen er gemt på din konto.");
         }
       } catch (e) {message(e.message,true);}
@@ -363,17 +419,19 @@
     open.oncancel=e=>{e.preventDefault(); close();};
     open.onkeydown=e=>e.stopPropagation();
     nameInput.oninput=actions;
-    search.oninput=renderList;
+    search.oninput=()=>{ renderList(); list.scrollTo(0,0); };
     machine.onchange=()=>{
-      renderList();
-      const first = list.querySelector("button");
-      if (first && !pending && !dirty()) loadEntry(first.title);
+      folder="";
+      const first = renderList();
+      if (first && !pending && !dirty()) loadEntry(first);
     };
     variant.onchange=renderFields;
     filter.oninput=renderFields;
     document.querySelectorAll("[data-material-scope]").forEach(b=>b.onclick=()=>{
       scope=b.dataset.materialScope;
+      folder="";
       renderList();
+      list.scrollTo(0,0);
     });
     importer.onclick=()=>{ if (discard()) upload.click(); };
     upload.onchange=()=>{

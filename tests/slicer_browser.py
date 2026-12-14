@@ -93,6 +93,14 @@ def private_presets(page):
     import json
     page.click("#editFilaments")
     expect(page.locator("#materialName")).to_contain_text("Bambu PLA Basic")
+    page.locator('.material-folder[data-family="ABS"]').click()
+    expect(page.locator('#materialRows button[title]')).to_have_count(4)
+    expect(page.locator('#materialRows')).to_contain_text("Bambu ABS-GF")
+    page.fill("#materialSearch","PLA Basic")
+    expect(page.locator('#materialRows')).to_contain_text("Bambu PLA Basic")
+    page.fill("#materialSearch","")
+    page.click("#materialRows .material-back")
+    expect(page.locator('.material-folder[data-family="PETG"]')).to_be_visible()
     for lang, title, placeholder in (("en", "Filament library", "Search for filament"),
                                      ("fr", "Bibliothèque de filaments", "Rechercher un filament"),
                                      ("da", "Filamentbibliotek", "Søg efter filament")):
@@ -111,6 +119,7 @@ def private_presets(page):
     page.click("#materialSave")
     expect(page.locator("#materialDelete")).to_be_visible()
     expect(page.locator("#materialName")).to_have_text("QA - Green")
+    expect(page.locator("#materialRows .material-back")).to_contain_text("PLA")
     page.select_option("#materialVariant","1")
     expect(page.locator('[data-filament-key="filament_flow_ratio"]')).to_have_value("0.967")
     page.click("#materialUse")
@@ -231,6 +240,78 @@ def check_app_icons(page):
         assert icon["sizes"] == f"{size[0]}x{size[1]}"
 
 
+def check_workspace(page):
+    """Keep actual cut parts, tool assignments and manual positions through a plate switch."""
+    page.click("#sliceModalCloseBtn")
+    page.click('.quick-slice[data-file-id="1"]')
+    page.wait_for_selector("#sliceModalStartBtn:enabled")
+    page.select_option("#slicePrinterSelect",label="Bambu Lab H3C")
+    page.select_option("#sliceNozzleLeftDiameterSelect","0.4")
+    page.select_option("#sliceFilamentProfileSelect","Bambu PLA Basic @BBL H3C")
+    page.fill("#plateFirstColor input","#808080")
+    page.select_option("#diameter-solid_infill_filament","0.2")
+    ready = "#slicePreviewCanvas:not([aria-busy])"
+    page.wait_for_selector(ready)
+    page.click("#sliceToolCutBtn")
+    page.select_option("#cutMode","dowel")
+    page.fill("#cutDiameter","2")
+    page.fill("#cutDepth","2")
+    page.click("#cutAdd")
+    page.click("#cutAdd")
+    page.locator("#cutPins input").first.fill("-4")
+    with page.expect_response(lambda r:r.url.endswith("/cut")) as cut:
+        page.click("#cutApply")
+    assert cut.value.ok, cut.value.text()
+    expect(page.locator("#plateTree .tree-part")).to_have_count(4)
+    expect(page.locator("#plateTree")).to_contain_text("Dyvel 2")
+    page.wait_for_selector(ready)
+    page.select_option("#movePartTo","new")
+    page.wait_for_selector(ready)
+    page.click("#allWorkPlates")
+    expect(page.locator("#overviewStatus")).to_contain_text("Klik")
+    expect(page.locator("#overviewList button")).to_have_count(2)
+    page.locator("#overviewList button").first.click()
+    page.wait_for_selector(ready)
+    page.click('[data-workspace="setup"]')
+    expect(page.locator("#diameter-solid_infill_filament")).to_have_value("0.2")
+    with page.expect_response(lambda r:r.url.endswith("/slice")) as req:
+        page.click("#sliceModalStartBtn")
+    assert req.value.ok, req.value.text()
+    parts = req.value.request.post_data_json["parts"]
+    assert len(parts)==2 and parts[0]["file_id"]==parts[1]["file_id"]
+    assert parts[0]["geometry"]!=parts[1]["geometry"]
+    expect(page.locator("#sliceModalStatus")).to_contain_text("Slicing færdig", timeout=55000)
+    page.click("#addWorkPlate")
+    expect(page.locator("#emptyPlateLoad")).to_be_visible()
+    page.click("#emptyPlateLoad")
+    expect(page.locator("#slicePicker")).to_be_visible()
+    for width in (320,1420):
+        page.set_viewport_size(dict(width=width,height=820))
+        assert_fit(page,["#slicePicker",".picker-layout"])
+    source = page.request.get(urljoin(page.url,"/api/files/1/download")).body()
+    file = {"name":"Cube Test.stl","mimeType":"model/stl","buffer":source}
+    page.locator("#pickerInput").set_input_files(file)
+    expect(page.locator("#sliceModalFileName")).to_have_text(file["name"],timeout=16000)
+    page.wait_for_selector(ready)
+    page.click("#sliceLoadModel")
+    page.locator("#pickerList .picker-row:not(.folder)").filter(has_text="Cube Test.stl").first.click()
+    page.click("#pickerOpen")
+    expect(page.locator(".tree-plate.selected .tree-part")).to_have_count(2)
+    page.wait_for_selector(ready)
+    transfer=page.evaluate_handle("""data=>{
+        const dt=new DataTransfer();
+        dt.items.add(new File([new Uint8Array(data)],"Dropped.stl",{type:"model/stl"}));
+        return dt;
+    }""",list(source))
+    for event in ("dragenter","dragover","drop"):
+        page.dispatch_event("#slicePreviewCanvas",event,{"dataTransfer":transfer})
+    transfer.dispose()
+    expect(page.locator(".tree-plate.selected .tree-part")).to_have_count(3,timeout=16000)
+    expect(page.locator(".tree-plate.selected")).to_contain_text("Dropped")
+    page.wait_for_selector(ready)
+    print("Cut, two dowels, mixed diameters, multiple plates, drop and both pickers OK")
+
+
 def verify(url, login):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel=os.getenv("BROWSER_CHANNEL") or None,
@@ -262,6 +343,14 @@ def verify(url, login):
         expect(page.locator("#materialOwnCount")).to_have_text("0")
         expect(page.locator("#materialStockCount")).to_have_text("2247")
         expect(page.locator("#materialImport")).to_be_enabled()
+        beds = page.request.get(url + "/api/slicer/plates").json()["items"]
+        supported = {model:bed["name"] for bed in beds for model in bed.get("models", [])}
+        assert len(supported) == 16 and supported["Bambu Lab H3C"] == "bbl-3dp-H3C.stl"
+        assert supported["Bambu Lab H2S"] == "bbl-3dp-O1S.stl"
+        for bed in beds:
+            response = page.request.get(urljoin(url,bed["url"]))
+            assert response.ok and len(response.body()) == bed["size"]
+        assert page.request.get(url+"/api/slicer/plates/bbl-3dp-hotend.stl").status==404
         page.click("#materialClose")
         page.click('[data-tab="files"]')
         page.keyboard.press("Control+k")
@@ -290,6 +379,7 @@ def verify(url, login):
         page.select_option("#slicePrinterSelect", label="Bambu Lab A1")
         expect(page.locator("#sliceNozzleLeftFlowSelect")).to_be_disabled()
         page.select_option("#slicePrinterSelect", label="Bambu Lab H2D")
+        expect(page.locator("#h3cRoles")).to_be_hidden()
         page.select_option("#sliceNozzleRightDiameterSelect", "0.6")
         expect(page.locator("#nozzleFlowNote")).to_be_hidden()
         expect(page.locator('#sliceNozzleRightFlowSelect [value="high_flow"]')).to_be_enabled()
@@ -305,6 +395,23 @@ def verify(url, login):
         expect(page.locator("#sliceNozzleLeftFlowSelect")).to_have_value("tpu285")
         expect(page.locator("#nozzleFlowNote")).to_contain_text("TPU285")
         page.select_option("#sliceFilamentProfileSelect", "Bambu PLA Basic @BBL H3C")
+        expect(page.locator("#h3cRoles")).to_be_visible()
+        page.fill("#plateFirstColor input","#808080")
+        page.select_option("#diameter-solid_infill_filament","0.2")
+        expect(page.locator("#profile-solid_infill_filament")).to_have_value("2")
+        expect(page.locator("#plateRows input[type=color]")).to_have_value("#808080")
+        assert all("0.2 nozzle" in name for name in page.locator(
+            "#profile-solid_infill_filament option").evaluate_all("os=>os.map(o=>o.value)") if name!="2")
+        expect(page.locator("#profile-sparse_infill_filament")).to_have_value("1")
+        page.select_option("#diameter-support_filament","0.2")
+        expect(page.locator("#profile-support_interface_filament")).to_have_value("2")
+        expect(page.locator("#h3cSupportNotice")).to_be_visible()
+        page.check("#h3cSupportEnabled")
+        expect(page.locator("#h3cSupportNotice")).to_be_hidden()
+        page.uncheck("#h3cSupportEnabled")
+        page.select_option("#diameter-support_filament","")
+        page.select_option("#diameter-solid_infill_filament","")
+        expect(page.locator("#plateRows fieldset")).to_have_count(0)
         page.set_viewport_size(dict(width=390, height=844))
         private_presets(page)
         page.set_viewport_size(dict(width=1520, height=950))
@@ -431,7 +538,7 @@ def verify(url, login):
         page.click("#importProject")
         expect(page.locator("#sliceModalStatus")).to_contain_text("Profil indlæst")
         expect(page.locator("#plateMode")).to_have_value("roles")
-        expect(page.locator("#plateRoles select").nth(1)).to_have_value("2")
+        expect(page.locator("#profile-sparse_infill_filament")).to_have_value("2")
         expect(page.locator("#plateFirstColor input")).to_have_value("#118822")
         expect(rack.first).to_have_value("0.6")
         expect(page.locator('[data-filament-flow="2"]')).to_have_value("high_flow")
@@ -441,6 +548,7 @@ def verify(url, login):
         assert second.value.request.post_data_json["source_plate"] == 2
         expect(page.locator("#sliceModalStatus")).to_contain_text("Slicing færdig", timeout=45000)
         print("Two plates, role assignments and mixed flows OK")
+        check_workspace(page)
         assert not errors, errors
         browser.close()
 

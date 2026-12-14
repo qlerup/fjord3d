@@ -107,7 +107,7 @@ def machine_settings(path, read):
     return collect(path, 0)
 
 
-def catalog(root, profiles, read):
+def catalog(root, profiles, read, filament_info=None):
     """Use Studio's explicit compatibility lists, including shared presets."""
     rules = read(root.parent.parent / "info" / "multi_nozzle_rules.json") or {}
     models = rules.get("printer_models", {})
@@ -131,8 +131,7 @@ def catalog(root, profiles, read):
         for path in (root / kind).rglob("*.json"):
             data = read(path) or {}
             if kind == "filament" and data.get("type") == kind:
-                variants[data["name"]] = (data.get("inherits"), data.get("include", []),
-                                          data.get("filament_extruder_variant"))
+                variants[data["name"]] = data
             if (data.get("type") != kind or str(data.get("from", "")).lower() == "unsupported"
                     or str(data.get("instantiation", "")).lower() in {"false", "0", "no"}):
                 continue
@@ -142,20 +141,31 @@ def catalog(root, profiles, read):
                     machines[printer][field].append(name)
                     if kind == "filament" and printable_mask(data) != 3:
                         machines[printer]["filament_sides"][name] = printable_mask(data)
-    def filament_variants(name, depth=0):
+    def filament_field(name, key, depth=0):
         if not name or depth > 16 or name not in variants:
-            return []
-        parent, templates, own = variants[name]
-        if own:
-            return own
-        for template in reversed(templates):
-            if found := filament_variants(template, depth+1):
+            return None
+        data = variants[name]
+        if key in data:
+            return data[key]
+        for template in reversed(data.get("include", [])):
+            if (found := filament_field(template, key, depth+1)) is not None:
                 return found
-        return filament_variants(parent, depth+1)
+        return filament_field(data.get("inherits"), key, depth+1)
+
+    if filament_info is not None:
+        # A preset can support many printers. Send its resolved metadata once.
+        for name in profiles["filament_profiles"]:
+            info = {}
+            for key, field in (("material", "filament_type"), ("vendor", "filament_vendor"),
+                               ("color", "default_filament_colour"), ("filament_id", "filament_id")):
+                value = filament_field(name, field)
+                if value:
+                    info[key] = value[0] if isinstance(value, list) else value
+            filament_info[name] = info
 
     for entry in machines.values():
         for name in entry["filaments"]:
-            available = variant_flows(filament_variants(name))
+            available = variant_flows(filament_field(name, "filament_extruder_variant") or [])
             if available:
                 entry["filament_flows"][name] = available
         if entry["process"] not in entry["processes"]:
@@ -170,11 +180,18 @@ def prepare(request, machine, machines, primary, process, overrides):
         raise ValueError("Vælg en printerprofil til flerfarveprint.")
     rows = request.get("rows")
     info = machines[machine]
-    if not isinstance(rows, list) or not (1 if "layout" in request else 2) <= len(rows) <= 9:
+    slots = request.get("nozzle_slots")
+    if slots is not None:
+        if (info["model"] != "Bambu Lab H3C" or not isinstance(slots, list) or not isinstance(rows, list)
+                or len(slots) != len(rows) or any(type(n) is not int or not 1 <= n <= info["capacity"] for n in slots)
+                or len(set(slots)) != len(slots)):
+            raise ValueError("Vælg en unik H3C-dyse til hvert filament.")
+    minimum = 1 if "layout" in request or (slots and request.get("roles")) else 2
+    if not isinstance(rows, list) or not minimum <= len(rows) <= 9:
         raise ValueError("Vælg mellem 2 og 9 filamenter.")
     if process not in info["processes"]:
         raise ValueError("Vælg en kompatibel printprofil.")
-    if set(overrides).intersection({"filament_map", "filament_map_mode", "filament_nozzle_map",
+    if set(overrides).intersection({"filament_map", "filament_map_mode", "filament_nozzle_map", "extruder_nozzle_slot",
                                     "extruder_nozzle_count", "filament_volume_map", "print_extruder_id"}):
         raise ValueError("Dyser styres af projektets filamenter.")
     variants = {v["diameter"]: k for k, v in machines.items() if v["model"] == info["model"]}
@@ -200,7 +217,10 @@ def prepare(request, machine, machines, primary, process, overrides):
             raise ValueError("Vælg en farve for hvert filament.")
         flow = row.get("flow") or "standard"
         flow_name(flow)
-        selected.append(dict(machine=variant, diameter=size, profile=profile, color=color, flow=flow))
+        item = dict(machine=variant, diameter=size, profile=profile, color=color, flow=flow)
+        if slots:
+            item["slot"] = slots[len(selected)]
+        selected.append(item)
     if selected[0]["machine"] != machine or selected[0]["profile"] != primary:
         raise ValueError("Første filament skal matche printerens valgte profil.")
     if "layout" in request:
@@ -240,6 +260,10 @@ def routing(plan, machine):
     installed = [1] if ams else ([1, count - 1] if len(limits) == 2 else [count])
     groups = [0] * count if ams else list(range(count))
     extruders = [1 if i < installed[0] else 2 for i in groups]
+    if "slot" in rows[0]:
+        if len(limits) != 1 or any(row["slot"] > limits[0] for row in rows):
+            raise ValueError("Den valgte dyse findes ikke på printeren.")
+        groups = [row["slot"] - 1 for row in rows]
     diameters = sizes[:sum(installed)]
     volumes = [flow_name(row.get("flow")) for row in rows]
     if any(v != "Standard" for v in volumes):
@@ -285,10 +309,14 @@ def routing(plan, machine):
             args.append("--" + key.replace("_", "-") + "=" + str(number))
     else:
         args += ["--allow-multicolor-oneplate", "--load-filament-ids=" + csv(range(1, count + 1))]
+    if "slot" in rows[0]:
+        groups = [row["slot"] - 1 for row in rows]
+        args = [a for a in args if not a.startswith("--filament-nozzle-map=")]
+        args += ["--extruder-nozzle-slot=" + csv(groups), "--filament-nozzle-map=" + csv(groups)]
     return args, groups, extruders
 
 
-def verify(archive, plan, machine):
+def verify(archive, plan, machine, *, positioned=False):
     """Never publish a plate silently downgraded by Studio."""
     _, groups, extruders = routing(plan, machine)
     with zipfile.ZipFile(archive) as z:
@@ -303,11 +331,21 @@ def verify(archive, plan, machine):
         objects = info.findall("plate/object")
         expected = len(plan["layout"]["objects"]) if plan.get("layout") else (
             1 if plan["roles"] or plan.get("paint") else len(groups))
+        # With --arrange 0 Studio can omit the slice_info object list for
+        # an already positioned STL. Verify the actual 3MF build in that case.
+        if (positioned and not objects and expected == 1 and not plan.get("layout")
+                and info.find("plate/metadata[@key='outside'][@value='false']") is not None):
+            build = ElementTree.fromstring(z.read("3D/3dmodel.model"))
+            objects = build.findall("{*}build/{*}item")
+            if any(obj.get("printable") != "1" for obj in objects):
+                raise ValueError("Printfilen har en del, der ikke kan printes.")
         if len(objects) != expected or any(
                 obj.get("skipped") == "true" for obj in objects):
             raise ValueError("Bambu Studio fik ikke alle objekter med på pladen.")
         parts = {int(f.get("id")): f for f in info.findall("plate/filament")}
         nozzles = {int(n.get("id")): n for n in info.findall("plate/nozzle")}
+        if plan["roles"] and any(str(config.get(k)) != str(v) for k, v in plan["roles"].items()):
+            raise ValueError("Bambu Studio ændrede filamentfordelingen.")
         if len({r["diameter"] for r in plan["rows"]}) > 1 and config.get("multi_nozzle_diameter_mode") != "1":
             raise ValueError("Bambu Studio aktiverede ikke blandede dysestørrelser.")
         for i, row in enumerate(plan["rows"]):

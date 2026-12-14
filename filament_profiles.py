@@ -177,6 +177,7 @@ def warnings_for(data):
 
 def describe(data):
     return dict(name=data["name"], printers=data["compatible_printers"], material=data["filament_type"][0],
+                filament_id=data.get("filament_id", ""),
                 vendor=data.get("filament_vendor", [""])[0], color=data.get("default_filament_colour", [""])[0],
                 sides=printable_mask(data), variants=data["filament_extruder_variant"], warnings=warnings_for(data))
 

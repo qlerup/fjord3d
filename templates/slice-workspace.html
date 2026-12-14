@@ -1,0 +1,46 @@
+<dialog class="studio-dialog" id="slicePicker" aria-labelledby="slicePickerTitle">
+  <header>
+    <h2 id="slicePickerTitle">{{ icon("layers") }} Indlæs model</h2>
+    <button class="icon-btn" type="button" id="pickerClose" aria-label="Luk">{{ icon("x") }}</button>
+  </header>
+  <div class="picker-layout">
+    <section class="picker-local">
+      <h3>Fra computeren</h3>
+      <input id="pickerInput" type="file" multiple accept=".stl,.3mf" hidden>
+      <button id="pickerDrop" type="button">
+        {{ icon("upload") }}
+        <strong>Slip filer her</strong>
+        <span>Tryk for at åbne filvælgeren</span>
+        <small>STL · 3MF</small>
+      </button>
+      <p class="hint">Lokale modeller gemmes i <strong id="pickerDestination" data-i18n-ignore></strong>.</p>
+    </section>
+    <section class="picker-server">
+      <div class="picker-server-head">
+        <h3>Fra serveren</h3>
+        <input id="pickerSearch" type="search" class="input" placeholder="Søg i mappen" aria-label="Søg i mappen">
+      </div>
+      <nav id="pickerPath" aria-label="Mappesti" data-i18n-ignore></nav>
+      <div id="pickerList" data-i18n-ignore></div>
+    </section>
+  </div>
+  <footer>
+    <select id="pickerPlacement" class="select" aria-label="Placering på plader">
+      <option value="active">På den aktive plade</option>
+      <option value="separate">En plade pr. model</option>
+    </select>
+    <div id="pickerStatus" role="status" class="hint"></div>
+    <button id="pickerOpen" class="btn primary" type="button" disabled>Indlæs model</button>
+  </footer>
+</dialog>
+<dialog class="studio-dialog" id="plateOverview" aria-labelledby="overviewTitle">
+  <header>
+    <h2 id="overviewTitle">{{ icon("library") }} Alle plader</h2>
+    <button type="button" class="icon-btn" id="overviewClose" aria-label="Luk">{{ icon("x") }}</button>
+  </header>
+  <div id="overviewScene">
+    <canvas id="overviewCanvas" aria-label="3D-visning af alle plader"></canvas>
+    <span id="overviewStatus" role="status"></span>
+  </div>
+  <nav id="overviewList" aria-label="Vælg plade"></nav>
+</dialog>

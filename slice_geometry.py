@@ -2,6 +2,7 @@
 import math
 import posixpath
 import zipfile
+from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -72,7 +73,7 @@ def _groups(config):
     return result
 
 
-def project_mesh(path, paint=None, plate=1, *, first_nonempty=False):
+def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=None):
     config = _model_settings(path)
     groups = _groups(config)
     if first_nonempty:
@@ -107,6 +108,10 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False):
             return documents[name]
 
         settings = {obj.get("id"): obj for obj in config.findall("object")}
+
+        def part_name(node, default):
+            name = node.find("metadata[@key='name']") if node is not None else None
+            return (name.get("value") if name is not None else None) or default
 
         def extruder(node, default):
             material = node.find("metadata[@key='extruder']")
@@ -175,6 +180,11 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False):
             piece = trimesh.Trimesh(v, f, process=False)
             piece.apply_transform(placement)
             parts.append(piece)
+            if structure is not None:
+                root_obj = settings.get(structure[-1]["id"])
+                part = next((p for p in root_obj.findall("part") if p.get("id") == oid), None) if root_obj is not None else None
+                label = part_name(part, obj.get("name") or f"Del {len(structure[-1]['parts']) + 1}")
+                structure[-1]["parts"].append(label[:240])
 
         main = "3d/3dmodel.model"
         root, _ = document(main)
@@ -189,6 +199,9 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False):
                 continue
             seen.add((oid, index))
             if item.get("printable", "1").lower() not in {"0", "false"}:
+                if structure is not None:
+                    name = part_name(settings.get(oid), f"Objekt {len(structure)+1}")
+                    structure.append({"id": oid, "name": name[:240], "parts": []})
                 visit(item, main, np.diag([scale, scale, scale, 1]), 0)
     if members and not members.issubset(seen):
         raise ValueError("Ukendt objekt på pladen. Kontrollér 3MF-projektet.")
@@ -218,6 +231,25 @@ def arrange(mesh, params, angles, bed):
             raise ValueError("Modellen ligger uden for printpladen.")
         offset = offset + size / 2
     mesh.apply_translation([*(offset - (low[:2] + high[:2]) / 2), -low[2]])
+
+
+def combine_parts(primary, parts, bed):
+    """Keep the offsets seen in the workspace when exporting disconnected solids."""
+    meshes, bounds = [primary], [primary.bounds[:, :2]]
+    total = len(primary.faces)
+    for i, item in enumerate(parts, 2):
+        source = Path(item["path"])
+        mesh = project_mesh(source, plate=item["source_plate"]) if source.suffix.lower() == ".3mf" else load(source)
+        total += len(mesh.faces)
+        if total > 4 * MAX_FACES:
+            raise ValueError("Der er for mange trekanter på pladen. Flyt en del til en ny plade.")
+        arrange(mesh, item["geometry"], item["rotation"], bed)
+        lo, hi = mesh.bounds[:, :2]
+        if any(np.all(lo + .001 < b) and np.all(hi - .001 > a) for a,b in bounds):
+            raise ValueError(f"Del {i} overlapper en anden del. Vælg Arrangér under Objekter.")
+        bounds.append((lo, hi))
+        meshes.append(mesh)
+    return trimesh.util.concatenate(meshes)
 
 
 def painted_project(mesh, assignments, count, path):

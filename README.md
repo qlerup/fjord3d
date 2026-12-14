@@ -69,15 +69,30 @@ Hub administrators can require a fresh email update. Opening or returning to an 
 - The release image includes the Bambu Studio CLI and its BBL profiles. A fresh installation can slice with the built-in printers, processes and filaments immediately. No profile upload or desktop installation is required.
 - The current catalog covers 16 printer models, 64 model and nozzle combinations, 265 process presets and 2,247 filament presets. These counts exclude internal templates. The selectors show the presets compatible with the current machine.
 - Select the printer model once. The diameter selects the matching Studio machine, process and material presets. The Register tab lists 306 editable fields from Studio's 314 FFF process keys. Compatibility metadata, extruder routing, file naming and scripts are reserved.
+- Drop STL or 3MF models on the slicer, or choose **Indlæs model**. The picker offers local upload and existing server folders. Local models are saved in the user's Slicer folder. The **Alle plader** view shows the build plates together. The object tree groups models and parts under each plate. Switch plates to edit or slice one at a time. Plate layouts live in the current browser tab.
+- Use **Skær** to cut on X, Y or Z. Place up to 24 fixed plugs or loose dowels on the cross-section. Choose round, hexagonal or square joints and adjust diameter, insertion depth, clearance per side and extra hole depth. The operation creates STL files alongside the source and leaves the original intact. Check joint placement and test the fit before a full print.
 - Rotate, move relative to the bed center, scale and mirror the source. **Objekter på pladen** supports up to 32 instances, including additional STL files from the folder. Set each object's scale, Z rotation, filament, walls, infill and shell layers. Auto orientation ranks candidate faces by bed contact and height. Studio handles automatic placement. Manual XY values are offsets in mm from bed center. Intersecting bounding boxes are rejected. The editor previews the source model. Inspect the combined toolpaths after slicing.
 - Choose one source plate at a time in a Bambu 3MF project. Geometry import resolves component transforms and repeated instances. Copies use the selected plate. **Hent indstillinger fra 3MF** loads recognized presets, supported scalar settings and either material roles or compatible whole-triangle colors, including object and part assignments. Check colors, orientation and per-object settings before printing. Imported geometry is combined on the selected plate. The importer refuses unsupported modifier volumes and negative parts. Detailed subdivided paint and a combination of painted surfaces with explicit role assignments require Bambu Studio. Printer scripts and custom per-part process overrides are excluded.
 - Use **Gemte opsætninger** to save and edit named printer, process, material and nozzle selections in this browser under the current user. Geometry, object lists, face painting and LAN credentials are separate.
 - Assign material to walls, fill, support, objects or painted regions. Brush and fill affect whole triangles. F1 erases color. The brush includes triangles inside the sphere even on thin opposite walls. Inspect both sides. Unused filament assignments are rejected.
 - The slicer filters Standard, High Flow, E3D High Flow, TPU High Flow and TPU285 by hardware and filament. Multi-material slicing uses the installed multi-nozzle rules. H3C exposes nine slots and P3C seven in **Dyser**. Activate the next slot by choosing its diameter. H3C, P3C, H2D and H2D Pro support mixed diameters in the pinned release. H2C and X2D use a common diameter. Single-nozzle AMS jobs support up to four colors. The downloaded AMS plan is a separate checklist.
+- In H3C material routing, choose the primary nozzle and separate assignments for sparse infill, support, support interface and solid infill including top and bottom. A diameter limits the compatible filaments. Automatic selection prefers the primary material, filament profile and color. Review alternatives if no exact match is available. Enable support when assigning a support nozzle.
 - **Vis lag** shows toolpaths by color or feature, with optional travel moves, 2D layers, 3D orbit and layer playback. The preview reads the line width and layer height from Studio to approximate the extruded material. Large jobs switch to a lightweight 3D line view. Browser limits are 128 MiB of G-code and 4.5 million segments.
 - Download the sliced plate as `.gcode.3mf`. Repeat jobs keep the same extension. Fjord3D checks the plate G-code and its checksum when provided.
 - Failed slice jobs expose the error and latest debug trace from the file drawer.
 - The server does not run user-supplied post-processing scripts.
+
+#### Bambu Cloud in Fjord3D
+
+Use **Printer → Forbind Bambu** as a Fjord3D administrator over HTTPS. The official Studio client runs in the separate `studio` service. The first connection downloads Bambu's own network plug-in into that temporary session. Sign in through the Bambu dialog inside Fjord3D. Neither a Studio installation nor a change to LAN-only mode is required on the user's computer. The server handles the display and input for this private session, so use a trusted installation.
+
+- **Hent printere** reads the names shown in Studio. Select the printer before opening the camera or calibration. If a name is truncated or cannot be verified, select the device in **Åbn Bambu-panelet**. Always check the name and current job inside Bambu before controlling the printer.
+- **Hent K-værdier** reads the saved Flow Dynamics table. For dual extruders, select **Venstre** or **Højre** first. After **Ny kalibrering**, finish and save the result on the printer through Bambu. When Fjord3D recognizes the confirmation it requests a fresh table. You can also fetch it manually, including after calibration on the printer. Review the printer, nozzle, diameter and changes, then choose **Gem i Fjord3D**. The app reads the table again before replacing the account's copy. These values remain separate from filament profiles. Removing a saved table only affects Fjord3D.
+- **Cloudprint…** prepares a copy of the server-generated plate after checking its SHA-256 and your write access. The copy keeps the sliced G-code and removes editable project geometry. Review the printer, build plate, filament mapping and any warnings in Bambu's send dialog. Only you can approve the print. Use **Printer og kamera** for Bambu's device and stop controls. Wait for any file transfer to complete before changing the plate or ending the session.
+- **Hurtig status og printerliste** is optional. A separate Bambu email code enables native status readings for the account's bound printers, including progress, temperatures and AMS information when available. Choose **Jeg har allerede en kode** if a code has arrived. The access token is encrypted and expires within 24 hours. Logging out revokes its use here. This connection only requests status.
+- The guided views use the pinned English Studio layout. Changes to Studio, firmware, the network plug-in or the account login flow may require the full Bambu panel. Physical printing, stop, camera and the save cycle on a live printer require supervised testing.
+
+Rebuild both Compose services with `docker compose up -d --build`. The two containers communicate over a private Unix socket. The Studio service has no published port, host display, uploads, web database or Docker socket. It needs outbound Bambu connectivity. It handles one private session at a time, bound to the Fjord3D administrator and browser session. **Skjul** keeps it open. **Afslut session** clears it. The temporary home is also discarded after 30 minutes idle or two hours total. The server CLI and saved calibration history remain usable without this service.
 
 #### LAN printer setup (experimental)
 
@@ -109,11 +124,15 @@ The matrix checks every advertised printer and process combination. The catalog 
 
 The Docker regression also checks mixed diameters, nine H3C objects, painted faces, transforms, 3MF input and generated tool selections. With Playwright and Chromium installed, run `python tests/slicer_browser.py fjord3d:regression` for a disposable browser test.
 
+To test the dedicated Studio service, build `docker build --target cloud-studio -t fjord3d:studio-test .` and run `python tests/slicer_studio.py fjord3d:regression fjord3d:studio-test`. The test uses an offline Studio container, a real slice and synthetic calibration data.
+
 The GitHub workflow runs on main, pull requests and a weekly schedule. For a Studio upgrade, update the URL in Dockerfile and Compose, verify the AppImage checksum, review upstream option changes and update the tag and source hashes in `tools/studio_registry.py`. Regenerate `studio-process.json` and `studio-filament.json` with that script and run the complete suite before publishing.
 
 ### Personal filament profiles
 
 Open **Indstillinger → Slicer → Filamentbibliotek** or the library in the slicer. Choose a standard profile for a printer and nozzle, change the name and desired fields, and choose **Gem som ny**. Use **Mine** to edit your own profiles. Temperature, cooling, flow and retraction can differ between variants. Review any temperature warnings before printing.
+
+**Mine** and **Standard** group profiles by their resolved material type. Open a material family such as ABS to see the individual variants. Search also works across folders.
 
 Private filament profiles are stored per account in the application database. The selected values are captured when a job enters the queue. Editing or removing a preset later does not change a queued job. Exported print archives contain material settings used for that job. Share them accordingly.
 
@@ -300,14 +319,9 @@ Use **Importér fra Studio** inside the filament library to import custom filame
 
 Built-in machine, process and material presets already come from the release image. The importer accepts references to recognized stock start and end templates. Arbitrary machine commands and unknown settings are rejected. Only select the intended filament files. Never import an entire application data directory.
 
-## Plate Assets For Slicer View
+## Slicer bed models
 
-A versioned folder is provided for model/plate files so assets can travel with repo/deploy:
-
-- `static/slicer-plates/`
-
-Place plate files there to include them in installs for other users.
-When model-to-file mapping is configured, the UI can switch plate assets automatically based on selected printer model.
+The slicer serves the appropriate 3D bed model from the installed Studio catalog, including H3C. The server limits asset access to known printer models. The preview falls back to the profile dimensions and grid if an asset is unavailable.
 
 ## Useful Scripts
 

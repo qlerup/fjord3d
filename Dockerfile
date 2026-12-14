@@ -5,7 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libtiff5 libjpe
     && mkdir /studio-libs \
     && cp -L /usr/lib/*/libtiff.so.5 /usr/lib/*/libjpeg.so.8 /studio-libs/
 
-FROM python:3.11-slim-bookworm
+FROM python:3.11-slim-bookworm AS studio-base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -304,6 +304,26 @@ RUN set -eux; \
     apt-get purge -y --autoremove curl; \
     rm -rf /var/lib/apt/lists/*
 
+# The server-side Studio UI gets no database, upload mount, application
+# secrets, host display, Docker socket or published port.
+RUN install -d -m 0700 -o 1001 -g 1001 /run/fjord3d-studio
+
+FROM studio-base AS cloud-studio
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      locales openbox libxtst6 dbus-daemon at-spi2-core python3-pyatspi libatk-adaptor \
+      tesseract-ocr tesseract-ocr-eng \
+    && localedef -i en_US -f UTF-8 en_US.UTF-8 \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip install --no-cache-dir 'Pillow>=12.2.0,<13' 'python-xlib==0.33' \
+    && groupadd --gid 1001 studio \
+    && useradd --uid 1001 --gid studio --shell /bin/false --no-create-home studio
+ENV LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
+WORKDIR /service
+COPY studio_service/ .
+USER studio
+CMD ["python", "panel.py"]
+
+FROM studio-base AS web
 COPY requirements.txt .
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install -U pip setuptools wheel \

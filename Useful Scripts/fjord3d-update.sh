@@ -520,14 +520,14 @@ run_optional_cleanup
 LEGACY_3D=0
 if docker_cmd inspect fjordshare >/dev/null 2>&1; then
     LEGACY_3D=1
-    docker_compose build "$SERVICE_NAME"
+    docker_compose build "$SERVICE_NAME" studio
     docker_cmd stop fjordshare
     trap 'docker_cmd stop fjord3d >/dev/null 2>&1 || true; docker_cmd rm fjord3d >/dev/null 2>&1 || true; docker_cmd start fjordshare >/dev/null 2>&1 || true' EXIT
 fi
 
 if [ "$NO_CACHE" = "1" ]; then
 	echo "==> Bygger uden Docker cache"
-	docker_compose build --no-cache "$SERVICE_NAME"
+	docker_compose build --no-cache "$SERVICE_NAME" studio
 	echo "==> Starter Fjord3D"
 	docker_compose up -d "$SERVICE_NAME"
 elif [ "$DO_BUILD" = "1" ]; then
