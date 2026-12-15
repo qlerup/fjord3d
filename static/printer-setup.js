@@ -203,7 +203,7 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
     probeFailed = false;
     verified.checked = false;
     const d = details();
-    el("lanTarget").textContent = [d.host, d.serial].filter(Boolean).join(" · ");
+    el("lanContactTarget").textContent = [d.host, d.serial].filter(Boolean).join(" · ");
     el("lanContact").hidden = false;
     el("lanContactHelp").hidden = true;
     show(CONTACT);
