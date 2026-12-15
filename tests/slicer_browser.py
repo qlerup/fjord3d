@@ -15,16 +15,48 @@ import os, secrets, trimesh
 for key in ('DATA_DIR','UPLOAD_ROOT','TUS_TMP_DIR','THUMBS_DIR'):
     os.environ[key] = '/tmp/qa/' + key
 import app, bambu_lan
-bambu_lan.certificates = lambda host: {"8883":"test", "990":"test"}
+import bambu_report, bambu_camera, time, io
+from PIL import Image
+def block_network(*args):
+    raise AssertionError("Printer network disabled")
+bambu_lan.connect = block_network
+bambu_lan.certificates = lambda host: {"8883":"a"*64, "990":"b"*64, "322":"c"*64}
 def simulate(p, command=None):
+    if p["code"] != "12345678":
+        raise bambu_lan.LoginError("Printeren afviste LAN-login.")
     if command:
-        assert command["ams_mapping"] == [0,1] and command["command"]=="project_file"
+        if command["command"]=="extrusion_cali_get":
+            return dict(result="SUCCESS",filaments=[
+                dict(nozzle_pos=i, extruder_id=i, nozzle_id="HS00-0.4", filament_id="GFA00",
+                     k_value=0.021+i*0.003, name="Profil "+str(i)) for i in [0,1]])
+        if command["command"]=="get_auto_nozzle_mapping":
+            return dict(mapping=[16,17],version=1)
+        if command["command"]=="project_file":
+            assert command["ams_mapping"] == [28,29]
+        else:
+            assert command["command"] in ("pause","resume","ledctrl","stop")
         return dict(accepted=True)
-    return dict(state="IDLE" if p["serial"]=="READYTEST" else "RUNNING", slots=[
-        dict(material="PLA",unit=0,slot=i,color="#000000",code="") for i in range(2)
-    ], error=0, progress=32, layer=5, layers=9)
-bambu_lan.exchange = simulate
-bambu_lan.upload = lambda *args: None
+    rack = p["model"].endswith("H3C")
+    unit = 32 if rack else 0
+    tools = [dict(id=i+(16 if rack else 0), type="HH00-0.6" if i and rack else "HS00-0.4",
+                  snow=(unit << 8)+i, temp=205+i, bind_ams=[unit]) for i in [0,1]]
+    data = dict(gcode_state="IDLE" if p["serial"]=="READYTEST" else "RUNNING",
+                print_error=0,mc_percent=32,subtask_name="Testjob",layer_num=5,total_layer_num=9,
+                lights_report=[dict(node="chamber_light",mode="off")],cali_version=1,
+                device=dict(nozzle=dict(info=tools)), ams=dict(ams=[dict(id=unit,humidity_raw=28,
+                info="6" if rack else "1",tray=[dict(id=i,tray_type="PLA",tray_color="000000FF") for i in [0,1]])]))
+    return bambu_report.status(data,p["model"])
+def frames(p, seconds=48):
+    if p["serial"]=="READYTEST":
+        return
+    image=io.BytesIO()
+    Image.new("RGB",(96,54),"#c64014").save(image,format="JPEG")
+    for i in range(3):
+        yield image.getvalue()
+        time.sleep(0.05)
+bambu_camera.frames=frames
+bambu_lan.exchange=simulate
+bambu_lan.upload=lambda p,stream,name,progress: progress(stream.seek(0,2))
 app._ensure_storage_dirs()
 app.init_db()
 uid = app.create_user('materials', secrets.token_hex(18), 'admin')
@@ -52,6 +84,24 @@ with zipfile.ZipFile(project, "w") as z:
         filament_colour=["#118822","#ff7711"], wall_filament="1", sparse_infill_filament="2",
         solid_infill_filament="2", support_filament="1", support_interface_filament="1")))
 app.upsert_file_record(folder, project.name, project, user.username, None)
+
+parts = source.with_name("Tre plader.3mf")
+slice_geometry.painted_project(trimesh.creation.box(extents=[42,30,10]), {}, 1, parts)
+with zipfile.ZipFile(parts) as z:
+    model = z.read("3D/3dmodel.model").decode()
+model = model.split("</object>")[0] + '</object><object id="2" type="model"><components>' + "".join(
+    f'<component objectid="1" transform="1 0 0 0 1 0 0 0 1 {x} 0 0"/>' for x in [-35,35]
+) + '</components></object></resources><build>' + '<item objectid="2"/>'*3 + '</build></model>'
+with zipfile.ZipFile(parts,"w") as z:
+    z.writestr("3D/3dmodel.model",model)
+    z.writestr("Metadata/model_settings.config", '<config><object id="2"><metadata key="name" value="Vinger"/></object>' + "".join(
+        f'<plate><model_instance><metadata key="object_id" value="2"/>'
+        f'<metadata key="instance_id" value="{i}"/></model_instance></plate>' for i in [0,1,2]) + "</config>")
+app.upsert_file_record(folder, parts.name, parts, user.username, None)
+
+ring = source.with_name("Ring.stl")
+trimesh.creation.annulus(r_min=6,r_max=23,height=9,sections=96).export(ring)
+app.upsert_file_record(folder, ring.name, ring, user.username, None)
 
 @app.app.get('/' + os.environ.pop('QA_LOGIN'))
 def qa_login():
@@ -155,6 +205,8 @@ def private_presets(page):
 def check_layer_toolpaths(page):
     # Exercise the actual browser worker with variable dimensions and travel.
     program = """; filament_colour = #112233;#778899
+; filament_diameter = 1.75,2.85
+; filament_flow_ratio = 1.0,0.92
 G90
 M83
 ; CHANGE_LAYER
@@ -194,6 +246,14 @@ G1 X200 Y200 E1"""
     assert second["paths"][-6:-3] == [20, 20, 1]
     assert len(second["paths"]) > 8 and result["maxX"] == 20
     assert result["segments"] == len(second["paths"]) // 8 + 3
+    # Tool 1 does not report a width. Its arc is 10*pi mm long. Its
+    # extrusion must not be double-counted when tessellating that arc.
+    import math
+    area=2*math.pi*(2.85/2)**2/(.92*10*math.pi)
+    expected=area/.24+.24*(1-math.pi/4)
+    assert result["estimated"]==1 and result["fallback"]==0
+    assert all(abs(w-expected)<1e-5 for w in second["paths"][6::8])
+    assert all(abs(h-.24)<1e-5 for h in second["paths"][7::8])
 
 
 def check_library_previews(page):
@@ -240,6 +300,280 @@ def check_app_icons(page):
         assert icon["sizes"] == f"{size[0]}x{size[1]}"
 
 
+def check_ring(page):
+    """Render a real Studio annulus and check the image as well as the GPU data."""
+    import io
+    import numpy as np
+    from PIL import Image
+
+    page.set_viewport_size(dict(width=390,height=844))
+    page.click('.quick-slice[data-file-id="4"]')
+    page.wait_for_selector("#sliceModalStartBtn:enabled")
+    page.click('[data-workspace="setup"]')
+    page.select_option("#slicePrinterSelect",label="Bambu Lab H3C")
+    page.select_option("#sliceNozzleLeftDiameterSelect","0.4")
+    page.select_option("#sliceFilamentProfileSelect","Bambu PLA Basic @BBL H3C")
+    page.fill("#plateFirstColor input","#00ae42")
+    with page.expect_response(lambda r:r.url.endswith("/slice")) as job:
+        page.click("#sliceModalStartBtn")
+    assert job.value.ok,job.value.text()
+    expect(page.locator("#sliceModalStatus")).to_contain_text("Slicing færdig",timeout=60000)
+    page.evaluate("""() => {
+        const original=window.createLayerScene;
+        window.createLayerScene=(modules,canvas,data,palette)=>{
+            class Probe extends modules.THREE.Scene {
+                onBeforeRender(renderer,scene,camera) {
+                    const groups=scene.children.filter(g=>g.visible && g.geometry?.isInstancedBufferGeometry);
+                    const first=groups[0].geometry.attributes.bead;
+                    window.layersProbe={zoom:camera.zoom, width:first.getX(0), height:first.getY(0),
+                        count:groups.reduce((total,g)=>total+g.geometry.instanceCount,0),
+                        total:data.extrusions, ends:data.layers.map(l=>l.end),
+                        moves:scene.children.some(o=>o.visible && o.type==="LineSegments")};
+                    canvas.dataset.probeCount=String(layersProbe.count);
+                    canvas.dataset.probeZoom=String(layersProbe.zoom);
+                    canvas.dataset.probeMoves=String(layersProbe.moves);
+                }
+            }
+            return original({...modules, THREE:{...modules.THREE,Scene:Probe}},canvas,data,palette);
+        }
+    }""")
+    page.click("#openLayers")
+    scene=page.locator("#layerScene")
+    expect(scene).to_be_visible(timeout=20000)
+    page.wait_for_selector("#layerScene[data-probe-count]",timeout=20000)
+    probe=page.evaluate("window.layersProbe")
+    assert probe["count"]==probe["total"]
+    last=int(page.input_value("#layerRange"))
+    assert last==45
+    def select(i):
+        page.locator("#layerRange").evaluate("(e,i)=>{e.value=i;e.dispatchEvent(new Event('input'))}",i)
+        expect(scene).to_have_attribute("data-probe-count",str(probe["ends"][i-1]),timeout=20000)
+    def photo():
+        pixels=np.asarray(Image.open(io.BytesIO(scene.screenshot(timeout=25000))).convert("RGB"),dtype=int)
+        # Only the green test filament, not the white rounded corners.
+        return pixels[:,:,1] - pixels[:,:,0]
+    def check_top(first):
+        green=photo()
+        ys,xs=np.where(green>115)
+        # Exclude controls below the model. Pixel tests do not depend on
+        # exact antialiasing, a particular GPU or the browser's DPI.
+        keep=ys<green.shape[0]*.83
+        ys,xs=ys[keep],xs[keep]
+        radius=(xs.max()-xs.min())/2
+        y,x=np.indices(green.shape)
+        d=np.hypot(x-(xs.max()+xs.min())/2,y-(ys.max()+ys.min())/2)/radius
+        assert (green[d<.21]<100).mean()>.995, "closed hole"
+        solid=green[(.38<d)&(d<.82)]
+        assert (solid>85).mean()>.992,"artificial gaps in the skin"
+        if first:
+            expect(page.locator("#layerMeasure")).to_contain_text("0,5–0,606 mm")
+            expect(page.locator("#layerMeasure")).to_contain_text("Højde 0,2 mm")
+        return d, np.median(solid)
+    page.click("#layerTop")
+    select(1)
+    d,skin=check_top(True)
+    select(last//2)
+    green=photo()
+    inside=green[(.38<d)&(d<.82)]
+    assert (inside>skin*.86).mean()>.08 and (inside<skin*.78).mean()>.28, "open infill not visible"
+    select(last)
+    check_top(False)
+    page.click("#layerSide")
+    image=photo()
+    ys,xs=np.where((image>85)&(np.indices(image.shape)[0]<image.shape[0]*.8))
+    ratio=(ys.max()-ys.min()+1)/(xs.max()-xs.min()+1)
+    assert abs(ratio-9/46)<.02,ratio
+    before=page.evaluate("window.layersProbe")
+    scene.hover()
+    page.mouse.wheel(0,-350)
+    expect(scene).not_to_have_attribute("data-probe-zoom",str(before["zoom"]))
+    after=page.evaluate("window.layersProbe")
+    assert after["width"]==before["width"]==.5 and abs(after["height"]-.2)<1e-6
+    assert after["height"]==before["height"] and not after["moves"]
+    page.check("#showMoves")
+    expect(scene).to_have_attribute("data-probe-moves","true")
+    page.uncheck("#layer3d")
+    expect(page.locator("#toolpaths")).to_be_visible()
+    page.click("#closeLayers")
+    print("Ring sliced, dense bottom and top, round hole, infill, side view and zoom OK",flush=True)
+
+
+def check_stage(page, touch=False, run_slice=True):
+    """Hit-test the actual WebGL triangles and exercise the browser's input path."""
+    page.evaluate("""() => {
+        if (window.stageProbe) return;
+        const build=window.createSliceStage;
+        window.createSliceStage=options=>{
+            window.stageProbe=options.preview;
+            return build(options);
+        };
+    }""")
+    page.click('.quick-slice[data-file-id="3"]')
+    if page.is_visible("#lanLater"):
+        page.click("#lanLater")
+    page.wait_for_selector('#slicePreviewCanvas[data-plates="3"]:not([aria-busy])', timeout=20000)
+    expect(page.locator("#plateLabels span:visible")).to_have_count(3)
+    expect(page.locator("#plateTree .tree-native")).to_have_count(6)
+    expect(page.locator("#sliceModalStartBtn")).to_be_enabled()
+    def stage():
+        return page.evaluate("""() => {
+            const {camera,scene,canvas,THREE:T}=window.stageProbe;
+            const r=canvas.getBoundingClientRect();
+            const meshes=scene.children.flatMap(n=>n.children).filter(m=>m.userData.partId);
+            const parts=meshes.flatMap(mesh=>{
+                let a=mesh.geometry.attributes.position;
+                return [0,36].map(offset=>{
+                    const b=new T.Box3();
+                    for(let i=offset;i<offset+36;i++) b.expandByPoint(new T.Vector3().fromBufferAttribute(a,i));
+                    const local=b.getCenter(new T.Vector3());
+                    const pt=local.clone().applyMatrix4(mesh.matrixWorld).project(camera);
+                    return {x:r.x+r.width*(1+pt.x)/2, y:r.y+r.height*(1-pt.y)/2,
+                            local:local.toArray(), color:mesh.material.color.getHexString()};
+                });
+            });
+            return {parts, camera:camera.matrixWorld.toArray(), tool:canvas.dataset.tool};
+        }""")
+    cdp = None
+    if touch:
+        cdp=page.context.new_cdp_session(page)
+        cdp.send("Emulation.setTouchEmulationEnabled",{"enabled":True})
+    def action(kind, point):
+        if cdp:
+            name={"down":"touchStart","move":"touchMove","up":"touchEnd"}[kind]
+            cdp.send("Input.dispatchTouchEvent",dict(type=name,touchPoints=[] if kind=="up" else [dict(x=point[0],y=point[1])]))
+        elif kind=="down":
+            page.mouse.move(*point)
+            page.mouse.down()
+        elif kind=="move":
+            page.mouse.move(*point)
+        else:
+            page.mouse.up()
+    def drag(start, end, during=None):
+        action("down",start)
+        for t in (0.25,0.5,0.75,1):
+            action("move", [a+t*(b-a) for a,b in zip(start,end)])
+        if during:
+            during()
+        action("up",end)
+    def values(tool="move"):
+        return page.locator('#sliceGeometry [data-tool="'+tool+'"] input[type="number"]').evaluate_all("els=>els.map(e=>e.valueAsNumber)")
+    initial=stage()
+    assert len(initial["parts"])==6
+    canvas=page.locator("#slicePreviewCanvas").bounding_box()
+    for part in initial["parts"]:
+        for dim,extent in (("x","width"),("y","height")):
+            assert canvas[dim]<part[dim]<canvas[dim]+canvas[extent], part
+    target=initial["parts"][3]
+    point=(target["x"],target["y"])
+    action("down",point)
+    action("up",point)
+    expect(page.locator("#slicePreviewCanvas")).to_have_attribute("data-tool","move")
+    expect(page.locator("#sourcePlate")).to_have_value("2")
+    expect(page.locator('.tree-plate.selected .tree-native[aria-pressed="true"]')).to_have_text("Del 2")
+    expect(page.locator("#sliceToolMoveBtn")).to_have_attribute("aria-pressed","true")
+    expect(page.locator(".slice-stage-tool-btn.active")).to_have_count(1)
+    expect(page.locator('#sliceGeometry [data-tool]:visible')).to_have_count(1)
+    tools=page.locator(".slice-stage-tool-strip").bounding_box()
+    fields=page.locator("#sliceGeometry").bounding_box()
+    assert tools["y"]+tools["height"]-1<=fields["y"]<=tools["y"]+tools["height"]+12
+    current=stage()
+    for a,b in zip(initial["parts"],current["parts"]):
+        assert a["local"]==b["local"] and a["color"]==b["color"] and abs(a["x"]-b["x"])<1, (a,b)
+    assert values()==[35,0,0], values()
+    page.click("#sliceToolFitBtn")
+    before=stage()
+    target=before["parts"][3]
+    point=(target["x"],target["y"])
+    drag(point,(point[0]+22,point[1]+13))
+    after=stage()
+    assert after["camera"]==before["camera"]
+    assert values()[2]==0 and all(a!=b for a,b in zip(values()[:2],(35,0)))
+    assert abs(after["parts"][3]["x"]-target["x"]-22)<2
+    assert abs(after["parts"][3]["y"]-target["y"]-13)<2
+    for i,part in enumerate(before["parts"]):
+        if i!=3: assert part==after["parts"][i]
+    print("Three plates, single click and drag in XY OK",touch,values(),flush=True)
+    for field,n in (("X",42),("Y",5),("Z",0)):
+        page.fill("#geo"+field,str(n))
+    assert values()==[42,5,0]
+    def handle(tool,axis):
+        path=page.locator('#stageGizmo [data-axis="'+axis+'"] .gizmo-hit')
+        expect(path).to_be_visible()
+        return path.evaluate("""(p,mode)=>{
+            const len=p.getTotalLength(),m=p.getScreenCTM();
+            const xy=t=>{const v=p.getPointAtLength(len*t).matrixTransform(m);return [v.x,v.y]};
+            for(let f=(mode==="rotate"?.04:.8);f>0 && f<.9;f+=mode==="rotate"?.03:-.06){
+                const a=xy(f);
+                if(document.elementFromPoint(...a)!==p) continue;
+                if(mode==="rotate")return [a,xy(f+.095)];
+                const b=xy(1),c=xy(0);
+                return [a,a.map((v,i)=>v+(b[i]-c[i])*0.35)];
+            }
+            throw Error("No uncovered path for "+p.parentElement.dataset.axis)
+        }""",tool)
+    for tool in ("move","rotate"):
+        if tool=="rotate":
+            page.click("#sliceToolRotateBtn")
+        for idx,axis in enumerate("xyz"):
+            before=stage()
+            original=values(tool)
+            def during():
+                expect(page.locator("#stageGizmo g.engaged")).to_have_attribute("data-axis",axis)
+                updated=values(tool)
+                assert [i for i in range(3) if updated[i]!=original[i]]==[idx],(tool,axis,original,updated)
+                changed=stage()
+                assert changed["camera"]==before["camera"] and changed["tool"]==tool,(before["camera"],changed["camera"],changed["tool"])
+                assert changed["parts"][2]==before["parts"][2]
+            drag(*handle(tool,axis),during=during)
+            assert stage()["tool"]==tool and stage()["camera"]==before["camera"]
+            print("Handle",tool,axis,values(tool),flush=True)
+        if tool=="move":
+            for field,n in (("X",42),("Y",5),("Z",0)):
+                page.fill("#geo"+field,str(n))
+    page.click("#sliceToolResetRotationBtn")
+    page.fill("#sliceRotateZInput","30")
+    page.press("#sliceRotateZInput","Tab")
+    assert values("rotate")==[0,0,30]
+    page.click("#sliceToolViewBtn")
+    before=stage()
+    point=before["parts"][2]
+    drag([point["x"],point["y"]],[point["x"]+50,point["y"]-15])
+    after=stage()
+    assert before["camera"]!=after["camera"] and after["tool"]=="view"
+    page.click("#stageAll")
+    page.locator(".tree-native").last.click()
+    expect(page.locator("#sourcePlate")).to_have_value("3")
+    expect(page.locator("#slicePreviewCanvas")).to_have_attribute("data-tool","move")
+    assert values()==[35,0,0]
+    page.locator(".tree-native").nth(3).click()
+    expect(page.locator("#sourcePlate")).to_have_value("2")
+    expect(page.locator("#geoX")).to_have_value("42")
+    assert values("rotate")==[0,0,30]
+    page.locator(".tree-native").nth(2).click()
+    assert values("rotate")==[0,0,0]
+    if run_slice:
+        page.fill("#geoX","-41")
+    page.locator(".tree-native").nth(3).click()
+    assert values("rotate")==[0,0,30] and values()[0]==42
+    if run_slice:
+        page.fill("#geoX","43")
+        page.locator(".tree-native").nth(2).click()
+        assert values()[0]==-41
+    if cdp:
+        cdp.send("Emulation.setTouchEmulationEnabled",{"enabled":False})
+        cdp.detach()
+    if run_slice:
+        with page.expect_response(lambda r:r.url.endswith("/slice")) as req:
+            page.click("#sliceModalStartBtn")
+        assert req.value.ok,req.value.text()
+        payload=req.value.request.post_data_json
+        assert payload["source_plate"]==2
+        assert payload["rotation_z_degrees"]==0 and payload["geometry"]["x"]==0
+        assert {edit["part"] for edit in payload["geometry"]["edits"]}=={0,1}
+        expect(page.locator("#sliceModalStatus")).to_contain_text("Slicing færdig", timeout=60000)
+    print("Three plates, independent part, camera, tool priority, six handles and manual fields OK",flush=True)
+
+
 def check_workspace(page):
     """Keep actual cut parts, tool assignments and manual positions through a plate switch."""
     page.click("#sliceModalCloseBtn")
@@ -268,9 +602,8 @@ def check_workspace(page):
     page.select_option("#movePartTo","new")
     page.wait_for_selector(ready)
     page.click("#allWorkPlates")
-    expect(page.locator("#overviewStatus")).to_contain_text("Klik")
-    expect(page.locator("#overviewList button")).to_have_count(2)
-    page.locator("#overviewList button").first.click()
+    expect(page.locator("#plateLabels span:visible")).to_have_count(2)
+    page.locator("#workPlates .work-plate").first.click()
     page.wait_for_selector(ready)
     page.click('[data-workspace="setup"]')
     expect(page.locator("#diameter-solid_infill_filament")).to_have_value("0.2")
@@ -312,13 +645,238 @@ def check_workspace(page):
     print("Cut, two dowels, mixed diameters, multiple plates, drop and both pickers OK")
 
 
+def wizard(page, serial, model, wrong=False):
+    page.select_option("#lanModel", "Bambu Lab "+model)
+    page.fill("#lanName","Værksted")
+    page.click("#lanNext")
+    expect(page.locator("#lanGuide")).to_contain_text(model)
+    page.click("#lanNext")
+    previous_size = page.viewport_size
+    if wrong:
+        # A compact mobile viewport with the lower area occupied by a keyboard.
+        page.set_viewport_size(dict(width=320, height=365))
+        assert_fit(page, ["#lanSetup", "#lanForm", "#lanSetup footer"])
+    page.fill("#lanHost", "192.168.10.249")
+    page.fill("#lanId", serial)
+    page.fill("#lanCode", "00000000" if wrong else "12345678")
+    expect(page.locator("#lanCode")).to_have_attribute("type","password")
+    if wrong:
+        page.locator("#lanCode").scroll_into_view_if_needed()
+        expect(page.locator("#lanCode")).to_be_in_viewport()
+        expect(page.locator("#lanNext")).to_be_in_viewport()
+        page.click("#lanReveal")
+        expect(page.locator("#lanCode")).to_have_attribute("type","text")
+        page.set_viewport_size(previous_size)
+        page.click("#lanBack")
+        page.click("#lanNext")
+        expect(page.locator("#lanCode")).to_have_attribute("type","password")
+        expect(page.locator("#lanId")).to_have_value(serial)
+        page.click("#lanNext")
+        page.check("#lanVerified")
+        page.click("#lanNext")
+        expect(page.locator("#lanProblem")).to_contain_text("LAN-login")
+        page.click("#lanBack")
+        page.fill("#lanCode","12345678")
+    page.click("#lanNext")
+    page.check("#lanVerified")
+    page.click("#lanNext")
+    expect(page.locator("#lanNext")).to_have_text("Næste")
+    if serial == "READYTEST":
+        expect(page.locator("#lanChecks")).to_contain_text("Kamera er valgfrit")
+    page.click("#lanNext")
+    assert_fit(page,["#lanSetup","#lanForm"])
+    page.click("#lanNext")
+    expect(page.locator("#lanSetup")).to_be_hidden()
+    expect(page.locator("#lanSerial")).to_have_value(serial)
+    assert not page.input_value("#lanCode")
+    assert page.evaluate("!JSON.stringify([localStorage,sessionStorage]).includes('12345678')")
+
+
+def check_calibration_updates(page):
+    # Simulate a firmware version change while the user is reviewing a
+    # confirmed table. Do not silently change the open selection or save.
+    def next_status(route):
+        data = route.fetch().json()
+        data["status"]["cali_version"] = "2"
+        route.fulfill(json=data)
+
+    def updated(route):
+        data = route.fetch().json()
+        changed, new = data["rows"]
+        changed["value"] = .034
+        new["name"] = "En anden profil"
+        data.update(version="2", fingerprint="new-qa-reading")
+        route.fulfill(json=data)
+
+    page.route("**/api/slice/lan/status", next_status)
+    page.route("**/api/slice/lan/calibrations", updated)
+    try:
+        # A manual refresh uses the same polling path as the six-second timer.
+        page.locator("#lanRefresh").evaluate("b=>b.click()")
+        expect(page.locator("#lanKNew")).to_be_visible(timeout=14000)
+        expect(page.locator("#lanKRows")).not_to_contain_text("En anden profil")
+        expect(page.locator("#lanKSave")).to_be_disabled()
+        page.click("#lanKNew")
+        expect(page.locator("#lanKTool")).to_have_value("1")
+        page.select_option("#lanKTool","")
+        expect(page.locator("#lanKRows")).to_contain_text("En anden profil")
+        expect(page.locator("#lanKRows")).to_contain_text("Ændret fra")
+        expect(page.locator("#lanKRows")).to_contain_text("Fjernet")
+        expect(page.locator("#lanKRows")).to_contain_text("Ny")
+        expect(page.locator("#lanKSave")).to_be_enabled()
+        old=page.request.get(urljoin(page.url,"/api/slice/lan/history")).json()["groups"]
+        assert len(old)==1 and old[0]["results"][0]["value"]!=.034
+    finally:
+        page.unroute("**/api/slice/lan/status", next_status)
+        page.unroute("**/api/slice/lan/calibrations", updated)
+
+
+def check_printer_alerts(page):
+    """Simulate a finish and error without requesting real OS permissions."""
+    page.evaluate("""() => {
+        window.qaAlerts=[];
+        Object.defineProperty(window,'Notification',{configurable:true,value:class {
+            static get permission() {return 'granted'}
+            constructor(title, options) {window.qaAlerts.push(options.body)}
+        }});
+    }""")
+    state = "FINISH"
+    def update_status(route):
+        data = route.fetch().json()
+        data["status"]["state"] = state
+        route.fulfill(json=data)
+
+    notify = page.locator('[data-field="notify"]')
+    with page.expect_response("**/api/slice/lan/notify"):
+        notify.check()
+    expect(notify).to_be_enabled()
+    page.route("**/api/slice/lan/status", update_status)
+    try:
+        page.click("#lanRefresh")
+        expect(page.locator("#printerAlerts button").last).to_contain_text("Print færdigt")
+        state = "FAILED"
+        page.click("#lanRefresh")
+        expect(page.locator("#printerAlerts button").last).to_contain_text("Tjek printeren")
+        assert len(page.evaluate("window.qaAlerts")) == 2
+    finally:
+        page.unroute("**/api/slice/lan/status", update_status)
+        page.locator("#printerAlerts").evaluate("e => e.replaceChildren()")
+        with page.expect_response("**/api/slice/lan/notify"):
+            notify.uncheck()
+        expect(notify).to_be_enabled()
+
+
+def check_printers(page):
+    """The picker is driven by successful list results, independently of status."""
+    page.click("#lanLater")
+    page.click('[data-workspace="printer"]')
+    expect(page.locator("#lanEmpty")).to_be_visible()
+    expect(page.locator("#lanAsk")).to_be_hidden()
+    page.click("#lanConnect")
+    page.fill("#lanName","Annuller")
+    page.click("#lanCancel")
+    expect(page.locator("#lanAsk")).to_be_hidden()
+    page.click("#sliceModalCloseBtn")
+    def reopen():
+        page.locator('[data-file-id="1"][data-action="open-info"]').click()
+        page.click("#fileInfoSliceBtn")
+    blocked = []
+    page.route("**/api/slice/lan/list", lambda route: blocked.append(route))
+    reopen()
+    page.wait_for_selector("#printerLoad:visible")
+    expect(page.locator("#lanAsk")).to_be_hidden()
+    page.wait_for_timeout(250)
+    blocked[0].fulfill(status=503, json={"ok":False,"error":"Test"})
+    expect(page.locator("#printerLoad")).to_contain_text("ikke tilgængelig")
+    expect(page.locator("#lanAsk")).to_be_hidden()
+    page.unroute("**/api/slice/lan/list")
+    page.click("#sliceModalCloseBtn")
+    reopen()
+    page.click("#lanNow")
+    wizard(page,"TESTPRINTER","H2D",wrong=True)
+    expect(page.locator(".lan-card .lan-indicator")).to_have_text("Online")
+    page.click('[data-do="calibrations"]')
+    expect(page.locator("#lanKRows>div")).to_have_count(2)
+    page.select_option("#lanKTool","1")
+    expect(page.locator("#lanKRows>div")).to_have_count(1)
+    expect(page.locator("#lanKRows")).to_contain_text("Venstre")
+    page.click("#lanKSave")
+    expect(page.locator("#lanKStatus")).to_contain_text("Gemt")
+    check_calibration_updates(page)
+    page.click("#lanKClose")
+    page.click('[data-do="stop"]')
+    expect(page.locator("#lanConfirmText")).to_contain_text("Testjob")
+    page.click("#lanDecline")
+    page.click("#sliceModalCloseBtn")
+    page.click('[data-mobile-action="printers"]')
+    expect(page.locator("#newUploadsOverlay")).to_be_hidden()
+    page.click('[data-do="camera"]')
+    page.wait_for_selector(".lan-view img:visible")
+    expect(page.locator(".lan-view img")).to_have_js_property("naturalWidth", 96)
+    # The simulated feed ends after three frames. It must reconnect while
+    # fullscreen without needing to expose a camera URL to the browser.
+    with page.expect_request("**/api/slice/lan/camera", timeout=10000):
+        page.click('[data-do="full"]')
+    expect(page.locator(".lan-full")).to_be_visible()
+    expect(page.locator(".lan-full img")).to_have_js_property("naturalHeight", 54)
+    page.click('[data-do="hide"]')
+    expect(page.locator(".lan-view img")).to_be_hidden()
+    assert not page.locator(".lan-view img").get_attribute("src")
+    page.set_viewport_size(dict(width=1420,height=880))
+    page.click(".lan-manage summary")
+    check_printer_alerts(page)
+    page.click('[data-do="retest"]')
+    expect(page.locator("#lanChecks")).to_contain_text("2 værdier")
+    page.click("#lanNext")
+    page.click('[data-do="edit"]')
+    page.fill("#lanName","Værksted 2")
+    page.click("#lanNext")
+    page.click("#lanNext")
+    assert not page.input_value("#lanCode") and not page.input_value("#lanHost")
+    expect(page.locator("#lanId")).to_be_disabled()
+    page.click("#lanNext")
+    page.check("#lanVerified")
+    page.click("#lanNext")
+    expect(page.locator("#lanNext")).to_have_text("Næste")
+    page.click("#lanNext")
+    page.click("#lanNext")
+    expect(page.locator('.lan-card [data-field="name"]')).to_have_text("Værksted 2")
+    page.click("#lanConnect")
+    wizard(page,"RACKTEST","H3C")
+    page.click("#lanConnect")
+    wizard(page,"READYTEST","H3C")
+    expect(page.locator(".lan-card .online")).to_have_count(3)
+    def offline(route):
+        if route.request.post_data_json["serial"]=="READYTEST":
+            route.fulfill(status=502,json=dict(ok=False, error="Test offline"))
+        else:
+            route.continue_()
+    page.route("**/api/slice/lan/status", offline)
+    page.click("#lanRefresh")
+    expect(page.locator(".lan-card .offline")).to_have_count(1)
+    expect(page.locator(".lan-card .online")).to_have_count(2)
+    expect(page.locator("#lanSerial")).to_have_value("READYTEST")
+    assert_fit(page,["#printerPanel","#lanCards"])
+    page.click('[data-tab="files"]')
+    page.set_viewport_size(dict(width=390, height=844))
+    reopen()
+    page.click('[data-workspace="printer"]')
+    expect(page.locator("#lanSerial")).to_have_value("READYTEST")
+    expect(page.locator(".lan-card:visible .offline")).to_be_visible()
+    expect(page.locator("#lanAsk")).to_be_hidden()
+    page.unroute("**/api/slice/lan/status")
+    page.click('[data-workspace="setup"]')
+    print("Printer wizard, list failures, cards, camera, stop confirmation and Flow Dynamics OK")
+
+
 def verify(url, login):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel=os.getenv("BROWSER_CHANNEL") or None,
                                      args=["--enable-unsafe-swiftshader"])
         page = browser.new_page(viewport=dict(width=1520, height=950))
         page.set_default_timeout(25000)
-        page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(url + "/") else route.abort())
+        page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(
+            (url + "/", "blob:" + url + "/")) else route.abort())
         errors = []
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.on("dialog", lambda d: d.accept("QA") if d.type=="prompt" else d.accept())
@@ -364,6 +922,7 @@ def verify(url, login):
         page.set_viewport_size(dict(width=390, height=844))
         page.locator('[data-file-id="1"][data-action="open-info"]').click()
         page.click("#fileInfoSliceBtn")
+        check_printers(page)
         page.wait_for_selector("#sliceModalStartBtn:enabled")
         page.locator("#sliceModalFileName").evaluate("el => el.textContent = 'Long_project_name_'.repeat(8) + '.stl'")
         for w,h in ((320,700),(390,844),(844,390),(1024,768),(1520,950)):
@@ -449,6 +1008,7 @@ def verify(url, login):
         page.click("#sliceToolMirrorBtn")
         expect(page.locator("#geoMX")).to_be_focused()
         page.click("#sliceToolFitBtn")
+        page.click('[data-workspace="objects"]')
         page.click("#objectBox summary")
         page.click("#addObject")
         expect(page.locator("#objectList fieldset")).to_have_count(2)
@@ -474,36 +1034,39 @@ def verify(url, login):
         assert not any(req.path in {"/api/files", "/api/files/search", "/api/slice/status"} for req in requests)
         assert any(req.path == "/api/files/1/slice-result" for req in requests)
         expect(page.locator("#sliceResultFileMeta")).to_contain_text(" lag")
-        page.click('[data-workspace="printer"]')
-        page.click("#lanBox details summary")
-        page.fill("#lanHost", "192.168.1.40")
-        page.fill("#lanId", "TESTPRINTER")
-        page.fill("#lanCode", "12345678")
-        page.click("#lanPair")
-        expect(page.locator("#lanStatus")).to_contain_text("RUNNING")
-        with page.expect_response(lambda r: r.url.endswith("/lan/plan")) as plan:
-            page.click("#lanPlan")
+        page.click("#resultLan")
+        with page.expect_response(lambda r:r.url.endswith("/lan/plan")) as plan:
+            page.select_option("#lanTarget", "RACKTEST")
         assert plan.value.ok, plan.value.text()
         expect(page.locator("#lanMapping select")).to_have_count(2)
         expect(page.locator("#lanSend")).to_be_disabled()
-        page.fill("#lanId","READYTEST")
-        page.fill("#lanCode","12345678")
-        page.click("#lanPair")
-        expect(page.locator("#lanStatus")).to_contain_text("IDLE")
-        page.click("#lanPlan")
+        with page.expect_response(lambda r:r.url.endswith("/lan/plan")) as plan:
+            page.select_option("#lanTarget","READYTEST")
+        assert plan.value.ok, plan.value.text()
+        page.set_viewport_size(dict(width=320,height=660))
+        assert_fit(page,["#lanPrint","#lanMapping","#lanPrint footer"])
         choices = page.locator("#lanMapping select")
-        choices.first.select_option("[0,0]")
-        choices.last.select_option("[0,1]")
+        choices.first.select_option("32,0")
+        choices.last.select_option("32,1")
+        expect(page.locator("#lanSend")).to_be_disabled()
+        page.check("#lanEmptyBed")
+        expect(page.locator("#lanSend")).to_be_disabled()
+        page.check("#lanApprove")
         with page.expect_response(lambda r:r.url.endswith("/lan/print")) as job:
             page.click("#lanSend")
         assert job.value.ok, job.value.text()
-        replay = page.request.post(url+"/api/slice/lan/print", data=job.value.request.post_data_json)
+        replay = page.request.post(url+"/api/slice/lan/print", data=job.value.request.post_data_json,
+                                   headers={"Origin":url,"X-Fjord3D-LAN":"1"})
         assert replay.status == 400
-        expect(page.locator("#lanMessage")).to_contain_text("accepterede")
+        expect(page.locator('.lan-card:visible [data-field="feedback"]')).to_contain_text("accepterede")
         page.set_viewport_size(dict(width=390, height=844))
         assert_fit(page, ["#sliceModal",".main"])
         page.click("#openLayers")
-        expect(page.locator("#layerTitle")).to_contain_text("Lag 1 /", timeout=15000)
+        expect(page.locator("#layerScene")).to_be_visible(timeout=15000)
+        expect(page.locator("#layer3d")).to_be_checked()
+        last=page.locator("#layerRange").get_attribute("max")
+        assert int(last)>5 and page.input_value("#layerRange")==last
+        expect(page.locator("#layerTitle")).to_contain_text(f"Lag {last} / {last}")
         page.locator("#layerRange").evaluate("e=>{e.value=5;e.dispatchEvent(new Event('input'))}")
         expect(page.locator("#layerTitle")).to_contain_text("Lag 5 /")
         assert page.inner_text("#layerLegend")
@@ -549,6 +1112,12 @@ def verify(url, login):
         expect(page.locator("#sliceModalStatus")).to_contain_text("Slicing færdig", timeout=45000)
         print("Two plates, role assignments and mixed flows OK")
         check_workspace(page)
+        for width, touch in ((1420,False),(390,True)):
+            page.click("#sliceModalCloseBtn")
+            page.set_viewport_size(dict(width=width,height=844))
+            check_stage(page,touch,run_slice=touch)
+        page.click("#sliceModalCloseBtn")
+        check_ring(page)
         assert not errors, errors
         browser.close()
 

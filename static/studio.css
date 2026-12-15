@@ -48,7 +48,7 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
   box-shadow:0 6px 18px #13171d80; font-size:14px; font-weight:600; pointer-events:none;
   animation:slice-model-loading-drop 580ms both;
 }
-.slice-model-loading-spinner, .cloud-loading::before {
+.slice-model-loading-spinner {
   flex:none; width:15px; height:15px; border:2px solid #718096;
   border-top-color:var(--orange); border-radius:50%;
   animation:slice-model-loading-spin 740ms linear infinite;
@@ -61,7 +61,7 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 }
 @keyframes slice-model-loading-spin {to {transform:rotate(360deg)}}
 @media (prefers-reduced-motion: reduce) {
-  .slice-model-loading,.slice-model-loading-spinner,.cloud-loading::before {animation:none}
+  .slice-model-loading,.slice-model-loading-spinner {animation:none}
 }
 .stage-machine {
   pointer-events:none; position:absolute; left:22px; top:22px; gap:9px;
@@ -83,20 +83,7 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 .slice-stage-tool-btn .ui-icon {width:20px; height:20px}
 .slice-stage-tool-btn:hover {background:#363e4b; color:#fff}
 .slice-stage-tool-btn.active {background:#ff743024; color:#ff986b}
-.slice-stage-tool-hint {
-  pointer-events:none; font-size:12px; color:#c0c8d6;
-  position:fixed; white-space:nowrap; top:calc(100% + 6px); text-shadow:0 1px 5px #0005;
-}
-.slice-stage-rotate-panel {
-  background:white; color:var(--text); border-radius:12px; box-shadow:var(--shadow);
-  border:1px solid var(--border); padding:14px; align-items:center; display:grid; gap:9px;
-  pointer-events:auto; width:min(316px,calc(100vw - 28px));
-}
-.slice-stage-rotate-title {font-weight:690}
-.slice-stage-rotate-grid {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px}
-.slice-stage-rotate-col .hint {display:none}
-.slice-stage-rotate-col input {width:100%; margin-top:3px}
-#sliceToolResetRotationBtn {min-height:32px; font-size:13px}
+
 .slice-preview-meta {
   display:flex; align-items:center; justify-content:center; gap:0; padding:9px 10px 15px; flex-wrap:wrap;
   min-height:49px; color:#ccd4df; font-size:12px; font-weight:500; font-variant-numeric:tabular-nums;
@@ -122,44 +109,6 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 }
 .workspace-panel {min-height:0; min-width:0; overflow-y:auto; overscroll-behavior:contain; scrollbar-gutter:stable; padding:0 2px 18px 7px}
 .slice-studio-card {display:grid; min-width:0; gap:12px; padding:20px 16px}
-/* Cloud printer and calibration */
-#cloudPanel .cloud-line, .calibration-rows>div {display:flex; align-items:center; gap:9px; justify-content:space-between}
-#cloudPanel .cloud-stack, #cloudPanel label {display:grid; grid-template-columns:minmax(0,1fr); gap:9px}
-#cloudPanel label {gap:6px}
-#cloudPanel .input, #cloudPanel .select {width:100%; min-width:0}
-#cloudPanel .btn {flex:none}
-.cloud-picker {position:relative; flex:1; min-width:0}
-.cloud-picker select[aria-busy=true] {opacity:0}
-.cloud-loading:not([hidden]) {
-  position:absolute; inset:0; display:flex; align-items:center; gap:9px; padding:0 12px;
-  font-size:13px; font-weight:550; border:1px solid var(--border); border-radius:8px;
-  background:var(--panel-2); cursor:progress; line-height:1.2;
-}
-.cloud-loading::before {content:""; width:14px; height:14px; border-color:var(--border); border-top-color:var(--orange)}
-#cloudPanel .cloud-controls .btn {flex:1; white-space:normal}
-#cloudPanel>details {border-top:1px solid var(--border); padding-top:12px}
-#cloudPanel details summary {font-weight:620; cursor:pointer}
-#cloudPanel details[open] summary {margin-bottom:10px}
-#cloudPanel #cloudOut {float:right; margin:0 0 6px 6px}
-#cloudPanel #cloudDevices {clear:both}
-#cloudSessionNote:empty {display:none}
-.calibration-rows em {display:inline-block; margin-left:6px; font-size:11px; font-style:normal; color:var(--accent)}
-#cloudPanel #cloudMessage:empty {display:none}
-#cloudPanel :is(.cloud-error,#cloudStop) {color:var(--danger)}
-#cloudPanel #cloudState.online::before {content:""; display:inline-block; width:8px; height:8px; background:#19aa75; border-radius:50%; margin-right:7px}
-#cloudStatus {display:grid; gap:6px; border-radius:10px; padding:14px; background:var(--panel-2); overflow-wrap:anywhere; font-size:13px}
-#cloudStatus :empty:not(progress), #cloudReadings:empty {display:none}
-#cloudStatus progress {width:100%; height:7px; accent-color:var(--accent)}
-#cloudReadout, #cloudStatus small, .calibration-rows small {color:var(--quiet); font-size:12px; line-height:1.55}
-#cloudTrays {display:flex; flex-wrap:wrap; gap:6px}
-#cloudTrays span {font-size:11px; padding:5px 8px; border-radius:6px; background:var(--panel)}
-#cloudTrays span::before {content:""; display:inline-block; width:10px; height:10px; border:1px solid #0002; margin-right:4px; background:var(--spool); border-radius:50%}
-#cloudReadings {max-height:310px; overflow:auto; overscroll-behavior:contain}
-.calibration-rows {font-size:13px}
-.calibration-rows>div {padding:8px 4px; border-bottom:1px solid var(--border); overflow-wrap:anywhere}
-.calibration-rows small {display:block}
-.calibration-rows b {font-weight:620; white-space:nowrap; color:var(--accent); font-variant-numeric:tabular-nums}
-#cloudPanel[aria-busy=true] {cursor:progress}
 .slice-studio-card + .slice-studio-card {border-top:1px solid var(--border)}
 .slice-studio-card-title {display:flex; gap:9px; align-items:center; font-weight:720; font-size:16px; letter-spacing:-.025em}
 .slice-studio-card-title .ui-icon {width:17px; height:17px; color:var(--quiet)}
@@ -207,25 +156,21 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 .workspace-panel details summary {font-weight:680; color:var(--text); font-size:14px; line-height:1.5}
 .workspace-panel summary::marker {color:var(--muted); font-size:12px}
 .workspace-panel details[open] > summary {margin-bottom:13px}
-.plate-controls:not(details),.plate-controls fieldset,#plateRows,#plateAssignments,#plateRoles,#paintTools,#amsSlots,#lanMapping,#objectList {
+.plate-controls:not(details),.plate-controls fieldset,#plateRows,#plateAssignments,#plateRoles,#paintTools,#amsSlots,#objectList {
   display:grid; min-width:0; gap:10px;
 }
-.workspace-panel :empty:is(#plateRows,#lanStatus,#lanSlots,#lanMessage,#lanMapping) {display:none}
+.workspace-panel :empty:is(#plateRows) {display:none}
 .plate-controls fieldset {margin:0; padding:14px; border-radius:10px; border:1px solid var(--border); background:#f8f9fa}
 .plate-controls legend {font-size:13px; font-weight:670; color:var(--text); padding:0 5px}
 .plate-controls label {display:grid; grid-template-columns:minmax(86px,1fr) minmax(0,1.55fr); gap:8px; align-items:center}
 .plate-controls label:has(> input[type=checkbox]:first-child) {display:flex; align-items:center; cursor:pointer}
 .plate-controls input[type=color] {width:100%; height:34px; padding:2px; border:1px solid var(--line); border-radius:7px; background:white; cursor:pointer}
 .plate-controls input[type=color]::-webkit-color-swatch {border:0; border-radius:4px}
-.plate-controls .plate-remove,#profileDelete,#lanForget {color:var(--danger); justify-self:end}
+.plate-controls .plate-remove,#profileDelete {color:var(--danger); justify-self:end}
 #objectList fieldset {grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px}
 #objectList label {grid-template-columns:1fr; gap:3px}
 #objectList label:first-of-type {grid-column:1/-1}
-#lanBox :is(details,select,input),#profilesBox select,#lanBox .btn,#lanStatus,#lanSlots,#objectBox>label,#objectBox>.hint,#objectList,#lanMapping {margin-bottom:10px}
-#lanBox .btn,#lanBox input,#lanBox select {width:100%}
-#lanBox :is(#lanStatus,#lanSlots) {white-space:pre-line; padding:13px; line-height:1.75; border:1px solid var(--border); background:var(--panel-2); border-radius:10px; font-size:13px}
-#lanBox #lanSend:enabled {background:var(--accent); color:#fff}
-#lanMessage {overflow-wrap:anywhere; color:var(--quiet)}
+#profilesBox select,#objectBox>label,#objectBox>.hint,#objectList {margin-bottom:10px}
 
 /* The process registry is one scrolling surface with persistent search. */
 .slice-process-tab-bar {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; background:var(--panel-2); padding:4px; border-radius:10px}
@@ -306,9 +251,16 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 #layerTitle {font-size:16px; font-variant-numeric:tabular-nums}
 .layer-viewport {position:relative; min-width:0; aspect-ratio:1; width:100%; align-self:center}
 #layerScene,#toolpaths {display:block; width:100%; height:100%; background:#171d29; border-radius:11px}
-#layerReset {position:absolute; bottom:12px; right:12px; background:#282f3e; border-color:#465061; color:white}
-#layerReset[hidden],#layerApprox[hidden] {display:none}
-#layerReset:hover {background:#394457}
+#layerScene {touch-action:none; cursor:grab}
+#layerScene:active {cursor:grabbing}
+#layerViews {position:absolute; bottom:9px; left:50%; transform:translateX(-50%); display:flex; gap:3px; border-radius:9px;
+  padding:3px; border:1px solid #465061; background:#141a26ea}
+#layerViews[hidden] {display:none}
+#layerViews button {display:flex; align-items:center; gap:4px; background:transparent; color:#e4ebf6; border:0;
+  white-space:nowrap; padding:7px 10px; font-size:12px; font-weight:550; border-radius:6px; cursor:pointer}
+#layerViews button:hover,#layerViews button:active {background:#394457}
+#layerViews .ui-icon {width:15px; height:15px}
+#layerMeasure,#layerNotice {font-size:12px; color:var(--quiet); font-variant-numeric:tabular-nums; overflow-wrap:anywhere; margin:0}
 .layer-panel {display:grid; gap:14px; align-content:start; padding:10px 6px 6px 0; min-width:0; font-size:14px}
 .layer-check {cursor:pointer; min-height:30px}
 #layerRange {min-width:0; width:100%; margin:0; cursor:pointer}
@@ -357,9 +309,6 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
   .stage-machine {display:none}
   .slice-preview-meta {font-size:10px; min-height:29px; padding:4px 3px 7px; gap:1px}
   .slice-preview-row {padding:0 7px; text-align:center}
-  .slice-stage-rotate-panel {padding:10px; gap:5px; max-height:calc(35dvh - 63px); overflow:auto}
-  .slice-stage-rotate-title {display:none}
-  .slice-stage-rotate-col .input {padding:6px; min-height:32px}
   .workspace-tabs {padding:0 6px}
   .workspace-tabs button {display:flex; align-items:center; justify-content:center; padding:14px 0; gap:6px; font-size:12px}
   .workspace-tabs button .ui-icon {width:15px; height:15px}
@@ -416,13 +365,11 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
   .slice-studio-footer {padding:6px 16px}
   .slice-stage-tool-btn span,.slice-stage-tool-hint,.workspace-tabs button .ui-icon,.stage-machine {display:none}
   .slice-stage-tool-btn {min-width:36px}
-  .slice-stage-rotate-panel {max-height:calc(100dvh - 165px)}
   .workspace-tabs button {padding:9px 0; font-size:11px}
   .slice-preview-meta {font-size:10px}
   .slice-preview-row {padding:0 5px}
 }
 
-#lanMapping label {gap:6px; grid-template-columns:1fr}
 
 @media (pointer:coarse) {
   #sliceModal :is(select,input:not([type=checkbox],[type=radio]),textarea) {font-size:16px}

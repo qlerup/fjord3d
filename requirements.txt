@@ -12,4 +12,4 @@ cryptography>=46.0.6,<47.0
 pygltflib>=1.16,<2.0
 cloudscraper>=1.2.71,<2.0
 requests>=2.32,<3.0
-paho-mqtt>=2.1,<3.0
+av>=16,<18

@@ -415,6 +415,24 @@ repair_data_permissions() {
 	repair_host_dir_permissions "thumbs" "$(read_host_dir THUMBS_HOST_DIR '/opt/fjord3d-data/thumbs')"
 }
 
+stop_legacy_studio() {
+	# Only retire the old GUI in this Compose project after its replacement
+	# has passed health checks. Leave other sidecars and all volumes alone.
+	if [ "$DO_BUILD" != 1 ] && [ "$NO_CACHE" != 1 ]; then return 0; fi
+	if docker_compose config --services | grep -qx studio; then return 0; fi
+	current="$(docker_compose ps -q "$SERVICE_NAME")"
+	[ -n "$current" ] || return 0
+	project="$(docker_cmd inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$current")"
+	case "$project" in ''|*[!a-z0-9._-]*) return 0 ;; esac
+	old_studio="$(docker_cmd ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=studio")"
+	for service in $old_studio; do
+		if docker_cmd inspect --format '{{range .Mounts}}{{println .Destination}}{{end}}' "$service" | grep -qx /run/fjord3d-studio; then
+			echo "==> Stopper tidligere grafisk Studio-tjeneste"
+			docker_cmd stop "$service"
+		fi
+	done
+}
+
 wait_for_fjord3d() {
 	elapsed=0
 	echo "==> Venter paa Fjord3D health (timeout ${WAIT_TIMEOUT_SEC}s)"
@@ -520,14 +538,14 @@ run_optional_cleanup
 LEGACY_3D=0
 if docker_cmd inspect fjordshare >/dev/null 2>&1; then
     LEGACY_3D=1
-    docker_compose build "$SERVICE_NAME" studio
+    docker_compose build "$SERVICE_NAME"
     docker_cmd stop fjordshare
     trap 'docker_cmd stop fjord3d >/dev/null 2>&1 || true; docker_cmd rm fjord3d >/dev/null 2>&1 || true; docker_cmd start fjordshare >/dev/null 2>&1 || true' EXIT
 fi
 
 if [ "$NO_CACHE" = "1" ]; then
 	echo "==> Bygger uden Docker cache"
-	docker_compose build --no-cache "$SERVICE_NAME" studio
+	docker_compose build --no-cache "$SERVICE_NAME"
 	echo "==> Starter Fjord3D"
 	docker_compose up -d "$SERVICE_NAME"
 elif [ "$DO_BUILD" = "1" ]; then
@@ -544,6 +562,7 @@ if [ "$LEGACY_3D" = "1" ]; then
     docker_cmd rm fjordshare
 fi
 
+stop_legacy_studio
 echo "==> Status"
 docker_compose ps
 

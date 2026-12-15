@@ -1,0 +1,90 @@
+/* Compact, in-canvas tool options. Toolbar dimensions never affect the camera. */
+.slice-studio-stage {container-type:size}
+.slice-stage-toolbar {width:max-content; max-width:calc(100% - 14px); gap:5px}
+.slice-stage-tool-strip .slice-stage-tool-btn {transition:none}
+/* Changes to the warning text must not resize the canvas mid-drag. */
+.slice-preview-meta {height:54px; overflow:auto; align-content:center; padding:5px}
+@container (width < 790px) {
+  .slice-preview-meta {height:40px; min-height:0; font-size:11px; line-height:1.28; padding:3px}
+}
+@container (width < 480px) {
+  .slice-preview-meta {font-size:10px}
+}
+.stage-options {position:relative; pointer-events:auto; max-width:100%; min-width:0}
+.stage-inputs {display:flex; align-items:center; justify-content:center; gap:9px; background:#171d27f5;
+  border:1px solid #495566; border-radius:11px; box-shadow:0 6px 16px #0e11192e;
+  color:#d5dce7; padding:5px 8px; font-size:12px; min-height:40px}
+.stage-inputs button {display:flex; align-items:center; gap:6px; justify-content:center; font-weight:550; padding:6px 7px;
+  min-height:29px; font-size:12px; color:#e4ebf6; background:#ffffff0b; border:0; border-radius:6px; cursor:pointer}
+.stage-inputs button:hover {background:#fff2}
+.stage-inputs .ui-icon {width:15px; height:15px}
+.stage-inputs label {display:flex; align-items:center; gap:5px; font-size:12px; font-weight:640; white-space:nowrap; min-width:0}
+.stage-inputs .input[type=number] {appearance:textfield; width:67px; min-width:0; height:30px; min-height:0;
+  background:#303947; color:#fff; font-size:13px; font-weight:500; text-align:center;
+  font-variant-numeric:tabular-nums; border:1px solid #495566; border-radius:6px; padding:2px}
+.stage-inputs .input[type=number]:focus {border-color:currentColor; outline:1px solid #f88d60}
+.stage-inputs .input::-webkit-inner-spin-button,.stage-inputs .input::-webkit-outer-spin-button {appearance:none}
+.stage-inputs input[type=checkbox] {width:16px; height:16px; margin:0; accent-color:var(--orange)}
+.slice-stage-tool-hint {white-space:nowrap; color:#b5c2d3; font-size:11px; text-shadow:0 1px 5px #000b}
+.slice-stage-tool-hint:empty {display:none}
+#sliceGeometry [data-tool=cut] {width:min(360px,calc(100vw - 24px)); max-width:100%; border-radius:12px; overflow:hidden;
+  color:var(--text); background:#fff; box-shadow:var(--shadow)}
+#sliceGeometry #cutCard {max-height:min(380px, 52cqh); scroll-padding-block:58px; overflow:auto; overscroll-behavior:contain;
+  padding:12px 14px; gap:10px; font-size:13px}
+#cutSettings .select,#cutSettings input[type=number] {width:100%; min-width:0; min-height:33px; border-radius:7px;
+  border:1px solid var(--border); background:var(--panel-2); color:var(--text); padding:6px 7px; font-size:13px}
+#cutCard .hint {color:var(--quiet); font-size:12px}
+#cutCard #cutStatus {color:var(--danger)}
+#cutTitle,.cut-buttons {position:sticky; background:#fff; z-index:1}
+#cutTitle {top:-12px; padding-block:6px}
+.cut-buttons {bottom:-12px; padding-block:7px}
+#cutCollapse {margin-left:auto}
+#cutTitle #cutClose {margin-left:0}
+#cutCard.minimized>:not(#cutTitle) {display:none}
+#cutCard.minimized #cutTitle {padding:0}
+#plateLabels,#stageGizmo {position:absolute; inset:0; width:100%; height:100%; overflow:hidden; pointer-events:none}
+#plateLabels span {position:absolute; left:0; top:0; padding:3px 6px; background:#172031ea; border:1px solid #74879d;
+  color:#e3eaf3; font:650 12px/1.1 var(--mono); border-radius:6px; box-shadow:0 2px 6px #0003}
+#plateLabels span.current {background:var(--accent); color:#fff; border-color:#ffb798}
+#plateLabels span:only-child {display:none}
+#stageGizmo {z-index:1; user-select:none; touch-action:none; -webkit-user-select:none}
+#stageGizmo g {fill:currentColor; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round}
+#stageGizmo .gizmo-line {stroke-width:3; fill:none; filter:drop-shadow(0 1px 1.5px #000a)}
+#stageGizmo .gizmo-hit {stroke:transparent; fill:none; stroke-width:16; pointer-events:stroke; cursor:grab; touch-action:none}
+#stageGizmo g.engaged .gizmo-line,#stageGizmo g:hover .gizmo-line {stroke-width:5; stroke:#fff4ab}
+#stageGizmo g.engaged .gizmo-hit {cursor:grabbing}
+#stageGizmo text {font:bold 12px var(--font, sans-serif); stroke:#16212e; stroke-width:3px; paint-order:stroke}
+.dim-X {color:#ff6e68}
+.dim-Y {color:#5ae7a0}
+.dim-Z {color:#69b1ff}
+#slicePreviewCanvas.dragging {cursor:grabbing}
+#plateTree button.tree-native {display:flex; gap:6px; align-items:center; width:100%; background:none; border:0;
+  text-align:left; font-size:12.5px; border-radius:6px; cursor:pointer}
+#plateTree button.tree-native:hover {background:#e8edf4}
+#plateTree button.tree-native[aria-pressed=true],#plateTree .native-selected {color:var(--accent-2); background:#ffe9df}
+#plateTree button.tree-native span {min-width:0; text-overflow:ellipsis; overflow:hidden; white-space:nowrap}
+.slice-preview-canvas-wrap:has(#plateLabels span:nth-child(2)) #emptyPlateLoad {
+  top:auto; bottom:14px; left:auto; right:14px; transform:none; padding:7px 10px; font-size:12px}
+@media (max-width:880px) {
+  @media (orientation:portrait) {
+    .slice-studio-layout {grid-template-rows:minmax(0,41dvh) minmax(0,1fr)}
+  }
+  .slice-stage-toolbar {gap:4px}
+  .stage-inputs {gap:6px; padding:3px 5px; border-radius:9px}
+  .stage-inputs .input[type=number] {width:clamp(46px,14vw,65px); font-size:16px}
+  .stage-inputs label {gap:3px; font-size:11px}
+  .stage-inputs button {font-size:11px; padding:5px 6px}
+  #sliceGeometry #cutCard {max-height:calc(100cqh - 64px)}
+  .stage-camera .ui-icon,.stage-inputs label .ui-icon {display:none}
+  #stageGizmo .gizmo-hit {stroke-width:21}
+  #plateLabels span {font-size:10px; padding:3px 5px}
+  .slice-preview-canvas-wrap:has(#plateLabels span:nth-child(2)) #emptyPlateLoad {bottom:6px; right:7px; padding:4px 8px; min-height:30px}
+}
+@container (height < 350px) {
+  .slice-stage-tool-hint {display:none}
+  #sliceGeometry #cutCard {max-height:calc(100cqh - 100px); scroll-padding-block:4px}
+  #cutTitle,.cut-buttons {position:static}
+  .slice-stage-toolbar {top:6px; gap:3px}
+  .slice-stage-tool-btn span {display:none}
+  .slice-stage-tool-strip {padding:2px}
+}

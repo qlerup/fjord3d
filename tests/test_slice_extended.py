@@ -185,3 +185,48 @@ def test_3mf_without_embedded_image_renders_first_populated_plate(tmp_path, monk
             assert image.format == "PNG" and image.getbbox()
             assert image.width == image.height and image.width > 90
     assert app._ensure_preview_glb_for_row(row).read_bytes().startswith(b"glTF")
+
+
+def test_independent_3mf_component_under_a_transformed_parent(tmp_path):
+    import numpy as np
+
+    source = tmp_path / "components.3mf"
+    slice_geometry.painted_project(trimesh.creation.box(extents=[16, 8, 4]), {}, 1, source)
+    with zipfile.ZipFile(source) as z:
+        mesh = z.read("3D/3dmodel.model").decode().split("</object>")[0]
+    project = mesh + '</object><object id="2" type="model"><components>' + "".join(
+        f'<component objectid="1" transform="1 0 0 0 1 0 0 0 1 {x} 0 0"/>' for x in (-35, 35)
+    ) + '</components></object></resources><build><item objectid="2"/></build></model>'
+    with zipfile.ZipFile(source, "w") as z:
+        z.writestr("3D/3dmodel.model", project)
+
+    structure = []
+    raw = slice_geometry.project_mesh(source, structure=structure)
+    assert structure[0]["ranges"] == [[0, 0, 12], [1, 12, 12]]
+    params = slice_geometry.transform(dict(sx=125, z=2))
+    original = raw.copy()
+    slice_geometry.arrange(original, params, [0, 0, 90], (256, 256))
+    shift = [1, 0, 0, 4, 0, 1, 0, 7, 0, 0, 1, 3]
+    change = slice_geometry.transform({**params, "edits": [dict(part=1, matrix=shift)], "volume_counts": [1]})
+    assert "volume_counts" not in change
+    # Cover both source paths: working directly with the project and after the
+    # server stages the same faces in the temporary STL used by Studio.
+    staged = tmp_path / "converted.stl"
+    raw.export(staged)
+    for model in (raw.copy(), slice_geometry.load(staged)):
+        if not model.metadata.get("volume_counts"):
+            change["volume_counts"] = raw.metadata["volume_counts"]
+        slice_geometry.arrange(model, change, [0, 0, 90], (256, 256))
+        assert np.allclose(model.triangles[:12], original.triangles[:12])
+        assert np.allclose(model.triangles[12:], original.triangles[12:]+[-7, 5, 3])
+    change["edits"][0]["part"] = 2
+    with pytest.raises(ValueError, match="findes ikke"):
+        slice_geometry.arrange(raw.copy(), change, [0, 0, 0], (256, 256))
+    for matrix in ([0]*12, [1]*11, [float("nan")]*12, [float("inf")]*12):
+        with pytest.raises(ValueError):
+            slice_geometry.transform({"edits": [dict(part=1, matrix=matrix)]})
+    for translation in ((0, 0, -4), (250, 0, 0)):
+        shift[3::4] = translation
+        invalid = slice_geometry.transform({"edits": [dict(part=0, matrix=shift)]})
+        with pytest.raises(ValueError, match="under den"):
+            slice_geometry.arrange(raw.copy(), invalid, [0, 0, 0], (256, 256))

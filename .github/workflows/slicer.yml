@@ -21,9 +21,11 @@ jobs:
           python-version: "3.11"
       - name: Compare registry with upstream Studio sources
         run: python tools/studio_registry.py --check
-      - name: Build the release image
-        run: docker build --tag fjord3d:regression .
-      - name: Test process settings, geometry and job ownership
+      - name: Validate Compose and build the release image
+        run: |
+          docker compose config --quiet
+          docker build --tag fjord3d:regression .
+      - name: Test LAN controls, process settings, geometry and job ownership
         run: |
           python -m pip install -r requirements.txt pytest
           python -m pytest -q tests/test_slic*.py
@@ -33,15 +35,11 @@ jobs:
         run: docker run --rm --network none fjord3d:regression python -u tests/slicer_smoke.py
       - name: Check every Studio printer, nozzle diameter, multi-nozzle route and flow type
         run: docker run --rm --network none fjord3d:regression python -u tests/slicer_matrix.py
-      - name: Select a model, paint and inspect real layers in Chromium
+      - name: Check printer setup, three plates, touch controls and sliced layers in Chromium
         run: |
           python -m pip install playwright
           python -m playwright install --with-deps chromium
           python tests/slicer_browser.py fjord3d:regression
-      - name: Check the isolated Studio panel with networking disabled
-        run: |
-          docker build --target cloud-studio --tag fjord3d:studio-test .
-          python tests/slicer_studio.py fjord3d:regression fjord3d:studio-test
       - name: Report new upstream release
         if: github.event_name == 'schedule'
         env:

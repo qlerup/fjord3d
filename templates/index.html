@@ -4,7 +4,9 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='library.css', v=app_build) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='studio.css', v=app_build) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='slice-workspace.css', v=app_build) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='slice-stage.css', v=app_build) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='filaments.css', v=app_build) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='printers.css', v=app_build) }}">
 {% endblock %}
 {% block body %}
 <div id="bootstrap" class="hidden"
@@ -21,6 +23,7 @@
     <nav id="sidebarNav" class="nav" aria-label="Hovedmenu">
       <div class="nav-heading">Værksted</div>
       <button class="nav-item active" data-tab="files">{{ icon("library") }}<span>Bibliotek</span></button>
+      <button class="nav-item admin-only" data-tab="printers">{{ icon("wifi") }}<span>Printere</span></button>
       <button class="nav-item nav-item-with-count" data-tab="print-ready">
         {{ icon("printer") }}<span class="nav-item-label">Klar til print</span>
         <span id="printReadyNavBadge" class="nav-count-badge hidden" aria-label="Aktive projekter">0</span>
@@ -276,6 +279,9 @@
       </div>
     </section>
 
+    <section id="tab-printers" class="tab-section hidden admin-only">
+      {% include 'printers.html' %}
+    </section>
     <section id="tab-settings" class="tab-section hidden admin-only">
       <div class="panel">
         <div class="settings-header">
@@ -629,6 +635,10 @@
   <button class="mobile-nav-item" data-mobile-action="files" type="button" aria-label="Gå til mapper">
     <span class="mobile-nav-icon" aria-hidden="true">{{ icon("library") }}</span>
     <span class="mobile-nav-label">Filer</span>
+  </button>
+  <button class="mobile-nav-item admin-only" data-mobile-action="printers" type="button" aria-label="Printere">
+    <span class="mobile-nav-icon" aria-hidden="true">{{ icon("wifi") }}</span>
+    <span class="mobile-nav-label">Printere</span>
   </button>
   <button class="mobile-nav-item" data-mobile-action="profile" type="button" aria-label="Åbn profil">
     <span class="mobile-nav-icon" aria-hidden="true">{{ icon("user") }}</span>
@@ -1185,72 +1195,8 @@
   </div>
 </dialog>
 {% include 'slice-workspace.html' %}
-<dialog id="studioConsole" class="studio-dialog" aria-labelledby="studioTitle">
-  <header>
-    <h2 id="studioTitle">{{ icon("printer") }} Bambu Cloud</h2>
-    <span id="studioSelection" data-i18n-ignore></span>
-    <button class="btn small" id="studioExpand" type="button" hidden>Vis hele panelet</button>
-    <button class="btn small" id="studioZoom" type="button" aria-pressed="false">1:1</button>
-    <button class="btn small" id="studioHide" type="button">Skjul</button>
-    <button class="icon-btn" id="studioEnd" type="button" title="Afslut Bambu-session" aria-label="Afslut Bambu-session">{{ icon("x") }}</button>
-  </header>
-  <div id="studioDisplay">
-    <canvas id="studioScreen" width="1280" height="900" aria-label="Bambu Studio på serveren" tabindex="0"></canvas>
-    <div id="studioNotice" role="status"></div>
-    <div id="studioSetup" hidden>
-      {{ icon("printer") }}
-      <h3>Forbind til Bambu Cloud</h3>
-      <p class="hint"><span>Efter login henter Bambu automatisk dine profiler og printere i en midlertidig session på serveren.</span> <span>Kontrollér printer, plade og filamenter, før du godkender printet.</span></p>
-      <button id="studioConnect" type="button" class="btn primary">Forbind Bambu</button>
-    </div>
-  </div>
-  <footer>
-    <div class="hint" id="studioInstructions" role="status">Vælg Device for at se eller stoppe et print. Afvent overførslen, før du lukker.</div>
-    <button type="button" class="btn small" id="studioRead" disabled>Hent K-værdier</button>
-    <button type="button" class="btn primary" id="studioNext" hidden>Fortsæt</button>
-    <button type="button" class="btn small" id="studioReturn" hidden>Tilbage</button>
-    <button type="button" class="btn small" id="studioKeys">Tastatur</button>
-    <input id="studioType" type="password" autocomplete="off" aria-label="Skriv i det valgte felt i Bambu-panelet" autocorrect="off" autocapitalize="off">
-  </footer>
-</dialog>
-<dialog id="studioReview" class="studio-dialog" aria-labelledby="studioReviewTitle">
-  <header>
-    <h2 id="studioReviewTitle">{{ icon("printer") }} K-værdier fra Bambu</h2>
-    <button class="icon-btn" type="button" id="studioReviewClose" aria-label="Luk">{{ icon("x") }}</button>
-  </header>
-  <div class="review-body">
-    <div class="hint">Kontrollér printer, dyse og diameter. Tabellen gemmes på din konto uden at ændre filamentprofilerne.</div>
-    <div class="review-fields">
-      <label>Printer
-        <input id="studioDevice" class="input" maxlength="96" required list="studioDevices" autocomplete="off" placeholder="Printernavn">
-        <datalist id="studioDevices" data-i18n-ignore></datalist>
-      </label>
-      <label>Dyse
-        <select id="studioSide" class="select" required>
-          <option value="">Vælg dyse</option>
-          <option value="left">Venstre</option>
-          <option value="right">Højre</option>
-          <option value="single">Enkelt</option>
-          <option value="all">Alle positioner</option>
-          {% for n in range(1,10) %}<option value="{{ n }}">Dyse {{ n }}</option>{% endfor %}
-        </select>
-      </label>
-      <label>Diameter
-        <select id="studioDiameter" class="select" required>
-          <option value="">Vælg mm</option>
-          {% for n in ['0.2','0.4','0.6','0.8'] %}<option value="{{ n }}">{{ n }} mm</option>{% endfor %}
-        </select>
-      </label>
-    </div>
-    <div id="studioComparison" class="hint" hidden></div>
-    <div class="calibration-rows" id="studioRows"></div>
-    <div class="hint" id="studioSaveStatus" role="status"></div>
-  </div>
-  <footer>
-    <button type="button" class="btn" id="studioBack">Tilbage</button>
-    <button type="button" class="btn primary" id="studioSave">Gem i Fjord3D</button>
-  </footer>
-</dialog>
+{% include 'printer-dialogs.html' %}
+
 <div id="sliceModal" class="modal slice-studio-modal hidden" role="dialog" aria-modal="true" aria-labelledby="sliceModalFileName">
   <div class="modal-backdrop"></div>
   <div class="modal-card slice-modal-card">
@@ -1281,6 +1227,7 @@
           </div>
         <div class="slice-studio-card">
           <div class="slice-studio-card-title">{{ icon("printer") }} Printer</div>
+          <div id="printerLoad" role="status" hidden></div>
           <div class="slice-modal-grid slice-modal-grid-profiles">
             <div class="slice-modal-field">
               <label class="sr-only" for="slicePrinterSelect">Printermodel</label>
@@ -1398,6 +1345,7 @@
                   <option value="part">Sammenhængende del</option>
                 </select></label>
                 <label>Radius i mm <input id="brushRadius" type="number" min="0.1" max="200" value="3" step="0.5"></label>
+                <button class="btn small" id="paintStart" type="button">{{ icon("paint") }} Mal</button>
                 <button class="btn small" id="paintUndo" type="button">Fortryd</button>
                 <button class="btn small" id="paintClear" type="button">Ryd maling</button>
                 <span id="paintCount" class="hint"></span>
@@ -1423,7 +1371,6 @@
           </div>
         </section>
         <section class="workspace-panel hidden" role="tabpanel" aria-labelledby="tab-objects-workspace" id="objects-workspace">
-          {% include 'slice-cut.html' %}
           <section class="slice-studio-card" id="plateTreeBox">
             <div class="slice-studio-card-title">{{ icon("layers") }} Plader og objekter
               <button type="button" class="btn small" id="treeAdd">{{ icon("plus") }} Indlæs model</button>
@@ -1437,21 +1384,6 @@
             <p class="hint" id="partsHint">Vælg en del for at flytte, skalere eller skære den. Fjernelse påvirker kun pladen.</p>
           </section>
           <div class="slice-studio-card">
-          <details id="sliceGeometry" open>
-            <summary>Flyt, skalér og spejl</summary>
-            <div class="plate-controls">
-              <label>X fra midten (mm)<input type="number" step="0.1" class="input" id="geoX" value="0"></label>
-              <label>Y fra midten (mm)<input type="number" step="0.1" class="input" id="geoY" value="0"></label>
-              <label>Ens skalering<input id="geoLock" type="checkbox" checked></label>
-              {% for axis in ['X','Y','Z'] %}
-              <label>Skala {{ axis }} (%)<input type="number" min="1" max="1000" step="0.1" class="input" id="geoS{{ axis }}" value="100"></label>
-              <label>Spejl {{ axis }}<input type="checkbox" id="geoM{{ axis }}"></label>
-              {% endfor %}
-              <button id="geoReset" type="button" class="btn small">Nulstil placering og skala</button>
-            </div>
-          </details>
-          </div>
-          <div class="slice-studio-card">
           <details id="objectBox" class="plate-controls"><summary>Avanceret objektliste</summary>
             <label><input type="checkbox" id="useObjects"> Brug objektliste i stedet for farvemaling og opgaver</label>
             <label>Enkelt filament<select id="objectSide" class="select"><option value="left">Venstre dyse</option><option value="right">Højre dyse</option></select></label>
@@ -1463,26 +1395,7 @@
           </div>
         </section>
         <section class="workspace-panel hidden" role="tabpanel" aria-labelledby="tab-printer-workspace" id="printer-workspace">
-          {% include 'slice-cloud.html' %}
-          <div class="slice-studio-card">
-          <details class="plate-controls" id="lanBox"><summary>Printer på LAN</summary>
-            <select class="select" id="lanSerial"></select>
-            <div id="lanStatus" role="status"></div>
-            <div id="lanSlots"></div>
-            <button type="button" class="btn small" id="lanPlan">Tjek printfil og AMS</button>
-            <div id="lanMapping"></div>
-            <button type="button" class="btn small" id="lanSend" disabled>Send og start print…</button>
-            <details><summary>Par eller fjern printer</summary>
-              <div class="hint">Vælg først modellen under Printer. Brug printerens lokale IP og LAN-kode.</div>
-              <input class="input" id="lanHost" placeholder="IPv4" aria-label="IPv4">
-              <input class="input" id="lanId" placeholder="Serienummer" aria-label="Serienummer">
-              <input class="input" id="lanCode" type="password" placeholder="LAN-kode" aria-label="LAN-kode" autocomplete="new-password">
-              <button type="button" class="btn small" id="lanPair">Par printer</button>
-              <button type="button" class="btn small" id="lanForget">Fjern valgt printer</button>
-            </details>
-            <div class="hint" id="lanMessage" role="status"></div>
-          </details>
-          </div>
+          <div id="printerDock"></div>
         </section>
         <section class="workspace-panel hidden" role="tabpanel" aria-labelledby="tab-process-workspace" id="process-workspace">
         <div class="slice-studio-card">
@@ -1520,29 +1433,7 @@
             </button>
             {% endfor %}
           </div>
-          <div id="sliceRotateQuickPanel" class="slice-stage-rotate-panel hidden">
-            <div class="slice-stage-rotate-title">Rotation i grader</div>
-            <div class="slice-stage-rotate-grid">
-              <div class="slice-stage-rotate-col">
-                <label for="sliceRotateXInput">X</label>
-                <input id="sliceRotateXInput" class="input" type="number" step="1" min="-180" max="180" value="0">
-                <div id="sliceRotateXValue" class="hint">0 deg</div>
-              </div>
-              <div class="slice-stage-rotate-col">
-                <label for="sliceRotateYInput">Y</label>
-                <input id="sliceRotateYInput" class="input" type="number" step="1" min="-180" max="180" value="0">
-                <div id="sliceRotateYValue" class="hint">0 deg</div>
-              </div>
-              <div class="slice-stage-rotate-col">
-                <label for="sliceRotateZInput">Z</label>
-                <input id="sliceRotateZInput" class="input" type="number" step="1" min="-180" max="180" value="0">
-                <div id="sliceRotateZValue" class="hint">0 deg</div>
-              </div>
-            </div>
-            <button id="sliceToolResetRotationBtn" class="btn" type="button">Nulstil rotation</button>
-          </div>
-
-          <div id="sliceStageToolHint" class="slice-stage-tool-hint">Træk for at dreje kameraet</div>
+          {% include 'slice-tools.html' %}
         </div>
         <div class="slice-preview-wrap">
           <div class="slice-preview-canvas-wrap">
@@ -1555,6 +1446,8 @@
             <div id="sliceDropOverlay" class="hidden">{{ icon("upload") }}<strong>Slip modeller her</strong><small id="sliceDropDest"></small></div>
             <div class="stage-machine"><span class="stage-plate" id="stagePlate">01</span><span id="stageMachine"></span></div>
             <canvas id="slicePreviewCanvas" class="slice-preview-canvas" aria-label="Printplade preview"></canvas>
+            <div id="plateLabels" aria-hidden="true"></div>
+            <svg id="stageGizmo" aria-hidden="true"></svg>
             <div id="sliceModelLoading" class="slice-model-loading hidden" role="status">
               <span class="slice-model-loading-spinner" aria-hidden="true"></span>
               <span>Indlæser model…</span>
@@ -1572,7 +1465,7 @@
               <div class="slice-result-actions">
                 <button id="openLayers" class="btn small" type="button">Vis lag</button>
                 <a id="sliceResultDownloadLink" class="btn small" href="#" target="_blank" rel="noopener">{{ icon("download") }} Hent .gcode.3mf</a>
-                <button id="resultCloud" class="btn small primary" type="button">{{ icon("wifi") }} Cloudprint…</button>
+                <button id="resultLan" class="btn small primary" type="button">{{ icon("wifi") }} Print på LAN…</button>
               </div>
             </div>
           </div>
@@ -1610,12 +1503,16 @@
   <div class="layer-viewport">
     <canvas class="hidden" id="layerScene" aria-label="3D-værktøjsbaner"></canvas>
     <canvas width="1100" height="1100" id="toolpaths" aria-label="Værktøjsbaner for valgt lag"></canvas>
-    <button class="icon-btn" id="layerReset" type="button" title="Vis plade" aria-label="Vis plade" hidden>{{ icon("fit") }}</button>
+    <div id="layerViews" hidden>
+      <button id="layerTop" type="button">Ovenfra</button>
+      <button id="layerSide" type="button">Fra siden</button>
+      <button id="layerReset" type="button" title="Vis hele printet" aria-label="Vis hele printet">{{ icon("fit") }} Skråt</button>
+    </div>
   </div>
   <div class="layer-panel">
     <div class="layer-row">
       <strong>Lagvisning</strong>
-      <label class="layer-check"><input type="checkbox" id="layer3d"> 3D</label>
+      <label class="layer-check"><input type="checkbox" id="layer3d" checked> 3D</label>
     </div>
     <input type="range" min="1" max="1" id="layerRange" value="1" aria-label="Lag">
     <div class="layer-row">
@@ -1628,7 +1525,8 @@
     </div>
     <label class="layer-check"><input id="showMoves" type="checkbox"> Vis bevægelser</label>
     <div id="layerLegend"></div>
-    <p id="layerApprox" class="hint" hidden>Store print vises med tynde linjer i 3D.</p>
+    <div id="layerMeasure"></div>
+    <p class="hint" id="layerNotice" hidden></p>
   </div>
 </dialog>
 <div id="sliceNozzlePickModal" class="modal hidden">
@@ -1929,7 +1827,12 @@
 <script type="module" src="https://unpkg.com/@google/model-viewer@4.3.1/dist/model-viewer.min.js" integrity="sha384-cprcVQt7wbUl0xngF3PGP6yBB7n4/t+4AoAMG9biiMCGFiWOdzUH10Ie2COTqFNW" crossorigin="anonymous"></script>
 <script src="{{ url_for('static', filename='filaments.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-workspace.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='slice-stage.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='slice-layer-view.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-cut.js', v=app_build) }}"></script>
-<script src="{{ url_for('static', filename='slice-cloud.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='printer-setup.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='printer-calibrations.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='printer-print.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='printers.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='app.js', v=app_build) }}"></script>
 {% endblock %}

@@ -683,6 +683,7 @@
       title: "Tracking",
       subtitle: "Bring pakker og manuelle tracking-opdateringer",
     },
+    printers: {title: "Printere", subtitle: "Overblik og lokal styring"},
     "print-ready": {
       title: "Projekter klar til print",
       subtitle: "Projekter markeret klar til produktion",
@@ -2606,7 +2607,7 @@
   function mobileActionForTab(tab) {
     const key = String(tab || "").toLowerCase();
     if (key === "files") return "files";
-    if (key === "settings" && state.role === "admin") return "settings";
+    if (["settings", "printers"].includes(key) && state.role === "admin") return key;
     return "";
   }
 
@@ -2646,6 +2647,7 @@
     state.currentTab = target;
     const map = {
       files: els.tabFiles,
+      printers: document.getElementById("tab-printers"),
       "print-ready": els.tabPrintReady,
       "finished-projects": els.tabFinishedProjects,
       "rejected-file-types": els.tabRejectedFileTypes,
@@ -2662,6 +2664,7 @@
     if (els.contentHeader) {
       els.contentHeader.classList.toggle("hidden", target === "files");
     }
+    printers?.dashboard(target === "printers");
     const tabMeta = TABS[target] || { title: "Fjord3D", subtitle: "" };
     if (els.pageTitle) els.pageTitle.textContent = tabMeta.title || "Fjord3D";
     if (els.pageSubtitle) els.pageSubtitle.textContent = tabMeta.subtitle || "";
@@ -5086,13 +5089,24 @@
     plateEl("sourcePlate").onchange = () => {
       cutTool?.close();
       if (workPlate?.focus) {
-        workPlate.focus.source=sourceNumber();
+        const source = sourceNumber();
+        const target = workPlates.find(p=>p.parts.some(part=>part.project===workPlate.focus.project &&
+          part.project && part.source===source));
+        if (target) {
+          plateEl("sourcePlate").value=workPlate.focus.source;
+          selectWorkPlate(target,target.parts.find(part=>part.project===workPlate.focus.project && part.source===source));
+          return;
+        }
+        workPlate.focus.source=source;
+        delete workPlate.focus.geometry.edits;
+        state.slicePreview?.stage?.selectFragment(null);
+        setGeometryFields(workPlate.focus.geometry,workPlate.focus.rotation);
         workPlate.result=null;
       }
       painted = {};
       resetObjects();
       clearSliceResultBox();
-      loadSlicePreviewModel(fileById(state.currentSliceFileId));
+      loadSlicePreviewModel(workPlate?.focus?.file || fileById(state.currentSliceFileId));
     };
     const custom = plateEl("customProfile");
     const storage = () => "fjord3d:profiles:"+state.username;
@@ -5126,122 +5140,16 @@
       refresh(map);
     };
   }
-  let cloudPanel;
+  let printers;
   function bindPrinter() {
-    cloudPanel = window.initSliceCloud({
-      api, getFile:()=>Number(plateEl("openLayers").dataset.file),
-      profile:()=>state.sliceProfiles?.machines[els.slicePrinterSelect.value]
-    });
-    const box=plateEl("lanBox"), picker=plateEl("lanSerial"), send=plateEl("lanSend");
-    const mapping=plateEl("lanMapping"), message=plateEl("lanMessage");
-    const file = () => Number(plateEl("openLayers").dataset.file);
-    const call=(action,body) => api("/api/slice/lan/"+action,body ? {method:"POST",body} : {});
-    let timer, plan, jobSummary="", epoch=0;
-    function clear() {
-      plan=null;
-      jobSummary="";
-      send.disabled=true;
-      mapping.replaceChildren();
-    }
-    function display(status) {
-      plateEl("lanStatus").textContent = [status.state || "Ukendt",status.name,
-        (status.progress ?? "?")+" % · "+(status.minutes ?? "?")+" min",
-        "Lag "+(status.layer ?? "?")+"/"+(status.layers ?? "?"),
-        "Plade "+(status.bed ?? "?")+" °C · Dyse "+(status.nozzle ?? "?")+" °C",
-        status.error ? "Fejl "+status.error : ""].filter(Boolean).join("\n");
-      plateEl("lanSlots").textContent=status.slots.map(describe).join("\n") || "Ingen AMS-pladser registreret";
-      send.disabled = !plan || !["IDLE","FINISH"].includes(status.state) || !!Number(status.error);
-    }
-    const describe = s => sliceTrayName(s)+" · "+s.material+" "+s.color;
-    const visible = () => box.open && !els.sliceModal.classList.contains("hidden");
-    async function monitor() {
-      const token=++epoch;
-      clearTimeout(timer);
-      if (!visible() || !picker.value) return;
-      try {
-        const {status}=await call("status?serial="+encodeURIComponent(picker.value));
-        if (epoch===token) display(status);
-      } catch(err) {
-        if (epoch===token) { clear(); plateEl("lanStatus").textContent=err.message; }
-      } finally {
-        if (epoch===token && visible()) timer=setTimeout(monitor,10000);
+    if (state.role !== "admin") return;
+    printers = window.initPrinters({
+      file: () => Number(plateEl("openLayers").dataset.file),
+      open: () => {
+        if (!els.sliceModal.classList.contains("hidden")) showWorkspace("printer", true);
+        else setTab("printers");
       }
-    }
-    function action(handler) {
-      return async () => {
-        message.textContent="";
-        try { await handler(); } catch(err) { clear(); message.textContent=err.message; }
-      };
-    }
-    async function list(preferred=picker.value) {
-      clear();
-      const {printers}=await call("list");
-      picker.replaceChildren(...printers.map(p=>new Option(p.model+" · "+p.serial,p.serial)));
-      if (printers.some(p=>p.serial===preferred)) picker.value=preferred;
-      plateEl("lanPlan").disabled=!picker.value;
-      plateEl("lanSlots").textContent="";
-      plateEl("lanStatus").textContent=picker.value ? "Henter status…" : "Par en printer for at se status.";
-      await monitor();
-    }
-    box.ontoggle=action(async()=>{ if (visible()) await list(); else { clear(); await monitor(); } });
-    picker.onchange=()=>{ clear(); monitor(); };
-    plateEl("lanPair").onclick=action(async()=>{
-      const model=state.sliceProfiles.machines[els.slicePrinterSelect.value]?.model;
-      const body={model,host:plateEl("lanHost").value.trim(),serial:plateEl("lanId").value.trim().toUpperCase()};
-      const code=plateEl("lanCode").value;
-      plateEl("lanCode").value="";
-      const {pins}=await call("pair",body);
-      if (!confirm("Kontrollér "+model+" "+body.serial+" på "+body.host+" før parring.\nSHA-256\n"+Object.values(pins).join("\n"))) return;
-      await call("pair",{...body,pins,code});
-      await list(body.serial);
     });
-    plateEl("lanForget").onclick=action(async()=>{
-      if (!picker.value || !confirm("Fjern "+picker.value+"?")) return;
-      await call("forget",{serial:picker.value});
-      await list();
-    });
-    plateEl("lanPlan").onclick=action(async()=>{
-      clear();
-      const serial=picker.value, fid=file();
-      if (!fid) throw new Error("Slice først en plade.");
-      const {status,plate,choices,token}=await call("plan",{serial,file_id:fid});
-      if (file()!==fid || picker.value!==serial || !visible()) return;
-      mapping.replaceChildren();
-      plan={serial,file_id:fid,md5:plate.md5,token};
-      const single=plate.materials.filter(Boolean).length===1;
-      const details=plate.materials.map((m,i)=>m ?
-        "F"+(i+1)+" · "+m.material+" "+m.color+" · "+m.diameter+" mm · "+m.flow+" · dyse "+(m.group+1) : "");
-      jobSummary=[plate.bed,...details].filter(Boolean).join("\n");
-      plate.materials.forEach((m,i)=>{
-        const select=document.createElement("select"), label=document.createElement("label");
-        select.className="select";
-        select.add(new Option("Vælg AMS-plads",""));
-        if (m) {
-          if (single) select.add(new Option("Ekstern spole","external"));
-          for (const slot of status.slots.filter(s=>s.material.toUpperCase()===m.material.toUpperCase())) {
-            select.add(new Option(describe(slot),JSON.stringify([slot.unit,slot.slot])));
-          }
-          select.value=choices[i] ? JSON.stringify(choices[i]) : "";
-          label.append(details[i],select);
-        } else { select.disabled=true; label.hidden=true; label.append(select); }
-        mapping.append(label);
-      });
-      display(status);
-    });
-    send.onclick=action(async()=>{
-      if (!plan || plan.file_id!==file() || plan.serial!==picker.value) throw new Error("Tjek fil og AMS igen.");
-      const inputs=[...mapping.querySelectorAll("select")];
-      if (inputs.some(s=>!s.disabled && !s.value)) throw new Error("Vælg en plads til hvert filament.");
-      const choices=inputs.some(s=>s.value==="external") ? null : inputs.map(s=>s.disabled ? null : JSON.parse(s.value));
-      if (!confirm("Start print på "+picker.selectedOptions[0].text+"?\n"+els.sliceResultFileMeta.textContent+"\n"+jobSummary+"\nBekræft tom plade, korrekte dyser og filamenter samt at printeren er klar.")) return;
-      const job={...plan,choices,confirmed:true};
-      clear();
-      message.textContent="Sender…";
-      await call("print",job);
-      message.textContent="Printeren accepterede jobbet.";
-      await monitor();
-    });
-    new MutationObserver(()=>{ if (plan && plan.file_id!==file()) clear(); }).observe(plateEl("openLayers"),{attributes:true,attributeFilter:["data-file"]});
   }
 
   async function importProject(saved=null) {
@@ -5332,7 +5240,7 @@
 
   let painted = {};
   function geometrySettings() {
-    const values = { x: plateEl("geoX").valueAsNumber, y: plateEl("geoY").valueAsNumber };
+    const values = { x: plateEl("geoX").valueAsNumber, y: plateEl("geoY").valueAsNumber, z:plateEl("geoZ").valueAsNumber };
     for (const axis of "XYZ") {
       const percent = plateEl("geoS"+axis).valueAsNumber;
       values["s"+axis.toLowerCase()] = percent * (plateEl("geoM"+axis).checked ? -1 : 1);
@@ -5341,7 +5249,7 @@
   }
 
   function resetGeometry() {
-    plateEl("geoX").value = plateEl("geoY").value = "0";
+    plateEl("geoX").value = plateEl("geoY").value = plateEl("geoZ").value = "0";
     plateEl("geoLock").checked = true;
     for (const axis of "XYZ") {
       plateEl("geoS"+axis).value = "100";
@@ -5374,7 +5282,7 @@
     mesh.material.vertexColors = enabled;
     mesh.material.color.set(enabled ? 0xffffff : plateEl("plateFirstColor").querySelector("input").value);
     mesh.material.needsUpdate = true;
-    for (const other of preview.otherParts?.children || []) other.material.color.copy(mesh.material.color);
+    preview.stage?.setColor(mesh.material.color);
     renderSlicePreview();
   }
 
@@ -5438,7 +5346,7 @@
     const id = ++workId;
     return {id, group:original?.group || id, model:original?.model || file.filename.replace(/\.[^.]+$/,""),
       file, name:name || file.filename, source:1, lock:true, rotation:{x:0,y:0,z:0},
-      geometry:{x:0,y:0,sx:100,sy:100,sz:100}};
+      geometry:{x:0,y:0,z:0,sx:100,sy:100,sz:100}};
   }
   function newWorkPlate() {
     const plate={id:++workId,parts:[],focus:null};
@@ -5453,8 +5361,8 @@
   }
   function snapshotPlate() {
     if (!workPlate) return;
-    if (workPlate.focus) Object.assign(workPlate.focus,{
-      geometry:geometrySettings(), rotation:currentSliceRotation(), lock:plateEl("geoLock").checked, source:sourceNumber()
+    if (workPlate.focus && !state.slicePreview?.stage?.fragment) Object.assign(workPlate.focus,{
+      geometry:{...workPlate.focus.geometry,...geometrySettings()}, rotation:currentSliceRotation(), lock:plateEl("geoLock").checked, source:sourceNumber()
     });
     workPlate.setup = {
       printer:els.slicePrinterSelect.value, process:els.slicePrintProfileSelect.value, primary:primaryRow(),
@@ -5511,22 +5419,16 @@
     resetGeometry();
     if (part) {
       plateEl("geoLock").checked=part.lock;
-      for (const axis of "XYZ") {
-        const val=part.geometry["s"+axis.toLowerCase()];
-        plateEl("geoS"+axis).value=Math.abs(val);
-        plateEl("geoM"+axis).checked=val<0;
-      }
-      plateEl("geoX").value=part.geometry.x;
-      plateEl("geoY").value=part.geometry.y;
-    }
-    setSliceModalRotation(part?.rotation || {x:0,y:0,z:0});
+      setGeometryFields(part.geometry,part.rotation);
+    } else syncSliceRotationInputs({x:0,y:0,z:0});
     renderPlate();
     for (const [key,value] of setup.ams) if (plateEl(key)) plateEl(key).value=value;
     refreshSlicePreviewBedFromSelection();
   }
   function updateWorkTree() {
     if (!workPlate) return;
-    window.renderSliceTree({plates:workPlates,active:workPlate,select:selectWorkPlate,remove:removeWorkPlate,uiIcon});
+    window.renderSliceTree({plates:workPlates,active:workPlate,select:selectWorkPlate,choose:chooseWorkModel,
+      selection:state.slicePreview?.stage?.fragment,remove:removeWorkPlate,uiIcon});
     updateStudioHeader();
   }
   function configureSource(part) {
@@ -5535,7 +5437,8 @@
     plateEl("projectInfo").classList.toggle("hidden",!isProject);
     source.replaceChildren(new Option("Plade "+(part?.source || 1),part?.source || 1));
     if (isProject) {
-      api("/api/files/"+file.id+"/slice-preview/plates").then(({plates})=>{
+      part.sources ||= api("/api/files/"+file.id+"/slice-preview/plates");
+      part.sources.then(({plates})=>{
         if (part!==workPlate?.focus || !plates.length) return;
         source.replaceChildren(...plates.map((p,i)=>new Option((i+1)+" · "+p.name+" ("+p.count+")",i+1)));
         source.value=part.source;
@@ -5546,7 +5449,38 @@
     return workspaceReady && !cutTool?.pending && !plateEl("sliceNozzlePickModal")?.matches(":not(.hidden)") &&
       !(els.sliceModalStartBtn.disabled && els.sliceModalStartBtn.textContent==="Starter...");
   }
-  function selectWorkPlate(plate,part=plate.focus || plate.parts[0],save=true) {
+  function setGeometryFields(geometry, rotation) {
+    for (const axis of "XYZ") {
+      const k=axis.toLowerCase();
+      plateEl("geo"+axis).value=geometry[k] || 0;
+      plateEl("geoS"+axis).value=Math.abs(geometry["s"+k]);
+      plateEl("geoM"+axis).checked=geometry["s"+k]<0;
+    }
+    syncSliceRotationInputs(rotation);
+  }
+
+  function invalidatePlacement() {
+    if (!workPlate?.result) return;
+    workPlate.result=null;
+    clearSliceResultBox();
+  }
+
+  async function chooseWorkModel(plate,part,key=null) {
+    if (!canChangePlate()) return;
+    if (plate!==workPlate || part!==plate.focus) await selectWorkPlate(plate,part);
+    const stage=state.slicePreview?.stage;
+    if (!stage || plate!==workPlate || part!==plate.focus) return;
+    if (!stage.fragment) snapshotPlate();
+    if (!key) setGeometryFields(part.geometry,part.rotation);
+    stage.selectFragment(key);
+    showWorkspace("objects");
+    setSliceToolMode("move");
+    updateWorkTree();
+    const row=plateEl("plateTree").querySelector('[aria-pressed="true"],.native-selected');
+    row?.scrollIntoView({block:"nearest"});
+  }
+
+  async function selectWorkPlate(plate,part=plate.focus || plate.parts[0],save=true) {
     if (!canChangePlate()) return;
     if (save && plate===workPlate && part===plate.focus) return;
     cutTool?.close();
@@ -5556,7 +5490,10 @@
     workPlate.focus=part || null;
     stopSliceResultWatch();
     clearSliceResultBox();
-    clearWorkModels(state.slicePreview);
+    if (state.slicePreview) {
+      state.slicePreview.stage.activate();
+      state.slicePreview.modelGroup=null;
+    }
     state.slicePreviewLoadToken++;
     resetSliceModelLoading();
     setSliceToolMode("view");
@@ -5566,14 +5503,12 @@
     resetSliceModalStartButtonIdle();
     updateWorkTree();
     showStatus(els.sliceModalStatus,part ? "Klar til slicing" : "Indlæs en model på pladen.","ok");
+    const loaded=loadSlicePreviewModel(part?.file);
     if (part) {
-      loadSlicePreviewModel(part.file);
       if (isSlicePending(part.file)) startSliceResultWatch(part.file.id,part.file.slice_job_id);
       else if (plate.result && plate.resultSource===part.file.id) renderSliceResultBox(plate.result);
-    } else {
-      updateSlicePreviewFootprint();
-      renderSlicePreview();
     }
+    await loaded;
   }
   function removeWorkPlate(plate) {
     if (!canChangePlate() || workPlates.length<=1) return;
@@ -5581,7 +5516,12 @@
     const i=workPlates.indexOf(plate);
     workPlates.splice(i,1);
     if (workPlate===plate) selectWorkPlate(workPlates[Math.max(0,i-1)]);
-    else updateWorkTree();
+    else {
+      updateWorkTree();
+      state.slicePreview?.stage?.layout();
+      state.slicePreview?.stage?.complete();
+      renderSlicePreview();
+    }
   }
   function moveWorkPart(destination) {
     const part=workPlate?.focus;
@@ -5668,12 +5608,11 @@
       workPlate.arrange=true;
       selectWorkPlate(workPlate,workPlate.focus,false);
     };
-    plateEl("allWorkPlates").onclick=()=>{
-      if (!canChangePlate()) return;
-      snapshotPlate();
-      window.showPlateOverview({plates:workPlates,active:workPlate,select:selectWorkPlate,modules:ensureThreeModules,
-        geometry:readPartGeometry,dispose:disposeSlicePreviewObject,assets:loadSlicerPlateAssets,pick:pickSlicerPlateAssetForModel});
-    };
+    const fit=(which,view)=>state.slicePreview?.stage?.fit(which,view);
+    plateEl("allWorkPlates").onclick=plateEl("stageAll").onclick=()=>fit("all");
+    plateEl("sliceToolFitBtn").onclick=plateEl("stageFocus").onclick=()=>fit("plate");
+    plateEl("stageAbove").onclick=()=>fit("plate","above");
+    plateEl("stageIso").onclick=()=>fit("all","angled");
   }
 
   function updateStudioHeader() {
@@ -5687,7 +5626,7 @@
   }
 
   function showWorkspace(key, focus = false) {
-    if (key!=="objects") cutTool?.close();
+    if (key!=="objects" && cutTool?.active) setSliceToolMode("view");
     for (const button of els.sliceModal.querySelectorAll("[data-workspace]")) {
       const current = button.dataset.workspace === key;
       button.setAttribute("aria-selected", String(current));
@@ -5696,20 +5635,29 @@
       if (current && focus) button.focus({preventScroll:true});
     }
     // A hidden LAN panel must not continue polling the printer.
-    plateEl("lanBox").open = key === "printer";
-    cloudPanel?.show(key === "printer");
+    printers?.workspace(key === "printer");
   }
 
   function bindStudio() {
     bindWorkPlates();
     cutTool=window.initSliceCut({
       api,uiIcon,preview:()=>state.slicePreview,bounds:getSliceModelBounds,render:renderSlicePreview,
-      dispose:disposeSlicePreviewObject,open:()=>{setSliceToolMode("view"); showWorkspace("objects");},
+      dispose:disposeSlicePreviewObject,open:()=>{
+        if (state.slicePreview?.stage?.fragment) {
+          showStatus(els.sliceModalStatus,"Vælg hele filen i objektlisten for at skære modellen.","error");
+          return false;
+        }
+        setSliceToolMode("cut");
+        return true;
+      },
       selected:()=>workPlate?.focus,
-      input:()=>({source_plate:sourceNumber(),geometry:geometrySettings(),rotation:currentSliceRotation()}),
+      input:()=>({source_plate:sourceNumber(),geometry:{...workPlate.focus.geometry,...geometrySettings()},rotation:currentSliceRotation()}),
       problem:text=>showStatus(els.sliceModalStatus,text,"error"),finish:replaceWithCut,
       capacity:()=>33-workPlate.parts.length,
-      refresh:()=>{ if (state.currentSliceFileId && !state.sliceResultWatchSourceId) resetSliceModalStartButtonIdle(); }
+      refresh:()=>{
+        if (state.sliceActiveTool==="cut") { state.sliceActiveTool="view"; updateSliceToolUi(); }
+        if (state.currentSliceFileId && !state.sliceResultWatchSourceId) resetSliceModalStartButtonIdle();
+      }
     });
     const tabs = Array.from(els.sliceModal.querySelectorAll("[data-workspace]"));
     tabs.forEach((tab, i) => {
@@ -5727,20 +5675,13 @@
       plateEl("process-workspace").scrollTop = 0;
       els.sliceProcessProfileSelect.focus({preventScroll:true});
     };
-    plateEl("sliceToolFitBtn").onclick = () => {
-      const preview = state.slicePreview;
-      if (!preview) return;
-      preview.viewInitialized = false;
-      resizeSlicePreview(preview);
-      updateSlicePreviewFootprint();
-    };
     for (const [tool, input] of [["Move", "geoX"], ["Scale","geoSX"], ["Mirror","geoMX"]]) {
       plateEl("sliceTool" + tool + "Btn").onclick = () => {
-        setSliceToolMode("view");
-        showWorkspace("objects");
-        plateEl("sliceGeometry").open = true;
-        plateEl(input).focus();
-        if (plateEl(input).type === "number") plateEl(input).select();
+        setSliceToolMode(tool.toLowerCase());
+        if (!matchMedia("(pointer:coarse)").matches) {
+          plateEl(input).focus({preventScroll:true});
+          if (plateEl(input).type === "number") plateEl(input).select();
+        }
       };
     }
     plateEl("resultFold").onclick = () => {
@@ -5751,8 +5692,36 @@
   }
 
   function bindGeometry() {
-    plateEl("geoReset").onclick = () => { resetGeometry(); applySlicePreviewRotation(); };
+    plateEl("geoReset").onclick = () => {
+      for (const k of "XYZ") plateEl("geo"+k).value="0";
+      applySlicePreviewRotation();
+      invalidatePlacement();
+    };
+    plateEl("scaleReset").onclick = () => {
+      for (const k of "XYZ") plateEl("geoS"+k).value="100";
+      applySlicePreviewRotation();
+      invalidatePlacement();
+    };
+    plateEl("paintFinish").onclick = () => setSliceToolMode("view");
+    plateEl("paintStart").onclick = () => setSliceToolMode("paint");
+    plateEl("paintBrush").onchange = () => { if (painting()) setSliceToolMode("paint"); };
+    plateEl("sliceGeometry").oninput = e => {
+      if (!e.target.matches("input[id^=geo]") || !Number.isFinite(e.target.valueAsNumber)) return;
+      if (plateEl("geoLock").checked && e.target.id.startsWith("geoS"))
+        for (const axis of "XYZ") if ("geoS"+axis!==e.target.id) plateEl("geoS"+axis).value=e.target.value;
+      if (e.target.validity.rangeUnderflow || e.target.validity.rangeOverflow) return;
+      applySlicePreviewRotation();
+      invalidatePlacement();
+    };
     plateEl("sliceGeometry").onchange = e => {
+      if (!e.target.matches("input[id^=geo]")) return;
+      if (e.target.type === "number") {
+        const n = e.target.valueAsNumber;
+        if (e.target.validity.rangeUnderflow) e.target.value = e.target.min;
+        else if (e.target.validity.rangeOverflow) e.target.value = e.target.max;
+        else if (!Number.isFinite(n)) e.target.value = e.target.defaultValue;
+      }
+      invalidatePlacement();
       if (plateEl("geoLock").checked && (e.target.id.startsWith("geoS") || e.target.id === "geoLock")) {
         const value = e.target.id === "geoLock" ? plateEl("geoSX").value : e.target.value;
         for (const axis of "XYZ") plateEl("geoS"+axis).value = value;
@@ -5770,12 +5739,8 @@
     const canvas=els.slicePreviewCanvas;
     canvas.addEventListener("pointerdown", e => {
       const preview = state.slicePreview;
-      if (preview?.modelDropOffset != null) {
-        preview.modelDropOffset = null;
-        renderSlicePreview();
-      }
       down = null;
-      if (cutTool?.active || !painting() || e.button!==0) return;
+      if (state.sliceActiveTool!=="paint" || !painting() || e.button!==0) return;
       if (plateEl("paintBrush").value!=="brush") { down=[e.clientX,e.clientY]; return; }
       e.stopImmediatePropagation();
       canvas.setPointerCapture(e.pointerId);
@@ -5820,144 +5785,35 @@
       sceneView?.dispose();
       sceneView=null;
     }
-    function buildScene() {
-      const {THREE, OrbitControls} = state.threeModules;
-      const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(42,1,.05,10000);
-      const renderer = new THREE.WebGLRenderer({canvas:view,antialias:true,alpha:true});
-      renderer.setSize(1100,1100,false);
-      camera.up.set(0,0,1);
-      const controls = new OrbitControls(camera,view);
-      const height = data.layers.at(-1).z;
-      const sx = data.maxX-data.minX, sy = data.maxY-data.minY;
-      const span = Math.max(sx,sy,height,5);
-      const cx = (data.minX+data.maxX)/2, cy = (data.minY+data.maxY)/2;
-      controls.target.set(cx,cy,height/2);
-      const direction = new THREE.Vector3(.85,-1.4,1.15).normalize();
-      camera.position.copy(controls.target).addScaledVector(direction,Math.max(1.43*Math.hypot(sx,sy,height),6));
-      controls.minDistance=.5;
-      controls.maxDistance=span*10;
-      controls.update();
-      controls.saveState();
-      const grid = new THREE.GridHelper(span*1.35,20,0x596778,0x3e495e);
-      grid.rotation.x=Math.PI/2;
-      grid.position.set(cx,cy,-.08);
-      grid.material.transparent=true;
-      grid.material.opacity=.48;
-      scene.add(grid);
+    const scheme=plateEl("layerScheme"), moves=plateEl("showMoves"), notice=plateEl("layerNotice");
+    const views=plateEl("layerViews"), measure=plateEl("layerMeasure");
+    for (const [id,which] of [["layerReset","angled"],["layerTop","above"],["layerSide","side"]])
+      plateEl(id).onclick = () => sceneView?.reset(which);
+    toggle.onchange=draw;
 
-      // For small and medium prints, draw flattened beads at the widths and
-      // heights reported by Studio. Large jobs retain the lighter line view.
-      const solid = data.segments <= (matchMedia("(pointer:coarse)").matches ? 45000 : 130000);
-      const moves = plateEl("showMoves").checked, byTool = plateEl("layerScheme").value === "filament";
-      const cache = new Map(), ends = [];
-      let count=0, lineCount=0;
-      for (const {paths:p} of data.layers) {
-        for (let j=0;j<p.length;j+=data.stride) {
-          if (solid && p[j+5]) count++;
-          else if (p[j+5] || moves) lineCount++;
-        }
-      }
-      const coords = new Float32Array(lineCount*6), colors = new Uint8Array(lineCount*6);
-      const geometry = new THREE.BufferGeometry(), material = new THREE.LineBasicMaterial({vertexColors:true});
-      const transform = new THREE.Object3D();
-      let beads=null;
-      if (count) {
-        const profile = new THREE.CylinderGeometry(.5,.5,1,8);
-        const resin = new THREE.MeshPhongMaterial({shininess:22, specular:0x262626});
-        beads = new THREE.InstancedMesh(profile,resin,count);
-        beads.frustumCulled=false;
-        const key = new THREE.DirectionalLight(0xfffaf4,2.4);
-        key.position.set(-2,-3,5);
-        const fill = new THREE.DirectionalLight(0xcbe1ff,1.25);
-        fill.position.set(1,3,2);
-        scene.add(beads,key,fill,new THREE.AmbientLight(0xffffff,1.35));
-      }
-      let k=0, n=0;
-      for (const {z,paths:p} of data.layers) {
-        for (let j=0;j<p.length;j+=data.stride) {
-          const t=p[j+4], f=p[j+5];
-          if (!moves && !f) continue;
-          const hex=!f ? palette[0] : byTool ? data.colors[t] || palette[1] : palette[1+(f-1)%8];
-          if (!cache.has(hex)) {
-            const color = new THREE.Color(hex);
-            if (color.r+color.g+color.b < .04) color.addScalar(.022);
-            cache.set(hex,color);
-          }
-          const color=cache.get(hex);
-          const dx=p[j+2]-p[j], dy=p[j+3]-p[j+1];
-          if (beads && f) {
-            const w=p[j+6], h=p[j+7];
-            transform.position.set(p[j]+dx/2,p[j+1]+dy/2,z-h/2);
-            transform.rotation.z=Math.atan2(-dx,dy);
-            transform.scale.set(w,Math.hypot(dx,dy)+Math.min(.04,w/8),h);
-            transform.updateMatrix();
-            beads.setMatrixAt(n,transform.matrix);
-            beads.setColorAt(n++,color);
-          } else {
-            const shade = f ? .50+.30*Math.abs(Math.sin(Math.atan2(dy,dx)+.6))+.20*z/Math.max(height,.1) : .6;
-            for (let v=j;v<j+4;v+=2) {
-              colors[k]=Math.round(color.r*shade*255); coords[k++]=p[v];
-              colors[k]=Math.round(color.g*shade*255); coords[k++]=p[v+1];
-              colors[k]=Math.round(color.b*shade*255); coords[k++]=z;
-            }
-          }
-        }
-        ends.push([n,k/3]);
-      }
-      if (k) {
-        geometry.setAttribute("position",new THREE.BufferAttribute(coords,3));
-        geometry.setAttribute("color",new THREE.BufferAttribute(colors,3,true));
-        scene.add(new THREE.LineSegments(geometry,material));
-      }
-      const render=()=>renderer.render(scene,camera);
-      controls.addEventListener("change",render);
-      return {
-        solid,
-        reset() { controls.reset(); render(); },
-        draw(i) {
-          if (beads) beads.count=ends[i][0];
-          geometry.setDrawRange(0,ends[i][1]);
-          render();
-        },
-        dispose() {
-          controls.dispose();
-          grid.geometry.dispose();
-          grid.material.dispose();
-          if (beads) { beads.geometry.dispose(); beads.material.dispose(); beads.dispose(); }
-          geometry.dispose();
-          material.dispose();
-          renderer.dispose();
-        }
-      };
-    }
-    plateEl("layerReset").onclick = () => sceneView?.reset();
-    toggle.onchange=async()=>{
-      if (toggle.checked) {
-        try { await ensureThreeModules(); }
-        catch { toggle.checked=false; }
-      }
-      draw();
-    };
-
-    const palette = ["#71849d", "#8fd6ff", "#ffba62", "#60db98", "#e275b3", "#ccb3ff", "#e7ec71", "#f67f6f", "#48dcd3"];
+    const palette = ["#71849d", "#8fd6ff", "#ffba62", "#60db98", "#e275b3", "#ccb3ff", "#e7ec71", "#f67f6f", "#48dcd3",
+      "#ee9242","#af9ee9","#98d5a5","#edc46f","#d58daa","#32d8ff","#d4e782","#d79270"];
     function draw() {
       if (!data) return;
       if (toggle.checked) {
         try {
-          sceneView ||= buildScene();
-          sceneView.draw(range.valueAsNumber-1);
+          view.classList.remove("hidden");
+          canvas.style.display="none";
+          sceneView ||= window.createLayerScene(state.threeModules,view,data,palette);
+          sceneView.draw(range.valueAsNumber-1,scheme.value==="filament",moves.checked);
         } catch {
           toggle.checked=false;
-          showStatus(els.sliceModalStatus,"3D-visning kræver WebGL.","error");
+          notice.hidden=false;
+          notice.textContent="3D kræver WebGL. Det valgte lag vises i 2D.";
         }
       }
       canvas.style.display=toggle.checked ? "none" : "block";
       view.classList.toggle("hidden",!toggle.checked);
-      plateEl("layerReset").hidden = !toggle.checked;
-      plateEl("layerApprox").hidden = !toggle.checked || sceneView?.solid;
+      views.hidden=!toggle.checked;
       const layer = data.layers[range.valueAsNumber-1];
       const byTool = plateEl("layerScheme").value === "filament";
       const paths = layer.paths, legend = new Map();
+      let minW=Infinity,maxW=0,minH=Infinity,maxH=0;
       const scale = 1040 / Math.max(data.maxX-data.minX, data.maxY-data.minY, 1);
       ctx.clearRect(0,0,1100,1100);
       ctx.save();
@@ -5967,8 +5823,12 @@
       ctx.lineCap = "round";
       for (let j=0; j<paths.length; j+=data.stride) {
         const tool=paths[j+4], feature=paths[j+5];
-        if (!feature && !plateEl("showMoves").checked) continue;
-        const color = !feature ? palette[0] : byTool ? data.colors[tool] || palette[1] : palette[1+(feature-1)%8];
+        if (!feature && !moves.checked) continue;
+        if (feature) {
+          minW=Math.min(minW,paths[j+6]); maxW=Math.max(maxW,paths[j+6]);
+          minH=Math.min(minH,paths[j+7]); maxH=Math.max(maxH,paths[j+7]);
+        }
+        const color = !feature ? palette[0] : byTool ? data.colors[tool] || palette[1] : palette[1+(feature-1)%16];
         legend.set(!feature ? "Bevægelse" : byTool ? "F"+(tool+1) : data.features[feature], color);
         if (toggle.checked) continue;
         ctx.strokeStyle = color;
@@ -5979,6 +5839,9 @@
         ctx.stroke();
       }
       ctx.restore();
+      const mm=n=>Number(n.toFixed(3)).toLocaleString("da-DK");
+      const interval=(l,h)=>mm(l)+(mm(l)===mm(h) ? "" : "–"+mm(h))+" mm";
+      measure.textContent=maxW ? "Bredde "+interval(minW,maxW)+" · Højde "+interval(minH,maxH) : "Kun bevægelser";
       plateEl("layerTitle").textContent = "Lag " + range.value + " / " + range.max + " · Z " + layer.z + " mm";
       range.setAttribute("aria-valuetext",plateEl("layerTitle").textContent);
       plateEl("layerLegend").replaceChildren(...Array.from(legend, ([name, color]) => {
@@ -5993,27 +5856,38 @@
       }));
     }
     range.oninput = draw;
-    plateEl("layerScheme").onchange = plateEl("showMoves").onchange = () => { disposeScene(); draw(); };
+    scheme.onchange = moves.onchange = draw;
     plateEl("closeLayers").onclick = () => dialog.close();
     dialog.onclose = () => { stop(); disposeScene(); worker?.terminate(); data = null; };
     plateEl("openLayers").onclick = () => {
       dialog.showModal();
       play.disabled = range.disabled = toggle.disabled = true;
       view.classList.add("hidden");
-      plateEl("layerReset").hidden = plateEl("layerApprox").hidden = true;
+      views.hidden=notice.hidden=true;
+      measure.textContent="";
+      scheme.value="filament";
+      moves.checked=false;
+      toggle.checked=true;
       canvas.style.display = "block";
       ctx.clearRect(0,0,1100,1100);
       plateEl("layerLegend").replaceChildren();
       plateEl("layerTitle").textContent = "Læser G-kode…";
       worker = new Worker(dialog.dataset.worker);
       worker.onerror = () => { plateEl("layerTitle").textContent = "Kunne ikke indlæse lag."; };
-      worker.onmessage = event => {
+      const active=worker;
+      worker.onmessage = async event => {
+        active.terminate();
         if (event.data.error) { plateEl("layerTitle").textContent = event.data.error; return; }
+        try { await ensureThreeModules(); } catch { /* The 2D layer is always available. */ }
+        if (!dialog.open || worker!==active) return;
         data = event.data;
+        notice.hidden=!data.estimated && !data.fallback;
+        notice.textContent=data.fallback ? "Nogle bredder er anslået ud fra dysen, da volumen mangler." :
+          "Manglende bredder er beregnet ud fra materialemængden.";
         play.disabled = range.disabled = data.layers.length <= 1;
         toggle.disabled = false;
         range.max = data.layers.length;
-        range.value = 1;
+        range.value = range.max;
         draw();
       };
       worker.postMessage("/api/files/" + plateEl("openLayers").dataset.file + "/slice-preview/layers");
@@ -9905,31 +9779,6 @@
     });
   }
 
-  function updateSlicePreviewCursor(preview = state.slicePreview) {
-    if (!preview || !preview.canvas) return;
-    const rotateActive = state.sliceActiveTool === "rotate";
-    let cursor = "grab";
-    if (preview.isTransformDragging) {
-      cursor = "grabbing";
-    } else if (rotateActive && preview.gizmoHoverAxis) {
-      cursor = "pointer";
-    }
-    preview.canvas.style.setProperty("cursor", cursor, "important");
-  }
-
-  function clearSliceRotateAxisArrows(preview = state.slicePreview) {
-    if (!preview || !preview.rotateAxisArrowGroup) return;
-    const group = preview.rotateAxisArrowGroup;
-    if (group.parent) {
-      try {
-        group.parent.remove(group);
-      } catch (_err) {}
-    }
-    disposeSlicePreviewObject(group);
-    preview.rotateAxisArrowGroup = null;
-    preview.rotateAxisArrowUsesGizmoScale = false;
-  }
-
   function alignSlicePreviewGroundToModel(preview = state.slicePreview) {
     if (!preview) return;
     // Single shared world plane for everything in preview:
@@ -9958,380 +9807,17 @@
     if (preview.axisGrid) preview.axisGrid.position.z = targetZ + 0.14;
   }
 
-  function updateSliceRotateAxisArrowVisibility(preview = state.slicePreview) {
-    if (!preview || !preview.rotateAxisArrowGroup) return;
-    preview.rotateAxisArrowGroup.visible = state.sliceActiveTool === "rotate";
-  }
-
-  function rebuildSliceRotateAxisArrows(preview = state.slicePreview) {
-    if (!preview || !preview.THREE || !preview.modelGroup) return;
-    const THREE = preview.THREE;
-    clearSliceRotateAxisArrows(preview);
-
-    const usesGizmoScale = !!(preview.transformControls && preview.camera);
-    let ringRadius = 0.5;
-    let coneLength = 0.13;
-    let coneRadius = 0.045;
-    if (!usesGizmoScale) {
-      const bounds = new THREE.Box3().setFromObject(preview.modelGroup);
-      const size = bounds && !bounds.isEmpty()
-        ? bounds.getSize(new THREE.Vector3())
-        : new THREE.Vector3(28, 28, 28);
-      const maxExtent = Math.max(22, Number(size.x || 0), Number(size.y || 0), Number(size.z || 0));
-      ringRadius = Math.max(16, maxExtent * 0.44);
-      coneLength = Math.max(4.2, Math.min(14, ringRadius * 0.13));
-      coneRadius = Math.max(1.8, coneLength * 0.34);
-    }
-    const arcSpan = 0.42;
-
-    const group = new THREE.Group();
-    group.name = "sliceRotateAxisArrows";
-
-    const axes = [
-      { axis: "x", color: 0xff3c3c },
-      { axis: "y", color: 0x34d95b },
-      { axis: "z", color: 0x246dff },
-    ];
-
-    const ringPoint = (axis, angle, radius) => {
-      if (axis === "x") return new THREE.Vector3(0, Math.cos(angle) * radius, Math.sin(angle) * radius);
-      if (axis === "y") return new THREE.Vector3(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
-      return new THREE.Vector3(Math.cos(angle) * radius, Math.sin(angle) * radius, 0);
-    };
-    const ringTangent = (axis, angle) => {
-      if (axis === "x") return new THREE.Vector3(0, -Math.sin(angle), Math.cos(angle));
-      if (axis === "y") return new THREE.Vector3(-Math.sin(angle), 0, Math.cos(angle));
-      return new THREE.Vector3(-Math.sin(angle), Math.cos(angle), 0);
-    };
-    const ringRadial = (axis, angle) => {
-      if (axis === "x") return new THREE.Vector3(0, Math.cos(angle), Math.sin(angle));
-      if (axis === "y") return new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle));
-      return new THREE.Vector3(Math.cos(angle), Math.sin(angle), 0);
-    };
-
-    const addCurvedArrow = (axis, color, baseAngle) => {
-      const startA = baseAngle - arcSpan;
-      const endA = baseAngle - 0.05;
-      const steps = 18;
-      const points = [];
-      for (let i = 0; i <= steps; i += 1) {
-        const t = i / steps;
-        const a = startA + ((endA - startA) * t);
-        points.push(ringPoint(axis, a, ringRadius));
-      }
-      const lineGeom = new THREE.BufferGeometry().setFromPoints(points);
-      const lineMat = new THREE.LineBasicMaterial({
-        color,
-        transparent: true,
-        opacity: 0.86,
-      });
-      const arc = new THREE.Line(lineGeom, lineMat);
-      group.add(arc);
-
-      const tipPos = ringPoint(axis, endA, ringRadius);
-      const tipDir = ringTangent(axis, endA).normalize();
-      const tipRadial = ringRadial(axis, endA).normalize();
-      const arrowHeadOutset = Math.max(coneRadius * 1.18, ringRadius * 0.16);
-      const cone = new THREE.Mesh(
-        new THREE.ConeGeometry(coneRadius, coneLength, 16),
-        new THREE.MeshStandardMaterial({
-          color,
-          roughness: 0.38,
-          metalness: 0.2,
-          transparent: true,
-          opacity: 0.96,
-        })
-      );
-      cone.position.copy(tipPos).addScaledVector(tipRadial, arrowHeadOutset);
-      cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), tipDir);
-      group.add(cone);
-    };
-
-    axes.forEach(({ axis, color }) => {
-      addCurvedArrow(axis, color, Math.PI * 0.3);
-      addCurvedArrow(axis, color, Math.PI * 1.3);
-    });
-
-    group.visible = state.sliceActiveTool === "rotate";
-    preview.modelGroup.add(group);
-    preview.rotateAxisArrowGroup = group;
-    preview.rotateAxisArrowUsesGizmoScale = usesGizmoScale;
-    syncSliceRotateAxisArrowsToGizmoScale(preview);
-  }
-
-  function syncSliceRotateAxisArrowsToGizmoScale(preview = state.slicePreview) {
-    if (!preview || !preview.rotateAxisArrowGroup) return;
-    const group = preview.rotateAxisArrowGroup;
-    if (!preview.rotateAxisArrowUsesGizmoScale) {
-      group.scale.set(1, 1, 1);
-      return;
-    }
-    if (!preview.camera || !preview.transformControls || !preview.modelGroup || !preview.THREE) return;
-
-    if (!preview.rotateAxisArrowWorldPos) preview.rotateAxisArrowWorldPos = new preview.THREE.Vector3();
-    if (!preview.rotateAxisArrowCamPos) preview.rotateAxisArrowCamPos = new preview.THREE.Vector3();
-
-    const worldPos = preview.rotateAxisArrowWorldPos;
-    const camPos = preview.rotateAxisArrowCamPos;
-    preview.modelGroup.getWorldPosition(worldPos);
-    preview.camera.updateMatrixWorld();
-    preview.camera.getWorldPosition(camPos);
-
-    let factor = 1;
-    if (preview.camera.isOrthographicCamera) {
-      const top = Number(preview.camera.top || 1);
-      const bottom = Number(preview.camera.bottom || -1);
-      const zoom = Math.max(1e-6, Number(preview.camera.zoom || 1));
-      factor = (top - bottom) / zoom;
-    } else {
-      const distance = Math.max(1e-6, worldPos.distanceTo(camPos));
-      const fov = Number(preview.camera.fov || 50);
-      const zoom = Math.max(1e-6, Number(preview.camera.zoom || 1));
-      factor = distance * Math.min((1.9 * Math.tan((Math.PI * fov) / 360)) / zoom, 7);
-    }
-
-    const gizmoSize = Math.max(0.01, Number(preview.transformControls.size || 1));
-    const worldScale = Math.max(0.0001, (factor * gizmoSize) / 4);
-    group.scale.setScalar(worldScale);
-  }
-
-  function isDescendantOf(node, ancestor) {
-    let cur = node;
-    while (cur) {
-      if (cur === ancestor) return true;
-      cur = cur.parent;
-    }
-    return false;
-  }
-
   function getSliceModelBounds(preview = state.slicePreview) {
-    if (!preview || !preview.modelGroup || !preview.THREE) return null;
-    // Three.js Box3.setFromObject ignores .visible — temporarily detach
-    // the arrow group so it does not inflate the bounding box.
-    const arrows = preview.rotateAxisArrowGroup;
-    const arrowWasChild = arrows && arrows.parent === preview.modelGroup;
-    if (arrowWasChild) {
-      preview.modelGroup.remove(arrows);
-    }
-    let box = null;
-    try {
-      box = new preview.THREE.Box3().setFromObject(preview.modelGroup, true);
-    } catch (_err) {
-      box = null;
-    } finally {
-      if (arrowWasChild && arrows) {
-        preview.modelGroup.add(arrows);
-      }
-    }
-    if (!box || box.isEmpty()) return null;
-    return box;
-  }
-
-  function estimateSliceContactPlaneFromSamples(samples, fallbackMinZ = 0, fallbackMaxZ = 0) {
-    const minZ = Number(fallbackMinZ);
-    const maxZ = Number(fallbackMaxZ);
-    if (!Number.isFinite(minZ) || !Number.isFinite(maxZ)) {
-      return {
-        contactZ: Number.isFinite(minZ) ? minZ : 0,
-        outlierUsed: false,
-      };
-    }
-
-    const span = Math.max(0, maxZ - minZ);
-    if (!Array.isArray(samples) || samples.length < 96 || span <= 1e-9) {
-      return {
-        contactZ: minZ,
-        outlierUsed: false,
-      };
-    }
-
-    const sorted = samples
-      .map((value) => Number(value))
-      .filter((value) => Number.isFinite(value))
-      .sort((a, b) => a - b);
-    if (sorted.length < 96) {
-      return {
-        contactZ: minZ,
-        outlierUsed: false,
-      };
-    }
-
-    const idx = Math.max(0, Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * 0.01)));
-    const p01 = Number(sorted[idx]);
-    if (!Number.isFinite(p01)) {
-      return {
-        contactZ: minZ,
-        outlierUsed: false,
-      };
-    }
-
-    const outlierGap = p01 - minZ;
-    const outlierThreshold = Math.max(0.35, span * 0.05);
-    if (outlierGap > outlierThreshold) {
-      return {
-        contactZ: p01,
-        outlierUsed: true,
-      };
-    }
-
-    return {
-      contactZ: minZ,
-      outlierUsed: false,
-    };
-  }
-
-  function estimateSliceGeometryContactZ(geometry) {
-    if (!geometry || typeof geometry.getAttribute !== "function") {
-      return {
-        contactZ: 0,
-        hasOutlier: false,
-      };
-    }
-
-    const position = geometry.getAttribute("position");
-    if (!position || !position.count) {
-      return {
-        contactZ: 0,
-        hasOutlier: false,
-      };
-    }
-
-    let minZ = Infinity;
-    let maxZ = -Infinity;
-    const samples = [];
-
-    const raw = position.array;
-    const itemSize = Number(position.itemSize || 3);
-    if (raw && typeof raw.length === "number" && itemSize >= 3) {
-      const count = Math.floor(raw.length / itemSize);
-      const stride = Math.max(1, Math.floor(count / 20000));
-      for (let i = 0; i < count; i += 1) {
-        const z = Number(raw[(i * itemSize) + 2]);
-        if (!Number.isFinite(z)) continue;
-        if (z < minZ) minZ = z;
-        if (z > maxZ) maxZ = z;
-        if (i % stride === 0) samples.push(z);
-      }
-    } else {
-      const count = Number(position.count || 0);
-      const stride = Math.max(1, Math.floor(count / 20000));
-      for (let i = 0; i < count; i += 1) {
-        const z = Number(position.getZ(i));
-        if (!Number.isFinite(z)) continue;
-        if (z < minZ) minZ = z;
-        if (z > maxZ) maxZ = z;
-        if (i % stride === 0) samples.push(z);
-      }
-    }
-
-    if (!Number.isFinite(minZ) || !Number.isFinite(maxZ)) {
-      return {
-        contactZ: 0,
-        hasOutlier: false,
-      };
-    }
-
-    const contact = estimateSliceContactPlaneFromSamples(samples, minZ, maxZ);
-    return {
-      contactZ: Number(contact.contactZ || minZ),
-      hasOutlier: !!contact.outlierUsed,
-    };
-  }
-
-  function estimateSliceModelContactZ(preview = state.slicePreview) {
-    if (!preview || !preview.THREE || !preview.modelGroup) return 0;
-
-    const bounds = getSliceModelBounds(preview);
-    if (!bounds) return 0;
-
-    const minZ = Number(bounds.min.z);
-    const maxZ = Number(bounds.max.z);
-    if (!Number.isFinite(minZ) || !Number.isFinite(maxZ)) return 0;
-
-    const THREE = preview.THREE;
-    const temp = new THREE.Vector3();
-    const samples = [];
-
-    const arrowGroup = preview.rotateAxisArrowGroup;
-    preview.modelGroup.updateMatrixWorld(true);
-    preview.modelGroup.traverse((node) => {
-      if (!node || !node.isMesh || !node.geometry || typeof node.geometry.getAttribute !== "function") return;
-      // Skip meshes that belong to the rotate-axis arrows overlay.
-      if (arrowGroup && isDescendantOf(node, arrowGroup)) return;
-      const position = node.geometry.getAttribute("position");
-      if (!position || !position.count) return;
-
-      const raw = position.array;
-      const itemSize = Number(position.itemSize || 3);
-      if (raw && typeof raw.length === "number" && itemSize >= 3) {
-        const count = Math.floor(raw.length / itemSize);
-        const stride = Math.max(1, Math.floor(count / 12000));
-        for (let i = 0; i < count; i += stride) {
-          const base = i * itemSize;
-          temp.set(Number(raw[base]) || 0, Number(raw[base + 1]) || 0, Number(raw[base + 2]) || 0).applyMatrix4(node.matrixWorld);
-          const z = Number(temp.z);
-          if (Number.isFinite(z)) samples.push(z);
-        }
-        return;
-      }
-
-      const count = Number(position.count || 0);
-      const stride = Math.max(1, Math.floor(count / 12000));
-      for (let i = 0; i < count; i += stride) {
-        temp.fromBufferAttribute(position, i).applyMatrix4(node.matrixWorld);
-        const z = Number(temp.z);
-        if (Number.isFinite(z)) samples.push(z);
-      }
-    });
-
-    const contact = estimateSliceContactPlaneFromSamples(samples, minZ, maxZ);
-    return Number(contact.contactZ || minZ);
+    return preview?.stage?.bounds() || null;
   }
 
   function renderSlicePreview() {
     const preview = state.slicePreview;
-    if (!preview || !preview.renderer || !preview.scene || !preview.camera) return;
-    syncSliceRotateAxisArrowsToGizmoScale(preview);
-    const model = preview.modelGroup;
-    if (!model || !preview.modelDropOffset) {
-      preview.renderer.render(preview.scene, preview.camera);
-      return;
-    }
-    // Keep the landing motion out of the model's dimensions, placement and raycasts.
-    const settledZ = model.position.z;
-    model.position.z += preview.modelDropOffset;
-    try {
-      preview.renderer.render(preview.scene, preview.camera);
-    } finally {
-      model.position.z = settledZ;
-      model.updateMatrixWorld(true);
-    }
+    if (!preview?.renderer) return;
+    preview.stage?.draw();
+    preview.renderer.render(preview.scene,preview.camera);
   }
 
-  function animateSliceModelLanding(preview, model, loadToken) {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const height = Math.min(42, Math.max(12, preview.halfBase * 0.18));
-    const start = performance.now();
-    preview.modelDropOffset = height;
-    const frame = (now) => {
-      if (loadToken !== state.slicePreviewLoadToken || preview.modelGroup !== model || preview.modelDropOffset == null) return;
-      const elapsed = now - start;
-      if (elapsed < 340) {
-        preview.modelDropOffset = height * (1 - (elapsed / 340) ** 2);
-      } else if (elapsed < 690) {
-        const secondBounce = elapsed >= 565;
-        const progress = secondBounce ? (elapsed - 565) / 125 : (elapsed - 340) / 225;
-        preview.modelDropOffset = height * (secondBounce ? 0.05 : 0.21) * 4 * progress * (1 - progress);
-      } else {
-        preview.modelDropOffset = null;
-      }
-      renderSlicePreview();
-      if (elapsed < 690) requestAnimationFrame(frame);
-    };
-    requestAnimationFrame(frame);
-  }
-
-  // Use the same scoped status snapshots as the library, including for cancellation.
   async function cancelSliceJob(fileId, jobId = fileById(fileId)?.slice_job_id) {
     const query = jobId ? "?job_id=" + encodeURIComponent(jobId) : "";
     return api("/api/files/" + fileId + "/slice/cancel" + query, { method: "POST" });
@@ -10400,38 +9886,9 @@
     const height = Math.max(1, Math.floor(rect.height || preview.canvas.clientHeight || 1));
     preview.renderer.setSize(width, height, false);
 
-    const aspect = width / height;
-    const halfBase = Math.max(8, Number(preview.halfBase || 180));
-    const distanceBase = Math.max(110, halfBase * Math.max(1.95, 2.45 / aspect));
-    preview.viewDistanceBase = distanceBase;
-
-    if (preview.camera.isPerspectiveCamera) {
-      preview.camera.aspect = aspect;
-      preview.camera.near = 0.1;
-      preview.camera.far = distanceBase * 120;
-    } else {
-      preview.camera.left = -halfBase * aspect;
-      preview.camera.right = halfBase * aspect;
-      preview.camera.top = halfBase;
-      preview.camera.bottom = -halfBase;
-      preview.camera.near = 0.1;
-      preview.camera.far = halfBase * 40;
-      preview.camera.position.set(0, 0, halfBase * 10);
-      preview.camera.lookAt(0, 0, 0);
-    }
-
-    if (preview.controls) {
-      preview.controls.minDistance = Math.max(24, distanceBase * 0.28);
-      preview.controls.maxDistance = Math.max(240, distanceBase * 18);
-      if (!preview.viewInitialized) {
-        preview.camera.position.set(distanceBase * 0.69, -distanceBase * 1.03, distanceBase * 0.95);
-        preview.controls.target.set(0, 0, Math.max(0, currentSliceLiftMm() * 0.35));
-        preview.controls.update();
-        preview.viewInitialized = true;
-      }
-    }
-
+    preview.camera.aspect = width/height;
     preview.camera.updateProjectionMatrix();
+    preview.stage?.resized();
     renderSlicePreview();
   }
 
@@ -10548,53 +10005,6 @@
     return 0;
   }
 
-  function resolveSlicePreviewModelContactZ(preview, modelBounds = null) {
-    if (!preview || !preview.THREE) return 0;
-    if (!preview.plateGroup) return getSlicePreviewPlateTopZ(preview);
-
-    const THREE = preview.THREE;
-    let plateBox = null;
-    try {
-      plateBox = new THREE.Box3().setFromObject(preview.plateGroup);
-    } catch (_err) {
-      plateBox = null;
-    }
-    if (!plateBox || plateBox.isEmpty()) return getSlicePreviewPlateTopZ(preview);
-
-    const meshes = [];
-    preview.plateGroup.traverse((node) => {
-      if (node && node.isMesh) meshes.push(node);
-    });
-    if (!meshes.length) return estimateSlicePlatePrintableSurfaceZ(preview, preview.plateGroup, plateBox);
-
-    const center = modelBounds
-      ? modelBounds.getCenter(new THREE.Vector3())
-      : new THREE.Vector3(0, 0, 0);
-    const plateSpan = Math.max(1, Number(plateBox.max.z) - Number(plateBox.min.z));
-    const modelTop = modelBounds ? Number(modelBounds.max.z || 0) : 0;
-    const originZ = Math.max(Number(plateBox.max.z || 0), modelTop, 0) + Math.max(plateSpan * 3, 1200);
-
-    const raycaster = new THREE.Raycaster();
-    raycaster.set(new THREE.Vector3(Number(center.x) || 0, Number(center.y) || 0, originZ), new THREE.Vector3(0, 0, -1));
-
-    let contactZ = Number.NaN;
-    try {
-      const hits = raycaster.intersectObjects(meshes, false) || [];
-      for (const hit of hits) {
-        const z = Number(hit && hit.point ? hit.point.z : Number.NaN);
-        if (!Number.isFinite(z)) continue;
-        if (!Number.isFinite(contactZ) || z > contactZ) {
-          contactZ = z;
-        }
-      }
-    } catch (_err) {
-      contactZ = Number.NaN;
-    }
-
-    if (Number.isFinite(contactZ)) return contactZ;
-    return estimateSlicePlatePrintableSurfaceZ(preview, preview.plateGroup, plateBox);
-  }
-
   function updateSlicePreviewFootprint() {
     const preview = state.slicePreview;
     if (!preview || !preview.modelGroup || !preview.THREE) {
@@ -10615,9 +10025,7 @@
     const fits = Math.max(Math.abs(box.min.x), Math.abs(box.max.x)) <= preview.bedWidthMm/2 + 0.025
       && Math.max(Math.abs(box.min.y), Math.abs(box.max.y)) <= preview.bedDepthMm/2 + 0.025;
     const plateTopZ = getSlicePreviewPlateTopZ(preview);
-    const useRobustContact = !!(preview.modelGroup && preview.modelGroup.userData && preview.modelGroup.userData.sliceContactOutlier);
-    const modelContactZ = useRobustContact ? estimateSliceModelContactZ(preview) : Number(box.min.z);
-    const minZ = Number(modelContactZ) - plateTopZ;
+    const minZ = Number(box.min.z) - plateTopZ;
     const maxZ = Number(box.max.z) - plateTopZ;
 
     setSlicePreviewFootprint(
@@ -10639,11 +10047,6 @@
       zKind
     );
 
-    if (preview.controls) {
-      preview.controls.target.set(0, 0, Math.max(0, Math.min(120, maxZ * 0.25)));
-      preview.controls.update();
-    }
-
     if (preview.bedMesh && preview.bedMesh.material && preview.bedMesh.material.color) {
       if (!fits) preview.bedMesh.material.color.setHex(0x4e2329);
       else if (minZ < -0.05) preview.bedMesh.material.color.setHex(0x5a3226);
@@ -10658,7 +10061,7 @@
     const width = Math.max(40, Number(widthMm || DEFAULT_SLICE_BED_SIZE_MM.width_mm));
     const depth = Math.max(40, Number(depthMm || DEFAULT_SLICE_BED_SIZE_MM.depth_mm));
 
-    if (preview.bedWidthMm !== width || preview.bedDepthMm !== depth) preview.viewInitialized = false;
+
     preview.bedWidthMm = width;
     preview.bedDepthMm = depth;
     // One world unit is a millimetre. Use a constant 10 mm pitch on non-square plates too.
@@ -10680,7 +10083,7 @@
     }
     preview.bedOutline.geometry = new preview.THREE.EdgesGeometry(preview.bedMesh.geometry);
     alignSlicePreviewGroundToModel(preview);
-
+    preview.stage?.layout();
     resizeSlicePreview(preview);
     updateSlicePreviewFootprint();
     renderSlicePreview();
@@ -10927,52 +10330,7 @@
       } catch (_err) {}
     }
 
-    if (preview.canvas && preview.onCanvasPointerLeave) {
-      try {
-        preview.canvas.removeEventListener("pointerleave", preview.onCanvasPointerLeave);
-      } catch (_err) {}
-    }
-
-    if (preview.transformControls) {
-      if (preview.onTransformDraggingChanged && typeof preview.transformControls.removeEventListener === "function") {
-        try {
-          preview.transformControls.removeEventListener("dragging-changed", preview.onTransformDraggingChanged);
-        } catch (_err) {}
-      }
-      if (preview.onTransformObjectChange && typeof preview.transformControls.removeEventListener === "function") {
-        try {
-          preview.transformControls.removeEventListener("objectChange", preview.onTransformObjectChange);
-        } catch (_err) {}
-      }
-      if (preview.onTransformHoverOn && typeof preview.transformControls.removeEventListener === "function") {
-        try {
-          preview.transformControls.removeEventListener("hoveron", preview.onTransformHoverOn);
-        } catch (_err) {}
-      }
-      if (preview.onTransformHoverOff && typeof preview.transformControls.removeEventListener === "function") {
-        try {
-          preview.transformControls.removeEventListener("hoveroff", preview.onTransformHoverOff);
-        } catch (_err) {}
-      }
-      if (typeof preview.transformControls.detach === "function") {
-        try {
-          preview.transformControls.detach();
-        } catch (_err) {}
-      }
-      if (preview.scene) {
-        try {
-          preview.scene.remove(preview.transformControls);
-        } catch (_err) {}
-      }
-      if (typeof preview.transformControls.dispose === "function") {
-        try {
-          preview.transformControls.dispose();
-        } catch (_err) {}
-      }
-    }
-
-    clearWorkModels(preview);
-
+    preview.stage?.destroy();
     clearSlicePreviewPlate(preview);
 
     if (preview.axisGrid && preview.scene) {
@@ -11013,7 +10371,7 @@
     const modules = await ensureThreeModules();
     if (state.slicePreview) return state.slicePreview;
     if (!state.currentSliceFileId) return null;
-    const { THREE, OrbitControls, TransformControls } = modules;
+    const { THREE, OrbitControls } = modules;
     const canvas = els.slicePreviewCanvas;
 
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
@@ -11072,98 +10430,24 @@
     const onControlsChange = () => renderSlicePreview();
     controls.addEventListener("change", onControlsChange);
 
-    const transformControls = new TransformControls(camera, canvas);
-    transformControls.setMode("rotate");
-    transformControls.setSpace("local");
-    transformControls.enabled = false;
-    transformControls.visible = false;
-    const onTransformDraggingChanged = (event) => {
-      preview.isTransformDragging = !!(event && event.value);
-      if (controls) {
-        controls.enabled = !event.value;
-      }
-      if (preview.isTransformDragging) {
-        preview.gizmoHoverAxis = "";
-      }
-      updateSlicePreviewCursor(preview);
-      if (!event.value) {
-        const currentPreview = state.slicePreview;
-        if (!currentPreview || currentPreview !== preview) return;
-        if (currentPreview.syncingRotation) return;
-        syncSliceRotationFromModel();
-        applySlicePreviewRotation();
-      }
-    };
-    const onTransformObjectChange = () => {
-      const currentPreview = state.slicePreview;
-      if (!currentPreview || currentPreview !== preview) return;
-      if (currentPreview.syncingRotation) return;
-      syncSliceRotationFromModel();
-      updateSlicePreviewFootprint();
-      renderSlicePreview();
-    };
-    const onTransformHoverOn = (event) => {
-      const currentPreview = state.slicePreview;
-      if (!currentPreview || currentPreview !== preview) return;
-      currentPreview.gizmoHoverAxis = String((event && event.axis) || "");
-      updateSlicePreviewCursor(currentPreview);
-    };
-    const onTransformHoverOff = () => {
-      const currentPreview = state.slicePreview;
-      if (!currentPreview || currentPreview !== preview) return;
-      currentPreview.gizmoHoverAxis = "";
-      updateSlicePreviewCursor(currentPreview);
-    };
-    const onCanvasPointerLeave = () => {
-      const currentPreview = state.slicePreview;
-      if (!currentPreview || currentPreview !== preview) return;
-      currentPreview.gizmoHoverAxis = "";
-      updateSlicePreviewCursor(currentPreview);
-    };
-    transformControls.addEventListener("dragging-changed", onTransformDraggingChanged);
-    transformControls.addEventListener("objectChange", onTransformObjectChange);
-    transformControls.addEventListener("hoveron", onTransformHoverOn);
-    transformControls.addEventListener("hoveroff", onTransformHoverOff);
-    canvas.addEventListener("pointerleave", onCanvasPointerLeave);
-    scene.add(transformControls);
-
     const preview = {
-      THREE,
-      renderer,
-      scene,
-      camera,
-      controls,
-      onControlsChange,
-      transformControls,
-      onTransformDraggingChanged,
-      onTransformObjectChange,
-      onTransformHoverOn,
-      onTransformHoverOff,
-      onCanvasPointerLeave,
-      canvas,
-      bedMesh,
-      bedOutline,
-      axisGrid,
-      modelGroup: null,
-      modelDropOffset: null,
-      rotateAxisArrowGroup: null,
-      rotateAxisArrowUsesGizmoScale: false,
-      rotateAxisArrowWorldPos: null,
-      rotateAxisArrowCamPos: null,
-      plateGroup: null,
-      activePlateUrl: "",
-      bedWidthMm: Number(DEFAULT_SLICE_BED_SIZE_MM.width_mm),
-      bedDepthMm: Number(DEFAULT_SLICE_BED_SIZE_MM.depth_mm),
-      halfBase: Math.max(DEFAULT_SLICE_BED_SIZE_MM.width_mm, DEFAULT_SLICE_BED_SIZE_MM.depth_mm) * 0.66,
-      viewDistanceBase: 0,
-      viewInitialized: false,
-      syncingRotation: false,
-      gizmoHoverAxis: "",
-      isTransformDragging: false,
-      onResize: null,
-      resizeObserver: null,
+      THREE, renderer, scene, camera, controls, onControlsChange, canvas, bedMesh, bedOutline, axisGrid,
+      modelGroup:null, plateGroup:null, activePlateUrl:"",
+      bedWidthMm:Number(DEFAULT_SLICE_BED_SIZE_MM.width_mm),
+      bedDepthMm:Number(DEFAULT_SLICE_BED_SIZE_MM.depth_mm),
+      onResize:null, resizeObserver:null,
     };
-
+    preview.stage = window.createSliceStage({
+      preview, read:readPartGeometry, dispose:disposeSlicePreviewObject, render:renderSlicePreview,
+      project:()=>({plates:workPlates,active:workPlate,tool:state.sliceActiveTool,
+        editable:canChangePlate() && !canvas.hasAttribute("aria-busy")}),
+      choose:chooseWorkModel, changePlate:selectWorkPlate, fields:setGeometryFields, changed:invalidatePlacement,
+      move:g=>{
+        for (const axis of "XYZ") plateEl("geo"+axis).value=g[axis.toLowerCase()] || 0;
+        applySlicePreviewRotation();
+      },
+      rotate:setSliceModalRotation
+    });
     preview.onResize = () => resizeSlicePreview(preview);
     window.addEventListener("resize", preview.onResize);
 
@@ -11177,136 +10461,45 @@
     }
 
     state.slicePreview = preview;
-    updateSliceTransformControlsAttachment();
     resizeSlicePreview(preview);
-    updateSlicePreviewCursor(preview);
     refreshSlicePreviewBedFromSelection();
     return preview;
   }
 
   function applySlicePreviewRotation() {
     const preview = state.slicePreview;
-    if (!preview || !preview.modelGroup) return;
-    const rotation = currentSliceRotation();
-    const liftMm = currentSliceLiftMm();
-    const geometry = geometrySettings();
-    preview.modelGroup.scale.set(geometry.sx/100, geometry.sy/100, geometry.sz/100);
-    preview.syncingRotation = true;
-    preview.modelGroup.rotation.set(
-      (rotation.x * Math.PI) / 180,
-      (rotation.y * Math.PI) / 180,
-      (rotation.z * Math.PI) / 180,
-      "ZYX"
-    );
-
-    // Snap preview mesh to plate after rotation so it mirrors backend slicing behavior.
-    preview.modelGroup.position.set(0, 0, 0);
-    try {
-      const targetMinZ = getSlicePreviewPlateTopZ(preview) + liftMm;
-      const useRobustContact = !!(preview.modelGroup.userData && preview.modelGroup.userData.sliceContactOutlier);
-      const contactZ = useRobustContact
-        ? estimateSliceModelContactZ(preview)
-        : (() => {
-          const box = getSliceModelBounds(preview);
-          return box ? Number(box.min.z) : 0;
-        })();
-      preview.modelGroup.position.z = targetMinZ - (Number.isFinite(contactZ) ? contactZ : 0);
-
-      const verifyMinZ = useRobustContact
-        ? estimateSliceModelContactZ(preview)
-        : (() => {
-          const verifyBox = getSliceModelBounds(preview);
-          return verifyBox ? Number(verifyBox.min.z) : NaN;
-        })();
-      if (Number.isFinite(verifyMinZ)) {
-        const residual = targetMinZ - verifyMinZ;
-        if (Math.abs(residual) > 1e-5) {
-          preview.modelGroup.position.z += residual;
-        }
-      }
-    } catch (_err) {
-      const targetMinZ = getSlicePreviewPlateTopZ(preview) + liftMm;
-      preview.modelGroup.position.z = targetMinZ;
-    }
-    const bounds = getSliceModelBounds(preview);
-    if (bounds) {
-      preview.modelGroup.position.x = geometry.x - (bounds.min.x + bounds.max.x)/2;
-      preview.modelGroup.position.y = geometry.y - (bounds.min.y + bounds.max.y)/2;
-    }
-    alignSlicePreviewGroundToModel(preview);
-    preview.syncingRotation = false;
-
+    if (!preview?.modelGroup) return;
+    preview.stage.apply(geometrySettings(),currentSliceRotation());
     updateSlicePreviewFootprint();
     renderSlicePreview();
   }
 
-  function syncSliceRotationFromModel() {
-    const preview = state.slicePreview;
-    if (!preview || !preview.modelGroup) return;
-    const e = preview.modelGroup.rotation || null;
-    if (!e) return;
-    const next = {
-      x: clampSliceRotationDeg((Number(e.x || 0) * 180) / Math.PI),
-      y: clampSliceRotationDeg((Number(e.y || 0) * 180) / Math.PI),
-      z: clampSliceRotationDeg((Number(e.z || 0) * 180) / Math.PI),
-    };
-    syncSliceRotationInputs(next);
-  }
-
   function updateSliceToolUi() {
-    const mode = state.sliceActiveTool === "rotate" ? "rotate" : "view";
-    const viewActive = mode === "view";
-    const rotateActive = mode === "rotate";
-    if (els.sliceToolViewBtn) {
-      els.sliceToolViewBtn.classList.toggle("active", viewActive);
-      els.sliceToolViewBtn.setAttribute("aria-pressed", viewActive ? "true" : "false");
+    const mode = state.sliceActiveTool;
+    for (const button of els.sliceModal.querySelectorAll(".slice-stage-tool-btn")) {
+      const current = button.id.toLowerCase() === "slicetool"+mode+"btn";
+      button.classList.toggle("active",current);
+      button.setAttribute("aria-pressed",String(current));
     }
-    if (els.sliceToolRotateBtn) {
-      els.sliceToolRotateBtn.classList.toggle("active", rotateActive);
-      els.sliceToolRotateBtn.setAttribute("aria-pressed", rotateActive ? "true" : "false");
-    }
-    if (els.sliceRotateQuickPanel) {
-      els.sliceRotateQuickPanel.classList.toggle("hidden", !rotateActive);
-    }
-    if (els.sliceStageToolHint) {
-      els.sliceStageToolHint.textContent = rotateActive
-        ? "Træk i en ring, eller indtast en vinkel."
-        : "Træk for at dreje   ·   Rul for at zoome   ·   Højreklik og træk for at flytte kameraet";
-    }
-  }
-
-  function updateSliceTransformControlsAttachment() {
-    const preview = state.slicePreview;
-    if (!preview || !preview.transformControls) return;
-    const mode = state.sliceActiveTool === "rotate" ? "rotate" : "view";
-    const canAttach = !!preview.modelGroup;
-
-    if (mode === "rotate" && canAttach) {
-      preview.transformControls.enabled = true;
-      preview.transformControls.visible = true;
-      preview.transformControls.setMode("rotate");
-      if (preview.transformControls.object !== preview.modelGroup) {
-        preview.transformControls.attach(preview.modelGroup);
-      }
-    } else {
-      preview.transformControls.enabled = false;
-      preview.transformControls.visible = false;
-      preview.gizmoHoverAxis = "";
-      preview.isTransformDragging = false;
-      if (preview.transformControls.object) {
-        preview.transformControls.detach();
-      }
-    }
-    updateSliceRotateAxisArrowVisibility(preview);
-    updateSlicePreviewCursor(preview);
-    renderSlicePreview();
+    for (const panel of plateEl("sliceGeometry").querySelectorAll("[data-tool]")) panel.hidden=panel.dataset.tool!==mode;
+    const hint = {
+      view:"Træk for at dreje kameraet · Rul for at zoome",
+      move:"Træk modellen i XY, eller vælg en akse",
+      rotate:"Træk i en ring, eller indtast en vinkel",
+      scale:"Skalér i procent · Kæden låser proportionerne",
+      mirror:"Spejl om en eller flere akser"
+    };
+    els.sliceStageToolHint.textContent = hint[mode] || "";
+    els.slicePreviewCanvas.dataset.tool = mode;
   }
 
   function setSliceToolMode(mode = "view") {
-    cutTool?.close();
-    state.sliceActiveTool = String(mode || "").toLowerCase() === "rotate" ? "rotate" : "view";
+    if (cutTool?.pending) return;
+    if (mode!=="cut") cutTool?.close();
+    state.sliceActiveTool = mode;
     updateSliceToolUi();
-    updateSliceTransformControlsAttachment();
+    state.slicePreview?.stage?.selectBounds();
+    renderSlicePreview();
   }
 
   function setSliceModalRotationAxis(axis, rotationDeg) {
@@ -11342,7 +10535,7 @@
   }
 
   async function loadSlicePreviewModel(file) {
-    if (!els.slicePreviewCanvas || !file) return;
+    if (!els.slicePreviewCanvas || (!file && !state.slicePreview)) return;
     const loadToken = ++state.slicePreviewLoadToken;
     els.sliceModelLoading.classList.remove("hidden");
     els.slicePreviewCanvas.setAttribute("aria-busy", "true");
@@ -11367,19 +10560,6 @@
     els.slicePreviewCanvas.removeAttribute("aria-busy");
   }
 
-  function clearWorkModels(preview) {
-    if (!preview) return;
-    clearSliceRotateAxisArrows(preview);
-    for (const key of ["modelGroup","otherParts"]) {
-      if (!preview[key]) continue;
-      preview.scene.remove(preview[key]);
-      disposeSlicePreviewObject(preview[key]);
-      preview[key]=null;
-    }
-    preview.modelDropOffset=null;
-    updateSliceTransformControlsAttachment();
-  }
-
   async function readPartGeometry(part) {
     const {STLLoader}=await ensureThreeModules();
     const loader=new STLLoader(), file=part.file;
@@ -11397,17 +10577,6 @@
     const size=new DataView(buffer).getUint32(0,true);
     part.structure=JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,4,size)));
     return loader.parse(buffer.slice(4+size));
-  }
-
-  function placeOtherPart(mesh,part,THREE) {
-    const g=part.geometry, r=part.rotation;
-    mesh.scale.set(g.sx/100,g.sy/100,g.sz/100);
-    mesh.rotation.set(r.x*Math.PI/180,r.y*Math.PI/180,r.z*Math.PI/180,"ZYX");
-    mesh.position.set(0,0,0);
-    const box=new THREE.Box3().setFromObject(mesh,true);
-    const center=box.getCenter(new THREE.Vector3());
-    mesh.position.set(g.x-center.x,g.y-center.y,-box.min.z);
-    return box.getSize(new THREE.Vector3());
   }
 
   function arrangeWorkParts(objects,bed) {
@@ -11443,81 +10612,39 @@
     return best.score<=1.00001;
   }
 
-  async function loadWorkSiblings(preview,token) {
-    const plate=workPlate, {THREE}=preview;
-    const siblings=new THREE.Group();
-    preview.otherParts=siblings;
-    preview.scene.add(siblings);
-    const objects=[{part:plate.focus,size:getSliceModelBounds(preview).getSize(new THREE.Vector3())}];
-    for (const part of plate.parts) {
-      if (part===plate.focus) continue;
-      const geo=await readPartGeometry(part);
-      if (token!==state.slicePreviewLoadToken) { geo.dispose(); return; }
-      geo.computeVertexNormals();
-      const mesh=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color:primaryRow().color,roughness:.7,metalness:.1}));
-      mesh.userData.partId=part.id;
-      const size=placeOtherPart(mesh,part,THREE);
-      objects.push({part,mesh,size});
-      siblings.add(mesh);
-    }
-    if (plate.arrange) {
-      const fits=arrangeWorkParts(objects,resolveSelectedSliceBedSize());
-      for (const {part,mesh} of objects) if (mesh) placeOtherPart(mesh,part,THREE);
-      plateEl("geoX").value=plate.focus.geometry.x;
-      plateEl("geoY").value=plate.focus.geometry.y;
-      plate.arrange=false;
-      applySlicePreviewRotation();
-      if (!fits) showStatus(els.sliceModalStatus,"Delene kan ikke være på én plade. Flyt en del til en ny plade.","error");
-    }
-    updateWorkTree();
-    renderSlicePreview();
-  }
-
   async function loadSlicePreviewGeometry(preview, file, loadToken) {
-    clearWorkModels(preview);
-    const {THREE}=preview;
-    const geometry=await readPartGeometry(workPlate.focus);
-
-    if (loadToken !== state.slicePreviewLoadToken || !state.slicePreview) {
-      if (geometry && typeof geometry.dispose === "function") geometry.dispose();
-      return;
+    const {stage}=preview, plate=workPlate;
+    const stale=()=>loadToken!==state.slicePreviewLoadToken || state.slicePreview!==preview;
+    stage.layout();
+    // Load the selected plate first. Other plates never refetch a loaded model.
+    for (const entry of [plate,...workPlates.filter(v=>v!==plate)]) {
+      for (const part of entry.parts) {
+        try {
+          await stage.load(entry,part);
+        } catch (e) {
+          if (stale()) return;
+          if (plate===entry) throw e;
+          showStatus(els.sliceModalStatus,"Plade "+(workPlates.indexOf(entry)+1)+" · "+e.message,"error");
+        }
+        if (stale()) return;
+      }
+      if (plate!==entry) continue;
+      stage.activate();
+      if (plate.arrange && plate.parts.length) {
+        const fits=arrangeWorkParts(stage.arrangement(plate),resolveSelectedSliceBedSize());
+        stage.positionParts(plate);
+        plateEl("geoX").value=plate.focus.geometry.x;
+        plateEl("geoY").value=plate.focus.geometry.y;
+        plate.arrange=false;
+        if (!fits) showStatus(els.sliceModalStatus,"Delene kan ikke være på én plade. Flyt en del til en ny plade.","error");
+      }
+      redrawPaint();
+      applySlicePreviewRotation();
     }
-
-    geometry.computeVertexNormals();
-    geometry.computeBoundingBox();
-    const box = geometry.boundingBox;
-    if (!box) {
-      if (typeof geometry.dispose === "function") geometry.dispose();
-      throw new Error("Ingen STL geometri i filen");
-    }
-
-    const centerX = (Number(box.min.x) + Number(box.max.x)) / 2;
-    const centerY = (Number(box.min.y) + Number(box.max.y)) / 2;
-    const contact = estimateSliceGeometryContactZ(geometry);
-    const contactZ = Number.isFinite(Number(contact.contactZ)) ? Number(contact.contactZ) : Number(box.min.z);
-    geometry.translate(-centerX, -centerY, -contactZ);
-    // Translation invalidates precomputed bounds; refresh so snap-to-plate uses true min Z.
-    geometry.computeBoundingBox();
-    geometry.computeBoundingSphere();
-
-    const mesh = new THREE.Mesh(
-      geometry,
-      new THREE.MeshStandardMaterial({ color: 0xff6832, roughness: 0.65, metalness: 0.14 })
-    );
-
-    const modelGroup = new THREE.Group();
-    modelGroup.add(mesh);
-    modelGroup.userData.sliceContactOutlier = !!contact.hasOutlier;
-    preview.scene.add(modelGroup);
-    preview.modelGroup = modelGroup;
-    animateSliceModelLanding(preview, modelGroup, loadToken);
-    redrawPaint();
-    rebuildSliceRotateAxisArrows(preview);
-    updateSliceTransformControlsAttachment();
-
-    setSliceModalRotation(currentSliceRotation());
-    setSliceModalLiftMm(currentSliceLiftMm());
-    await loadWorkSiblings(preview,loadToken);
+    stage.complete();
+    updateWorkTree();
+    updateSlicePreviewFootprint();
+    renderSlicePreview();
   }
 
   async function loadSliceProfiles(force = false, keepSelection = false) {
@@ -11580,6 +10707,7 @@
   }
 
   function clearSliceResultBox() {
+    printers?.artifact(null);
     plateEl("openLayers").dataset.file="";
     plateEl("openLayers").disabled=true;
     if (els.sliceResultTitle) {
@@ -11612,7 +10740,8 @@
 
     plateEl("openLayers").dataset.file = item?.id || "";
     plateEl("openLayers").disabled = !item?.id;
-    plateEl("resultCloud").disabled = !item?.id;
+    plateEl("resultLan").disabled = !item?.id;
+    printers?.artifact(item?.id);
     const resultItem = item && typeof item === "object" ? item : null;
     const summary = resultItem && resultItem.summary && typeof resultItem.summary === "object"
       ? resultItem.summary
@@ -11793,7 +10922,7 @@
 
   function closeSliceModal() {
     if (cutTool?.pending) return;
-    cloudPanel?.show(false);
+    printers?.closeSlicer();
     cutTool?.close();
     workPlates=[];
     workPlate=null;
@@ -11956,7 +11085,7 @@
     configureSource(workPlate.focus);
     resetObjects();
     plateEl("objectBox").parentElement.classList.remove("hidden");
-    plateEl("lanBox").open=false;
+    printers?.openSlicer();
     stopSliceResultWatch();
     clearSliceResultBox();
     state.slicePlateAssets = null;
@@ -11976,7 +11105,6 @@
     syncThumbPoller();
     showWorkspace("setup");
     els.sliceModal.querySelectorAll(".workspace-panel").forEach(panel => { panel.scrollTop = 0; });
-    plateEl("sliceGeometry").open = true;
     plateEl("profilesBox").open = false;
     plateEl("objectBox").open = false;
     els.sliceModalCloseBtn.focus({preventScroll:true});
@@ -12086,6 +11214,28 @@
     }
 
     if (Number(file.id) !== state.currentSliceFileId || workPlate!==openingPlate) return;
+    if (openingPlate.focus?.sources) {
+      const {plates}=await openingPlate.focus.sources.catch(()=>({plates:[]}));
+      if (workPlate!==openingPlate) return;
+      if (plates.length>1) {
+        snapshotPlate();
+        const original=openingPlate.focus;
+        original.project=original.id;
+        for (let i=1;i<plates.length;i++) {
+          const extra=newWorkPlate();
+          extra.setup={...openingPlate.setup,mode:"roles",objects:null};
+          if (!plates[i].count) continue;
+          extra.focus=modelPart(file);
+          extra.focus.source=i+1;
+          extra.focus.project=original.id;
+          extra.focus.sources=original.sources;
+          extra.parts.push(extra.focus);
+        }
+        updateWorkTree();
+        await loadSlicePreviewModel(file);
+      }
+    }
+    if (workPlate!==openingPlate) return;
     workspaceReady=true;
     if (isSlicePending(file)) startSliceResultWatch(file.id, file.slice_job_id);
   }
@@ -12403,6 +11553,7 @@
             </div>
             <div class="file-info-slice-output-actions">
               ${downloadUrl ? `<a class="btn small" href="${esc(downloadUrl)}" target="_blank" rel="noopener">Download</a>` : ""}
+              ${state.role === "admin" ? `<button class="btn small" type="button" data-print-file="${id}">Print på LAN…</button>` : ""}
               ${canDelete ? `<button class="btn small danger" type="button" data-slice-output-delete="${id}">Slet</button>` : ""}
             </div>
           </div>
@@ -17888,7 +17039,6 @@
       {
         three: "/static/vendor/three/build/three.module.min.js",
         orbit: "/static/vendor/three/examples/jsm/controls/OrbitControls.js",
-        transform: "/static/vendor/three/examples/jsm/controls/TransformControls.js",
         fly: "/static/vendor/three/examples/jsm/controls/FlyControls.js",
         stl: "/static/vendor/three/examples/jsm/loaders/STLLoader.js",
         obj: "/static/vendor/three/examples/jsm/loaders/OBJLoader.js",
@@ -17896,7 +17046,6 @@
       {
         three: "https://esm.sh/three@0.166.1",
         orbit: "https://esm.sh/three@0.166.1/examples/jsm/controls/OrbitControls.js",
-        transform: "https://esm.sh/three@0.166.1/examples/jsm/controls/TransformControls.js",
         fly: "https://esm.sh/three@0.166.1/examples/jsm/controls/FlyControls.js",
         stl: "https://esm.sh/three@0.166.1/examples/jsm/loaders/STLLoader.js",
         obj: "https://esm.sh/three@0.166.1/examples/jsm/loaders/OBJLoader.js",
@@ -17904,7 +17053,6 @@
       {
         three: "https://cdn.jsdelivr.net/npm/three@0.166.1/+esm",
         orbit: "https://cdn.jsdelivr.net/npm/three@0.166.1/examples/jsm/controls/OrbitControls.js/+esm",
-        transform: "https://cdn.jsdelivr.net/npm/three@0.166.1/examples/jsm/controls/TransformControls.js/+esm",
         fly: "https://cdn.jsdelivr.net/npm/three@0.166.1/examples/jsm/controls/FlyControls.js/+esm",
         stl: "https://cdn.jsdelivr.net/npm/three@0.166.1/examples/jsm/loaders/STLLoader.js/+esm",
         obj: "https://cdn.jsdelivr.net/npm/three@0.166.1/examples/jsm/loaders/OBJLoader.js/+esm",
@@ -17915,14 +17063,13 @@
     for (const src of sources) {
       try {
         const THREE = await import(src.three);
-        const [{ OrbitControls }, { TransformControls }, { FlyControls }, { STLLoader }, { OBJLoader }] = await Promise.all([
+        const [{ OrbitControls }, { FlyControls }, { STLLoader }, { OBJLoader }] = await Promise.all([
           import(src.orbit),
-          import(src.transform),
           import(src.fly),
           import(src.stl),
           import(src.obj),
         ]);
-        state.threeModules = { THREE, OrbitControls, TransformControls, FlyControls, STLLoader, OBJLoader };
+        state.threeModules = { THREE, OrbitControls, FlyControls, STLLoader, OBJLoader };
         return state.threeModules;
       } catch (err) {
         lastErr = err;
@@ -19934,6 +19081,8 @@
     }
     if (els.fileInfoSliceOutputsList) {
       els.fileInfoSliceOutputsList.addEventListener("click", (event) => {
+        const send = event.target.closest("[data-print-file]");
+        if (send) return printers?.review(Number(send.dataset.printFile));
         const deleteBtn = event.target && event.target.closest
           ? event.target.closest("[data-slice-output-delete]")
           : null;
@@ -20119,21 +19268,25 @@
     }
     if (els.sliceToolResetRotationBtn) {
       els.sliceToolResetRotationBtn.addEventListener("click", () => {
+        invalidatePlacement();
         setSliceModalRotation({ x: 0, y: 0, z: 0 });
       });
     }
     if (els.sliceRotateXInput) {
       els.sliceRotateXInput.addEventListener("change", () => {
+        invalidatePlacement();
         setSliceModalRotationAxis("x", els.sliceRotateXInput.value || 0);
       });
     }
     if (els.sliceRotateYInput) {
       els.sliceRotateYInput.addEventListener("change", () => {
+        invalidatePlacement();
         setSliceModalRotationAxis("y", els.sliceRotateYInput.value || 0);
       });
     }
     if (els.sliceRotateZInput) {
       els.sliceRotateZInput.addEventListener("change", () => {
+        invalidatePlacement();
         setSliceModalRotationAxis("z", els.sliceRotateZInput.value || 0);
       });
     }
@@ -20306,7 +19459,10 @@
     for (const control of [els.sliceNozzleLeftFlowSelect, els.sliceNozzleRightFlowSelect]) {
       control.addEventListener("change", materialWarnings);
     }
-    plateEl("plateMode").addEventListener("change", renderPlate);
+    plateEl("plateMode").addEventListener("change", () => {
+      renderPlate();
+      setSliceToolMode(painting() ? "paint" : "view");
+    });
     els.sliceNozzleLeftDiameterSelect.addEventListener("change", () => {
       const variant = printerVariants()[els.sliceNozzleLeftDiameterSelect.value];
       if (variant) {
@@ -20357,7 +19513,12 @@
           profiles.plate = currentPlate();
           profiles.filament_color = plateEl("plateFirstColor").querySelector("input").value;
           if (profiles.plate) amsPlan();
-          profiles.geometry = geometrySettings();
+          const selected=workPlate?.focus;
+          const fragment=state.slicePreview?.stage?.fragment;
+          profiles.geometry = {...selected?.geometry,...(fragment ? {} : geometrySettings())};
+          if (fragment) {
+            for (const axis of "xyz") profiles["rotation_"+axis+"_degrees"]=selected.rotation[axis];
+          }
           profiles.source_plate = sourceNumber();
           if (workPlate?.parts.length>1) {
             if (workPlate.arrange || !state.slicePreview?.modelGroup || els.slicePreviewCanvas.hasAttribute("aria-busy"))
@@ -20479,6 +19640,7 @@
     }
 
     document.addEventListener("keydown", (event) => {
+      if (document.querySelector("dialog[open]")) return;
       const imageModalOpen = !!(els.imagePreviewModal && !els.imagePreviewModal.classList.contains("hidden"));
       if (imageModalOpen && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         event.preventDefault();
@@ -21531,6 +20693,8 @@
           }
           await loadFiles();
         } catch (_) {}
+      } else if (action === "printers" && state.role === "admin") {
+        setTab("printers");
       } else if (action === "profile") {
         openProfileModal();
       } else if (action === "settings") {

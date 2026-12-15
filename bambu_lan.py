@@ -1,8 +1,10 @@
 """Short authenticated LAN sessions for status, AMS and one-shot print requests."""
+from concurrent.futures import ThreadPoolExecutor
 import ftplib
 import hashlib
 import ipaddress
 import json
+import re
 import secrets
 import socket
 import ssl
@@ -10,9 +12,14 @@ import time
 import zipfile
 from xml.etree import ElementTree
 
+from bambu_report import H2D, H3C, calibration_table, status
+
 
 def address(host):
-    ip = ipaddress.IPv4Address(str(host))
+    try:
+        ip = ipaddress.IPv4Address(str(host))
+    except ValueError:
+        raise ValueError("Angiv en lokal IPv4-adresse uden port eller sti.") from None
     if not any(ip in ipaddress.ip_network(net) for net in ("192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12")):
         raise ValueError("Vælg printerens private IPv4-adresse.")
     return str(ip)
@@ -20,6 +27,8 @@ def address(host):
 
 def connect(host, port, pin=None):
     host = address(host)
+    if port not in (8883, 990, 322):
+        raise ValueError("Ugyldig printertjeneste.")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     # Bambu LAN certificates are self-signed. Authenticate the exact paired
     # certificate on every channel before sending any credentials.
@@ -28,6 +37,7 @@ def connect(host, port, pin=None):
     raw = socket.create_connection((host, port), timeout=5)
     try:
         stream = context.wrap_socket(raw, server_hostname=host)
+        raw = stream
         fingerprint = hashlib.sha256(stream.getpeercert(binary_form=True)).hexdigest()
         if pin is not None and not secrets.compare_digest(pin, fingerprint):
             stream.close()
@@ -39,11 +49,33 @@ def connect(host, port, pin=None):
 
 
 def certificates(host):
-    pins = {}
-    for port in (8883, 990):
-        stream, pins[str(port)] = connect(host, port)
-        stream.close()
-    return pins
+    """No credentials are sent at discovery. Optional channels may be disabled."""
+    def read(port):
+        try:
+            stream, pin = connect(host, port)
+            stream.close()
+            return pin
+        except OSError:
+            return None
+    ports = (8883, 990, 322)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        return {str(port): pin for port, pin in zip(ports, pool.map(read, ports)) if pin}
+
+
+class Uncertain(Exception):
+    """The printer might have processed the command. Do not retry."""
+
+
+class Refused(ValueError):
+    """An explicit refusal, distinct from a missing response."""
+
+
+class LoginError(ValueError):
+    """The broker rejected the LAN credentials."""
+
+
+class MissingStatus(ValueError):
+    """Login succeeded, but the printer did not provide its status."""
 
 
 def _string(s):
@@ -88,6 +120,25 @@ def _receive(stream, deadline):
 
 
 def exchange(printer, command=None):
+    """One bounded session, one publication. Never retry a mutation."""
+    action = command and command["command"]
+    channel = "system" if action == "ledctrl" else "print"
+    read_only = action in (None, "extrusion_cali_get", "get_auto_nozzle_mapping")
+    sent = False
+    try:
+        def mark():
+            nonlocal sent
+            sent = True
+        return _request(printer, command, channel, mark)
+    except Refused:
+        raise
+    except Exception as exc:
+        if sent and not read_only:
+            raise Uncertain("Ukendt svar. Kontrollér printerens display, før du gør mere.") from exc
+        raise
+
+
+def _request(printer, command, channel, mark):
     serial = printer["serial"]
     base = "device/" + serial
     report = base + "/report"
@@ -98,18 +149,27 @@ def exchange(printer, command=None):
         _send(stream, 0x10, _string("MQTT") + b"\x04\xc2\x00\x1e" +
               _string("fjord-" + secrets.token_hex(6)) + _string("bblp") + _string(printer["code"]))
         if _receive(stream, deadline) != (0x20, b"\x00\x00"):
-            raise ValueError("Printeren afviste LAN-login.")
+            raise LoginError("Printeren afviste LAN-login.")
         _send(stream, 0x82, b"\x00\x01" + _string(report) + b"\x00")
         subscribed = False
         state = {}
+        until = deadline
         while True:
-            kind, body = _receive(stream, deadline)
+            try:
+                kind, body = _receive(stream, until)
+            except (TimeoutError, ConnectionError):
+                if not command and state.get("gcode_state"):
+                    return status(state, printer["model"])
+                if not command:
+                    raise MissingStatus("Login lykkedes. Tjek serienummer og Developer Mode på printeren.") from None
+                raise
             if kind == 0x90 and not subscribed:
                 if body[:2] != b"\x00\x01" or body[2:] not in (b"\x00", b"\x01"):
-                    raise ValueError("Printerstatus afvist.")
+                    raise MissingStatus("Printerstatus afvist. Kontrollér serienummer og Developer Mode.")
                 subscribed = True
-                payload = ({"print": {**command, "sequence_id": sequence}} if command else
+                payload = ({channel: {**command, "sequence_id": sequence}} if command else
                            {"pushing": {"sequence_id": sequence, "command": "pushall"}})
+                mark()
                 _send(stream, 0x32, _string(base + "/request") + b"\x00\x02" + json.dumps(payload).encode())
                 continue
             if not subscribed or kind not in (0x30, 0x32) or not body.startswith(_string(report)):
@@ -118,40 +178,58 @@ def exchange(printer, command=None):
             if kind == 0x32:
                 _send(stream, 0x40, data[:2])
                 data = data[2:]
-            message = json.loads(data).get("print", {})
+            message = json.loads(data).get(channel, {})
+            if not isinstance(message, dict):
+                continue
             if command:
-                if message.get("command") == "project_file" and str(message.get("sequence_id")) == sequence:
-                    if str(message.get("result")).upper() != "SUCCESS":
-                        raise ValueError("Printeren afviste jobbet. Kontrollér LAN-tilstand og printerens display.")
-                    return {"accepted": True}
-            elif message.get("command") == "push_status":
-                state.update(message)
-                if "gcode_state" in state and ("ams" in state or len(state) > 25):
-                    return status(state)
+                if message.get("command") != command["command"] or str(message.get("sequence_id")) != sequence:
+                    continue
+                outcome = str(message.get("result", "")).upper()
+                if outcome not in ("SUCCESS", "OK", "") or message.get("errno") not in (None, 0, "0"):
+                    raise Refused("Printeren afviste handlingen. Kontrollér Developer Mode og printerens display.")
+                if command["command"] in ("extrusion_cali_get", "get_auto_nozzle_mapping"):
+                    return message
+                if not outcome:
+                    raise Uncertain("Printeren bekræftede ikke handlingen.")
+                return {"accepted": True}
+            if message.get("command") == "push_status":
+                for key, value in message.items():
+                    if isinstance(value, dict) and isinstance(state.get(key), dict):
+                        state[key].update(value)
+                    else:
+                        state[key] = value
+                if state.get("gcode_state"):
+                    if "ams" in state and ("device" in state or len(state) > 25):
+                        return status(state, printer["model"])
+                    until = min(until, time.monotonic() + 0.4)
 
 
-def status(data):
-    ams = data.get("ams") or {}
-    slots = []
-    for unit in ams.get("ams", []):
-        uid = int(unit["id"])
-        for tray in unit.get("tray", []):
-            index = int(tray["id"])
-            if not tray.get("tray_type") or not 0 <= index < 4:
-                continue
-            if not (0 <= uid < 16 or 128 <= uid < 255):
-                continue
-            bits = ams.get("tray_exist_bits")
-            if uid < 16 and bits not in (None, "") and not int(str(bits), 16) & (1 << (uid * 4 + index)):
-                continue
-            slots.append(dict(unit=uid, slot=index, material=tray["tray_type"],
-                              color=("#" + str(tray.get("tray_color", ""))[:6]).upper(),
-                              code=tray.get("tray_info_idx", "")))
-    return dict(state=data.get("gcode_state"), name=data.get("subtask_name", ""),
-                progress=data.get("mc_percent"), minutes=data.get("mc_remaining_time"),
-                layer=data.get("layer_num"), layers=data.get("total_layer_num"),
-                bed=data.get("bed_temper"), nozzle=data.get("nozzle_temper"),
-                error=data.get("print_error", 0), slots=slots)
+def history(printer, report):
+    # Multi-extruder and rack models support an unfiltered full-table query.
+    # An empty filament_id here is intentional (Bambu Studio DevCalib).
+    response = exchange(printer, {"command": "extrusion_cali_get", "filament_id": ""})
+    return calibration_table(response, printer["model"], report.get("nozzles", []))
+
+
+def control(printer, action, report, confirmed):
+    if action in ("pause", "resume", "stop"):
+        allowed = {"pause": ("RUNNING",), "resume": ("PAUSE", "PAUSED"),
+                   "stop": ("RUNNING", "PAUSE", "PAUSED", "PREPARE")}
+        if report["state"] not in allowed[action] or not report.get("job"):
+            raise ValueError("Der er ikke et entydigt job til denne handling.")
+        if action == "stop" and confirmed is not True:
+            raise ValueError("Bekræft stop af det aktuelle print.")
+        return exchange(printer, {"command": action, "param": ""})
+    if action in ("light-on", "light-off"):
+        if not report.get("lights"):
+            raise ValueError("Printeren rapporterer ikke kammerlys.")
+        mode = action.split("-")[1]
+        for node in ("chamber_light", "chamber_light2"):
+            if node in report["lights"] and report["lights"][node] != mode:
+                exchange(printer, dict(command="ledctrl", led_node=node, led_mode=mode,
+                                       led_on_time=500, led_off_time=500, loop_times=0, interval_time=0))
+        return {"accepted": True}
+    raise ValueError("Ukendt printerhandling.")
 
 
 def inspect_plate(file):
@@ -160,15 +238,135 @@ def inspect_plate(file):
         meta = ElementTree.fromstring(z.read("Metadata/slice_info.config"))
         with z.open("Metadata/plate_1.gcode") as code:
             checksum = hashlib.file_digest(code, "md5").hexdigest()
+        if "Metadata/plate_1.gcode.md5" in z.namelist():
+            if z.read("Metadata/plate_1.gcode.md5").decode("ascii").strip().lower() != checksum:
+                raise ValueError("G-kodens kontrolsum passer ikke.")
     materials = [None] * len(cfg["filament_colour"])
+    tools = {n.get("id"): n for n in meta.findall("plate/nozzle")}
     for f in meta.findall("plate/filament"):
-        materials[int(f.get("id")) - 1] = dict(material=f.get("type"), color=f.get("color", "").upper(),
+        tool = tools.get(f.get("group_id"))
+        if tool is None or tool.get("extruder_id") not in ("1", "2") or not f.get("nozzle_diameter") or not f.get("type"):
+            raise ValueError("Printfilen mangler en entydig dyse eller materialetype.")
+        materials[int(f.get("id")) - 1] = dict(extruder=int(tool.get("extruder_id")), material=f.get("type"), color=f.get("color", "").upper(),
                                                code=f.get("tray_info_idx", ""), diameter=f.get("nozzle_diameter"),
                                                group=int(f.get("group_id", 0)), flow=f.get("volume_type", "Standard"))
-    if not any(materials):
-        raise ValueError("Ingen materialedata i filen.")
+    if not any(materials) or not cfg.get("curr_bed_type"):
+        raise ValueError("Manglende materiale- eller pladedata i filen.")
     return dict(model=cfg["printer_model"], materials=materials, md5=checksum,
+                dynamic=str(cfg.get("enable_filament_dynamic_map", "0")).lower() in ("1", "true"),
                 bed=cfg.get("curr_bed_type", ""))
+
+
+def resolve_groups(printer, plate):
+    """Only Studio's dynamic-map files use a version 1 logical group map."""
+    if plate["model"] != H3C or not plate.get("dynamic"):
+        return
+    groups = {m["group"]: dict(id=m["group"], ext=m["extruder"], dia=float(m["diameter"]),
+                               vol="TPU Flow" if m["flow"] == "TPU High Flow" else m["flow"])
+              for m in plate["materials"] if m}
+    reply = exchange(printer, dict(command="get_auto_nozzle_mapping", version=1,
+                                   group_info=[groups[i] for i in sorted(groups)]))
+    mapping = reply.get("mapping")
+    if (str(reply.get("version")) != "1" or not isinstance(mapping, list) or not 1 <= len(mapping) <= 64
+            or any(type(v) is not int or v < -1 or v > 255 for v in mapping)
+            or any(not 0 <= i < len(mapping) or not 0 <= mapping[i] < 32 for i in groups)):
+        raise ValueError("Printeren kunne ikke knytte alle dysegrupper til fysiske hotends.")
+    plate["nozzle_mapping"] = mapping
+
+
+def check_hardware(plate, report):
+    """Match logical slice groups to reported physical tools, fail closed on conflicts."""
+    tools = report.get("nozzles") or []
+    if report.get("bed_type") and report["bed_type"] != plate.get("bed"):
+        raise ValueError("Printeren rapporterer en anden pladetype end printfilen.")
+    for material in plate["materials"]:
+        if not material or "extruder" not in material:
+            continue
+        if plate["model"] == H2D:
+            # Sliced file: 1=left and 2=right. MQTT: 1=left and 0=right.
+            position = 2 - material["extruder"]
+        elif plate["model"] == H3C:
+            if plate.get("dynamic"):
+                mapped = plate["nozzle_mapping"][material["group"]]
+                position = next((t["position"] for t in tools if t["physical"] == mapped), mapped)
+            else:
+                # Direct-connected H3C: the group is a logical tool, not a
+                # physical rack index. Resolve each tray against reported tools.
+                suitable_tools = [t for t in tools if t.get("diameter")
+                                  and float(t["diameter"]) == float(material["diameter"])
+                                  and t.get("flow") == material["flow"]]
+                if not suitable_tools:
+                    raise ValueError("Intet rapporteret hotend passer til filens diameter og flowtype.")
+                material.update(positions=[t["position"] for t in suitable_tools],
+                                tool=" / ".join(t["label"] for t in suitable_tools), flow_verified=True)
+                continue
+        else:
+            raise ValueError("Ukendt printermodel.")
+        found = [n for n in tools if n["position"] == position]
+        if len(found) != 1 or not found[0]["diameter"]:
+            raise ValueError("Printeren oplyser ikke den valgte dyses placering og diameter. Tjek dyserne.")
+        tool = found[0]
+        if float(tool["diameter"]) != float(material["diameter"]):
+            raise ValueError("Dysediameteren passer ikke til printfilen.")
+        if tool.get("flow") and tool["flow"] != material["flow"]:
+            raise ValueError("Dysens flowtype passer ikke til printfilen.")
+        material.update(position=position, tool=tool["label"], units=tool.get("units", []),
+                        flow_verified=bool(tool.get("flow")), physical=tool.get("physical", position))
+    plate["external"] = external_route(plate, report)
+
+
+def external_route(plate, report):
+    """Studio DevFilaSystem and DevMapping use a holder ID, slot 0.
+
+    H2D has two fixed holders. On direct-connected racks only offer a route
+    actually reported by the printer. Do not guess from a filament index.
+    """
+    materials = [m for m in plate["materials"] if m]
+    if len(materials) != 1:
+        return None
+    material = materials[0]
+    positions = material.get("positions", [material.get("position")])
+    routes = []
+    for pos in positions:
+        if plate["model"] == H2D and pos in (0, 1):
+            uid = 255 - pos
+        elif plate["model"] == H3C and pos in range(16, 25):
+            uid = 255 - (pos - 16)
+        else:
+            continue
+        tools = [n for n in report["nozzles"] if n["position"] == pos]
+        if len(tools) != 1:
+            continue
+        matches = [v for v in report.get("external", []) if v["id"] == uid]
+        if len(matches) > 1 or (not matches and plate["model"] == H3C):
+            continue
+        slot = matches[0] if matches else {"id": uid}
+        if slot.get("material") and slot["material"].casefold() != material["material"].casefold():
+            continue
+        if plate["model"] == H3C and tools[0].get("loaded") not in (None, [uid, 0]):
+            continue
+        routes.append(dict(slot, tool=tools[0]["label"]))
+    return routes[0] if len(routes) == 1 else None
+
+
+def suitable(plate, material, slot):
+    if slot["material"].casefold() != material["material"].casefold():
+        return False
+    if material.get("units") and slot["unit"] not in material["units"]:
+        return False
+    if plate["model"] == H3C and "positions" in material:
+        return slot.get("position") in material["positions"]
+    if plate["model"] == H3C and "position" in material:
+        if slot.get("position") is not None:
+            return material["position"] == slot["position"]
+        return slot["unit"] in material.get("units", [])
+    if plate["model"] == H2D and "position" in material:
+        if slot.get("extruder") is not None:
+            return material["position"] == slot["extruder"]
+        if slot.get("position") is not None:
+            return material["position"] == slot["position"]
+        return slot["unit"] in material.get("units", [])
+    return True
 
 
 def mapping(plate, slots, choices=None):
@@ -177,7 +375,7 @@ def mapping(plate, slots, choices=None):
         if not material:
             result.append(None)
             continue
-        compatible = [s for s in slots if s["material"].upper() == material["material"].upper()
+        compatible = [s for s in slots if suitable(plate, material, s)
                       and (s["unit"], s["slot"]) not in used]
         if choices is not None:
             if (not isinstance(choices, list) or i >= len(choices) or not isinstance(choices[i], list)
@@ -212,7 +410,7 @@ class _Transfer(ftplib.FTP_TLS):
             raise
 
 
-def upload(printer, file, name):
+def upload(printer, file, name, progress=None):
     sock, _ = connect(printer["host"], 990, printer["pins"]["990"])
     with sock, _Transfer(context=sock.context, timeout=30) as ftp:
         ftp.host = printer["host"]
@@ -227,6 +425,8 @@ def upload(printer, file, name):
         with ftp.transfercmd("STOR " + name) as channel:
             while chunk := file.read(65536):
                 channel.sendall(chunk)
+                if progress:
+                    progress(file.tell())
             # Finish the TLS data stream before asking for the file length.
             # Closing the socket directly can reset a transfer on Windows.
             try:
@@ -241,36 +441,59 @@ def upload(printer, file, name):
             raise ValueError(f"Printeren modtog ikke hele filen ({received} af {file.tell()} byte).")
 
 
-def send(printer, file, plate, choices, expected_slots=None):
+def send(printer, file, plate, choices, expected_slots=None, progress=None):
     if printer["model"] != plate["model"]:
         raise ValueError("Printeren matcher ikke printfilen.")
+    original_tools = json.dumps(plate["materials"], sort_keys=True)
+    external = plate.get("external")
+
     def ready():
         current = exchange(printer)
-        if current["state"] not in ("IDLE", "FINISH") or int(current["error"] or 0):
+        if current["state"] not in ("IDLE", "FINISH") or current["error"] != 0:
             raise ValueError("Printeren er optaget eller melder fejl.")
+        if plate.get("dynamic"):
+            approved = plate.get("nozzle_mapping")
+            resolve_groups(printer, plate)
+            if approved != plate.get("nozzle_mapping"):
+                raise ValueError("Printeren har ændret dysefordelingen. Gennemgå printet igen.")
+        check_hardware(plate, current)
+        if json.dumps(plate["materials"], sort_keys=True) != original_tools:
+            raise ValueError("Dysens placering eller AMS-forbindelse er ændret.")
         if choices is None:
-            if sum(bool(m) for m in plate["materials"]) != 1:
-                raise ValueError("Vælg AMS-pladser til flerfarveprint.")
+            if not external or external != plate["external"]:
+                raise ValueError("Den eksterne spole passer ikke entydigt til den valgte dyse. Tjek igen.")
             return []
         if not isinstance(choices, list) or len(choices) != len(plate["materials"]):
             raise ValueError("Ugyldigt antal AMS-pladser.")
         if expected_slots is not None and current["slots"] != expected_slots:
             raise ValueError("AMS-indholdet er ændret. Tjek printfilen igen.")
-        return mapping(plate, current["slots"], choices)
+        mapping(plate, current["slots"], choices)
+        return current["slots"]
 
     selected = ready()
     name = "fjord-" + secrets.token_hex(8) + ".gcode.3mf"
-    upload(printer, file, name)
+    upload(printer, file, name, progress)
     if selected != ready():
         raise ValueError("AMS-valget er ændret.")
-    job = dict(command="project_file", param="Metadata/plate_1.gcode", url="file:///sdcard/" + name,
-               subtask_name=name[:-10], md5=plate["md5"], project_id="0", profile_id="0", task_id="0",
-               subtask_id="0", bed_type="auto", timelapse=False, bed_leveling=True, use_ams=bool(selected))
+    job = dict(command="project_file", param="Metadata/plate_1.gcode", url="ftp:///" + name,
+               subtask_name=plate.get("job_name") or name[:-10], md5=plate["md5"],
+               project_id="0", profile_id="0", task_id="0", subtask_id="0", bed_type="auto",
+               timelapse=False, bed_leveling=1 if printer["model"] == H2D else True, use_ams=bool(selected))
     if selected:
-        job["ams_mapping"] = [-1 if not s else s[0]*4+s[1] if s[0] < 128 else s[0] for s in selected]
+        # Keep the older tray index and the explicit unit/slot pair in sync.
+        by_id = {(s["unit"], s["slot"]): s for s in selected}
+        mapped = mapping(plate, selected, choices)
+        job["ams_mapping"] = [-1 if not s else by_id[tuple(s)].get("tray", s[0]*4+s[1] if s[0] < 128 else s[0])
+                              for s in mapped]
         job["ams_mapping2"] = [dict(ams_id=s[0], slot_id=s[1]) if s else dict(ams_id=255, slot_id=255)
-                               for s in selected]
-    try:
-        return exchange(printer, job)
-    except OSError as exc:
-        raise ValueError("Ukendt svar efter afsendelse. Kontrollér printeren før et nyt forsøg.") from exc
+                               for s in mapped]
+    else:
+        # SelectMachineDialog::get_ams_mapping_result encodes virtual main
+        # and deputy as -1 in v0 and preserves actual holder IDs in v1.
+        uid = external["id"]
+        job["ams_mapping"] = [uid if m and uid < 254 else -1 for m in plate["materials"]]
+        job["ams_mapping2"] = [dict(ams_id=uid, slot_id=0) if m else dict(ams_id=255, slot_id=255)
+                               for m in plate["materials"]]
+    if plate.get("nozzle_mapping"):
+        job["nozzle_mapping"] = plate["nozzle_mapping"]
+    return exchange(printer, job)

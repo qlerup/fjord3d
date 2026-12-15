@@ -30,16 +30,11 @@ window.initSliceCut = ({api,uiIcon,preview,bounds,render,dispose,open,selected,i
     mesh.material.side=view.THREE.FrontSide;
     mesh.material.needsUpdate=true;
     view.renderer.localClippingEnabled=false;
-    if (view.otherParts) view.otherParts.visible=true;
     view=null;
     vertices=null;
     mesh=null;
     plane=null;
-    tool.classList.remove("active");
-    tool.setAttribute("aria-pressed","false");
     card.classList.add("hidden");
-    $("sliceToolViewBtn").classList.add("active");
-    $("sliceToolViewBtn").setAttribute("aria-pressed","true");
     refresh();
     render();
   }
@@ -175,26 +170,23 @@ window.initSliceCut = ({api,uiIcon,preview,bounds,render,dispose,open,selected,i
     const activeMesh=p?.modelGroup?.children.find(n=>n.isMesh);
     if (!activeMesh || canvas.hasAttribute("aria-busy") || !selected()) return problem("Indlæs en model før snittet.");
     if ($("sliceModalStartBtn").disabled) return problem("Vent til slicing er færdig.");
-    open();
+    if (open()===false) return;
     view=p;
-    view.modelDropOffset=null;
-    if (view.otherParts) view.otherParts.visible=false;
     view.renderer.localClippingEnabled=true;
     mesh=activeMesh;
     box=bounds(view);
     mesh.updateWorldMatrix(true,false);
     vertices=mesh.geometry.attributes.position.clone().applyMatrix4(mesh.matrixWorld);
-    $("sliceToolViewBtn").classList.remove("active");
-    $("sliceToolViewBtn").setAttribute("aria-pressed","false");
-    tool.classList.add("active");
-    tool.setAttribute("aria-pressed","true");
     card.classList.remove("hidden");
+    card.classList.remove("minimized");
+    $("cutCollapse").textContent="Skjul felter";
+    $("cutCollapse").setAttribute("aria-expanded","true");
     $("objects-workspace").scrollTop=0;
     $("sliceModalStartBtn").disabled=true;
     mode.value="none";
     axis.value="z";
     setAxis();
-    position.focus({preventScroll:true});
+    if (!matchMedia("(pointer:coarse)").matches) position.focus({preventScroll:true});
   }
   canvas.addEventListener("pointerdown",e=>{
     down=view && e.button===0 ? [e.clientX,e.clientY] : null;
@@ -214,6 +206,11 @@ window.initSliceCut = ({api,uiIcon,preview,bounds,render,dispose,open,selected,i
   };
   $("cutAdd").onclick=()=>addPin([pins.length*(get("cutDiameter")+2),0]);
   tool.onclick=start;
+  $("cutCollapse").onclick=()=>{
+    const hide=card.classList.toggle("minimized");
+    $("cutCollapse").textContent=hide ? "Vis felter" : "Skjul felter";
+    $("cutCollapse").setAttribute("aria-expanded",String(!hide));
+  };
   $("cutClose").onclick=$("cutCancel").onclick=close;
   $("cutApply").onclick=async()=>{
     if (!view || pending) return;

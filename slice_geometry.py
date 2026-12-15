@@ -17,12 +17,27 @@ def transform(raw):
     if not isinstance(raw, dict):
         raise ValueError("Ugyldig transformation.")
     result = {}
-    for key in ("x", "y", "sx", "sy", "sz"):
+    for key in ("x", "y", "z", "sx", "sy", "sz"):
         scale = key.startswith("s")
         value = raw.get(key, 100 if scale else 0)
         if type(value) not in (int, float) or not -1000 <= value <= 1000 or (scale and abs(value) < 1):
             raise ValueError("Skalering skal være 1–1000 % og position højst ±1000 mm.")
         result[key] = value
+    edits = raw.get("edits", [])
+    if not isinstance(edits, list) or len(edits) > 1024:
+        raise ValueError("For mange ændrede 3MF-dele.")
+    seen = set()
+    for edit in edits:
+        index = edit.get("part") if isinstance(edit, dict) else None
+        matrix = edit.get("matrix") if isinstance(edit, dict) else None
+        if (type(index) is not int or index < 0 or index in seen or not isinstance(matrix, list)
+                or len(matrix) != 12 or any(type(x) not in (int, float) or not -10000 <= x <= 10000 for x in matrix)):
+            raise ValueError("Ugyldig del eller transformation i 3MF-projektet.")
+        values = np.linalg.svd(np.array(matrix).reshape(3, 4)[:, :3], compute_uv=False)
+        if values[-1] < .0001 or values[0] > 100:
+            raise ValueError("Ugyldig skalering af en 3MF-del.")
+        result.setdefault("edits", []).append({"part": index, "matrix": matrix})
+        seen.add(index)
     return result
 
 
@@ -185,6 +200,7 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
                 part = next((p for p in root_obj.findall("part") if p.get("id") == oid), None) if root_obj is not None else None
                 label = part_name(part, obj.get("name") or f"Del {len(structure[-1]['parts']) + 1}")
                 structure[-1]["parts"].append(label[:240])
+                structure[-1].setdefault("ranges", []).append([len(parts) - 1, first, len(faces)])
 
         main = "3d/3dmodel.model"
         root, _ = document(main)
@@ -207,7 +223,9 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
         raise ValueError("Ukendt objekt på pladen. Kontrollér 3MF-projektet.")
     if not parts:
         raise ValueError("Projektet har ingen printbare objekter.")
-    return trimesh.util.concatenate(parts)
+    combined = trimesh.util.concatenate(parts)
+    combined.metadata["volume_counts"] = [len(piece.faces) for piece in parts]
+    return combined
 
 
 def load(path):
@@ -217,9 +235,13 @@ def load(path):
 
 
 def arrange(mesh, params, angles, bed):
-    mesh.apply_scale([params[k] / 100 for k in ("sx", "sy", "sz")])
+    # Keep the original file's pivot when a child moves. Recentring the
+    # resulting bounding box would also move every unselected sibling.
+    mesh.apply_translation(-mesh.bounds.mean(axis=0))
+    basis = np.diag([params[k] / 100 for k in ("sx", "sy", "sz")] + [1.])
     for angle, axis in zip(angles, np.eye(3)):
-        mesh.apply_transform(trimesh.transformations.rotation_matrix(math.radians(angle), axis))
+        basis = trimesh.transformations.rotation_matrix(math.radians(angle), axis) @ basis
+    mesh.apply_transform(basis)
     low, high = mesh.bounds
     span = high - low
     if not np.isfinite(span).all() or np.any(span < .001):
@@ -227,15 +249,36 @@ def arrange(mesh, params, angles, bed):
     offset = np.array([params["x"], params["y"]])
     if bed is not None:
         size = np.array(bed)
-        if np.any(np.abs(offset) + span[:2] / 2 > size / 2 + .001):
-            raise ValueError("Modellen ligger uden for printpladen.")
         offset = offset + size / 2
-    mesh.apply_translation([*(offset - (low[:2] + high[:2]) / 2), -low[2]])
+    if params.get("edits"):
+        # Ranges always come from the server's 3MF traversal, never from a client.
+        counts = params.get("volume_counts") or mesh.metadata.get("volume_counts", [])
+        if not counts or sum(counts) != len(mesh.faces):
+            raise ValueError("3MF-delene passer ikke med den valgte model.")
+        starts = np.cumsum([0, *counts])
+        inverse = np.linalg.inv(basis)
+        for edit in params["edits"]:
+            part = edit["part"]
+            if part >= len(counts):
+                raise ValueError("Den valgte 3MF-del findes ikke.")
+            span_faces = slice(starts[part], starts[part + 1])
+            vertices = np.unique(mesh.faces[span_faces].ravel())
+            local = np.eye(4)
+            local[:3, :] = np.array(edit["matrix"]).reshape(3, 4)
+            matrix = basis @ local @ inverse
+            mesh.vertices[vertices] = trimesh.transform_points(mesh.vertices[vertices], matrix)
+            if np.linalg.det(matrix[:3, :3]) < 0:
+                mesh.faces[span_faces] = mesh.faces[span_faces, ::-1]
+    mesh.apply_translation([*(offset - (low[:2] + high[:2]) / 2), params.get("z", 0) - low[2]])
+    if bed is not None:
+        lo, hi = mesh.bounds
+        if np.any(lo[:2] < -.001) or np.any(hi[:2] > size + .001) or lo[2] < -.001:
+            raise ValueError("Modellen ligger uden for printpladen eller under den.")
 
 
 def combine_parts(primary, parts, bed):
     """Keep the offsets seen in the workspace when exporting disconnected solids."""
-    meshes, bounds = [primary], [primary.bounds[:, :2]]
+    meshes, bounds = [primary], [primary.bounds]
     total = len(primary.faces)
     for i, item in enumerate(parts, 2):
         source = Path(item["path"])
@@ -244,7 +287,7 @@ def combine_parts(primary, parts, bed):
         if total > 4 * MAX_FACES:
             raise ValueError("Der er for mange trekanter på pladen. Flyt en del til en ny plade.")
         arrange(mesh, item["geometry"], item["rotation"], bed)
-        lo, hi = mesh.bounds[:, :2]
+        lo, hi = mesh.bounds
         if any(np.all(lo + .001 < b) and np.all(hi - .001 > a) for a,b in bounds):
             raise ValueError(f"Del {i} overlapper en anden del. Vælg Arrangér under Objekter.")
         bounds.append((lo, hi))

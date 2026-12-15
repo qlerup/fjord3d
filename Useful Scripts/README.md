@@ -19,6 +19,17 @@ cd /opt/fjord3d
 sh "Useful Scripts/fjord3d-update.sh"
 ```
 
+### First upgrade to LAN printer controls
+
+Back up the database, `secret_key.txt`, uploads and configuration. If this checkout still has the old graphical Studio service, update the script first so it can retire that service after the health check.
+
+```sh
+git pull --ff-only
+sh "Useful Scripts/fjord3d-update.sh" --no-cleanup
+```
+
+This builds the `fjord3d` service with the Bambu Studio command-line slicer. After a successful rebuild, the updater stops the previous `studio` container only if it belongs to the same Compose project and has the legacy Studio socket mount. The database, existing uploads, personal profiles and volumes stay in place. With `--no-build`, the old container is left running.
+
 Useful options:
 
 ```sh

@@ -62,6 +62,7 @@ import slice_materials
 import filament_profiles
 import slice_geometry
 import slice_progress
+import printer_store
 from tracking_providers import TrackingLookupResult, fetch_tracking, normalize_tracking_number
 
 try:
@@ -6896,7 +6897,8 @@ def _slice_stl_to_gcode(
         if geometry:
             settings = modern_profile_args[modern_profile_args.index("--load-settings") + 1]
             machine = _read_profile_json_payload(Path(settings.split(";")[0]))
-            manual = bool(geometry["x"] or geometry["y"] or geometry.get("parts"))
+            manual = bool(geometry["x"] or geometry["y"] or geometry.get("parts")
+                          or geometry.get("edits") or geometry.get("z"))
             bed = _extract_printer_bed_size_mm(machine) if manual else None
             if manual and not bed:
                 raise ValueError("Ukendt pladestørrelse.")
@@ -6904,6 +6906,8 @@ def _slice_stl_to_gcode(
             slice_geometry.arrange(model, geometry, (rotation_x_degrees, rotation_y_degrees, rotation_z_degrees), bed)
             if geometry.get("parts"):
                 model = slice_geometry.combine_parts(model, geometry["parts"], bed)
+            if model.bounds[0, 2] > .001:
+                raise ValueError("Hele modellen svæver. Flyt mindst én del ned på pladen før slicing.")
             if plate and plate.get("paint"):
                 prepared = output_gcode.with_name("paint.3mf")
                 slice_geometry.painted_project(model, plate["paint"], len(plate["rows"]), prepared)
@@ -8532,6 +8536,8 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
         source_path_for_debug = source_path
         if ext == ".3mf":
             model = slice_geometry.project_mesh(source_path, plate=payload.get("source_plate", 1))
+            if (payload.get("geometry") or {}).get("edits"):
+                payload["geometry"]["volume_counts"] = model.metadata["volume_counts"]
             source_path = workdir / "import.stl"
             model.export(source_path)
             plan = payload.get("plate")
@@ -10130,12 +10136,6 @@ def init_db() -> None:
                 file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
                 sha256 TEXT NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS bambu_cloud_sessions (
-                owner INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-                client TEXT NOT NULL, auth BLOB, expires INTEGER NOT NULL,
-                sent INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
-                checked INTEGER NOT NULL DEFAULT 0
-            );
             CREATE TABLE IF NOT EXISTS bambu_calibrations (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -10491,6 +10491,7 @@ def init_db() -> None:
         if "slice_status" not in file_cols:
             conn.execute("ALTER TABLE files ADD COLUMN slice_status TEXT DEFAULT 'none'")
         _init_slice_jobs(conn)
+        printer_store.init(conn)
         if "slice_job_id" not in file_cols:
             conn.execute("ALTER TABLE files ADD COLUMN slice_job_id TEXT")
         if "slice_error" not in file_cols:
@@ -16433,6 +16434,10 @@ _run_startup_preflight()
 
 app = Flask(__name__)
 app.secret_key = _load_or_create_secret()
+with app.app_context(), closing(get_conn()) as _printer_db:
+    printer_store.migrate(_printer_db)
+    _printer_db.commit()
+
 
 _SESSION_COOKIE_SAMESITE = str(os.getenv("SESSION_COOKIE_SAMESITE", "Lax") or "Lax").strip().capitalize()
 if _SESSION_COOKIE_SAMESITE not in {"Lax", "Strict", "None"}:
@@ -17084,11 +17089,8 @@ def profile_signup(token: str):
 @app.route("/logout")
 @login_required
 def logout():
-    if "bambu_client" in session:
-        with closing(get_conn()) as db:
-            bambu_cloud.forget_session(db)
-    if "studio_session" in session:
-        studio_bridge.end_session()
+    session.pop("bambu_client", None)
+    session.pop("studio_session", None)
     logout_user()
     return redirect(url_for("login"))
 
@@ -19091,6 +19093,8 @@ def api_file_slice(file_id: int):
         if type(source_plate) is not int or source_plate < 1:
             raise ValueError("Ugyldig plade.")
         geometry = slice_geometry.transform(body.get("geometry", {}))
+        if geometry.get("edits") and ext != ".3mf":
+            raise ValueError("Vælg en 3MF-fil for at ændre enkelte dele.")
         if "parts" in body:
             if plate and not plate.get("roles"):
                 raise ValueError("Brug fordeling på samme model for at slice pladens dele sammen.")
@@ -24360,11 +24364,7 @@ except Exception as exc:
 
 import sys
 import printer_api
-import bambu_cloud
-import studio_bridge
 printer_api.register(sys.modules[__name__])
-bambu_cloud.register(sys.modules[__name__])
-studio_bridge.register(sys.modules[__name__])
 filament_profiles.register(sys.modules[__name__])
 
 from hub_session_guard import install as install_hub_session_guard

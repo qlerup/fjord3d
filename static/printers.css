@@ -1,0 +1,149 @@
+/* Shared dashboard and slicer inspector */
+#printerPanel, .lan-modal, .lan-full {color:var(--text); font-size:14px; line-height:1.45; overflow-wrap:anywhere}
+:is(#printerPanel,.lan-modal,.lan-full) [hidden],#printerLoad[hidden] {display:none!important}
+#printerPanel {display:grid; grid-template-columns:minmax(0,1fr); gap:16px; max-width:1420px; margin:0 auto}
+#tab-printers {padding:clamp(4px,2.4vw,36px); min-width:0}
+#printerDock #printerPanel {padding:15px; gap:12px}
+.lan-head,.lan-card>header,.lan-between,.lan-live,.lan-modal header,.lan-modal footer {
+  display:flex; align-items:center; justify-content:space-between; gap:10px
+}
+.lan-head {flex-wrap:wrap}
+.lan-head h1,.lan-card h2,.lan-modal h2 {
+  display:flex; gap:10px; align-items:center; margin:0; color:var(--text); font-size:20px; font-weight:690;
+  letter-spacing:-.03em; line-height:1.25; outline:none
+}
+.lan-head h1 {font-size:clamp(22px,3vw,30px)}
+.lan-head h1 .ui-icon,.lan-modal h2 .ui-icon,#lanHistory .ui-icon {color:var(--accent)}
+.lan-actions {display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0}
+:is(.lan-modal,#printerPanel,.lan-full) :is(.input,.select) {width:100%; min-width:0; min-height:40px}
+.lan-actions :is(.input,.select),#printerPanel .lan-picker>span {flex:1 1 0}
+#printerPanel .lan-actions .btn,.lan-modal .btn {min-width:0; white-space:normal; line-height:1.3}
+#printerPanel :is(.lan-card,.lan-note,.lan-head) .btn {padding:9px 13px}
+#printerDock .lan-head h1 {font-size:18px}
+#printerDock .lan-head .lan-actions {width:100%}
+#printerDock #printerPanel .btn {padding:8px 10px; font-size:13px}
+#printerDock .lan-head .btn {flex:1 1 auto}
+#tab-printers .lan-picker {max-width:500px}
+.lan-picker .icon-btn {border:1px solid var(--border); background:#fff; min-height:39px; min-width:39px}
+.lan-busy {display:inline-flex; align-items:center; gap:7px; color:var(--quiet); font-size:13px}
+.lan-busy::before {content:""; display:inline-block; flex:none; width:13px; height:13px; border:2px solid #97a1ae6b;
+  border-top-color:currentColor; border-radius:50%; animation:lan-spin .85s linear infinite}
+@keyframes lan-spin {to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce) {.lan-busy::before {animation:none}}
+#printerLoad {font-size:13px; color:var(--quiet)}
+.lan-empty {display:grid; justify-items:center; place-content:center; text-align:center; gap:9px;
+  min-height:270px; padding:24px; color:var(--quiet); border:1px dashed var(--line); background:white; border-radius:16px}
+.lan-empty strong {color:var(--text); font-size:17px}
+.lan-empty span {max-width:42ch}
+.lan-empty .ui-icon {color:var(--accent); height:42px; width:42px; margin-bottom:5px}
+#lanCards {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,395px),1fr)); gap:18px; align-items:start}
+.lan-card {min-width:0; padding:20px; display:grid; grid-template-columns:minmax(0,1fr); gap:14px;
+  background:var(--panel); border:1px solid var(--border); border-radius:16px; box-shadow:0 3px 12px #1a253408}
+#tab-printers .lan-card.selected:not(:only-child) {border-color:#e3a18a}
+#printerDock .lan-card {padding:13px 0; border:0; border-top:1px solid var(--border); border-radius:0; box-shadow:none}
+.lan-card h2 {font-size:18px; margin-bottom:3px}
+:is(.lan-card,.lan-modal) small {font-size:12px; color:var(--muted); line-height:1.5; font-weight:480}
+.lan-indicator {display:inline-flex; align-items:center; gap:6px; flex:none; border-radius:18px;
+  padding:5px 10px; background:var(--panel-2); color:var(--quiet); font-size:12px; font-weight:630}
+.lan-indicator::before {content:""; width:7px; height:7px; border-radius:50%; background:currentColor}
+.lan-indicator.online {color:var(--ok); background:#e2f6ee}
+.lan-indicator.offline {color:var(--danger); background:#fff0ee}
+.lan-job,.lan-help,.lan-note:not(:empty) {padding:13px; background:var(--panel-2); border-radius:10px}
+.lan-job {display:grid; gap:6px; grid-template-columns:minmax(0,1fr)}
+.lan-job .lan-between {font-size:13px; color:var(--quiet)}
+.lan-job strong {font-size:15px; color:var(--text)}
+.lan-job .lan-actions {margin-top:5px}
+.lan-job [data-do=stop] {margin-left:auto}
+.lan-card [data-do=stop],.lan-card [data-do=forget],#lanKDelete {color:var(--danger)}
+.lan-job progress,#lanProgress {display:block; width:100%; height:9px; accent-color:var(--accent); border-radius:10px}
+.lan-note:not(:empty) {font-size:13px; background:#eaf6f1; color:#145c4d}
+.lan-note.error:not(:empty) {background:#fff1ec; color:#9b381a}
+.lan-card :is(.lan-note,.lan-temps,.lan-ams,.lan-actions,.lan-between):empty,.lan-note:empty,
+.lan-card .lan-actions:not(:has(> :not([hidden]))),#lanCards:empty {display:none}
+.lan-temps {display:grid; grid-template-columns:repeat(auto-fit,minmax(78px,1fr)); gap:6px}
+.lan-temps>div {padding:9px 10px; border:1px solid var(--border); border-radius:9px; font-size:12px; color:var(--muted)}
+.lan-temps b {display:block; color:var(--text); font-size:15px; font-weight:620; font-variant-numeric:tabular-nums}
+.lan-ams,.lan-manage[open] {display:grid; gap:9px}
+.lan-ams>div {display:flex; align-items:center; flex-wrap:wrap; gap:7px; font-size:12px}
+.lan-ams b {font-weight:620; color:var(--quiet)}
+.lan-ams span {display:flex; align-items:center; gap:6px; border-radius:7px; background:var(--panel-2); padding:5px 9px}
+.lan-color {display:inline-block; width:13px; height:13px; border-radius:50%; border:1px solid #0002; vertical-align:middle}
+.lan-manage {border-top:1px solid var(--border); padding-top:12px}
+.lan-manage summary,.lan-modal summary {color:var(--quiet); font-size:13px; font-weight:620; cursor:pointer}
+.lan-manage[open]>:not(summary) {margin-top:9px}
+.lan-card .btn[data-do=changes] {background:var(--tint); color:var(--accent)}
+.lan-view {position:relative; background:#131b24; display:grid; place-items:center; aspect-ratio:16/9; overflow:hidden; border-radius:12px}
+.lan-view>img {position:absolute; inset:0; width:100%; height:100%; object-fit:contain}
+.lan-view>span:not(:empty) {position:relative; margin:12px; color:white; background:#121820aa; border-radius:6px; font-size:13px; padding:8px}
+.lan-view .lan-actions {position:absolute; bottom:max(10px,env(safe-area-inset-bottom)); inset-inline:8px; justify-content:center}
+.lan-view .lan-actions .btn {background:#141a22d9; color:#fff; border-color:#ffffff30; font-size:12px}
+.lan-full[open],.lan-full .lan-view {width:100vw; height:100dvh; max-height:none; max-width:none; padding:0; border:0;
+  background:#080d13; margin:0; border-radius:0}
+#printerAlerts {position:fixed; z-index:20000; bottom:calc(95px + env(safe-area-inset-bottom)); right:16px; display:grid; gap:8px}
+#printerAlerts .btn {max-width:min(400px,90vw); background:var(--ink); color:#fff; box-shadow:var(--shadow); white-space:normal}
+.file-info-slice-output-actions {flex-wrap:wrap}
+
+.lan-modal {position:fixed; inset:var(--lan-offset,0px) 0 auto; margin:auto; padding:0; border:none; border-radius:18px;
+  width:min(484px,calc(100vw - 24px)); max-width:none; max-height:calc(var(--lan-height,100dvh) - 24px);
+  top:calc(var(--lan-offset,0px) + var(--lan-height,100dvh) / 2); transform:translateY(-50%);
+  background:var(--panel); box-shadow:var(--shadow); overflow:hidden}
+.lan-modal[open] {display:flex; flex-direction:column}
+.lan-modal::backdrop,.lan-full::backdrop {background:#1017249c}
+body:has(.lan-modal[open],.lan-full[open]) {overflow:hidden}
+.lan-modal.lan-wide {width:min(630px,calc(100vw - 24px))}
+.lan-modal header,.lan-modal footer {flex:none; padding:16px 21px; flex-wrap:wrap}
+.lan-modal header {border-bottom:1px solid var(--border); flex-wrap:nowrap}
+.lan-modal header .icon-btn {flex:none}
+.lan-modal footer {border-top:1px solid var(--border); justify-content:flex-end}
+.lan-modal footer:has(#lanKDelete[hidden][id] + [hidden]) {display:none}
+.lan-modal footer #lanBack {margin-right:auto}
+#lanStep {display:block; color:var(--accent); font-weight:680; margin-bottom:3px}
+.lan-body {min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:19px 21px; color:var(--quiet); scroll-padding:12px}
+.lan-body,.lan-body section,#lanReview,#lanMapping,#lanTrust {display:flex; min-width:0; flex-direction:column; gap:14px}
+.lan-body>*,.lan-body section>*,#lanReview>* {flex-shrink:0}
+.lan-body p,.lan-steps {margin:0}
+.lan-help p {margin-top:6px}
+.lan-help {font-size:13px; color:var(--quiet)}
+.lan-steps {padding-left:22px}
+.lan-steps li {padding-left:3px; margin-bottom:10px}
+.lan-steps li::marker {color:var(--accent); font-weight:680}
+.lan-body label:not(.lan-tick) {display:grid; gap:6px; grid-template-columns:minmax(0,1fr); font-size:13px; font-weight:610; color:var(--text)}
+.lan-tick {display:flex; align-items:flex-start; gap:9px; color:var(--quiet); font-weight:510; cursor:pointer}
+.lan-tick input {flex:none; width:18px; height:18px; margin:1px 0 0; accent-color:var(--accent)}
+#lanPins,#lanConfirmText {white-space:pre-line}
+#lanPins {font:12px/1.6 monospace; color:var(--quiet); margin-top:7px}
+.lan-checks {display:grid}
+.lan-checks>div,#lanKRows>div {display:grid; grid-template-columns:minmax(0,1fr) auto; gap:5px 10px; align-items:center; padding:9px 0;
+  border-bottom:1px solid var(--border)}
+.lan-checks b {font-size:13px; font-weight:640; color:var(--muted)}
+.lan-checks .ok,#lanKRows b {color:var(--ok)}
+.lan-checks .error {color:var(--danger)}
+.lan-checks small {grid-column:1/-1}
+.lan-filters {display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); gap:12px}
+#lanKRows small {display:block}
+#lanKRows em {color:var(--accent); font-size:12px; font-weight:600; font-style:normal}
+#lanKRows .removed {color:var(--danger)}
+#lanKRows b {font-size:15px; font-variant-numeric:tabular-nums}
+#lanStartCheck,#lanBedCheck {font-size:14px}
+@media (max-width:1000px) {
+  body:has(#tab-printers:not(.hidden)) #newUploadsOverlay {display:none}
+}
+@media (max-width:660px) {
+  #tab-printers {padding:8px 2px}
+  .lan-head .lan-actions {flex:1 1 100%}
+  .lan-head .btn {flex:1 1 auto}
+  .lan-card {padding:14px; gap:12px}
+  .lan-modal :is(.select,.input),#printerPanel .select {font-size:16px}
+  .lan-body,.lan-modal header,.lan-modal footer {padding:13px 14px}
+  .lan-modal .btn,.lan-card .btn {min-height:40px}
+  .lan-modal footer {gap:6px}
+  .lan-modal footer .btn {font-size:13px; padding:9px 11px}
+  .lan-filters {grid-template-columns:1fr}
+  .mobile-bottom-nav {gap:2px}
+  .mobile-bottom-nav .mobile-nav-item {min-width:0}
+}
+@media (max-height:460px) {
+  .lan-modal header,.lan-modal footer {padding-block:7px}
+  .lan-modal h2 {font-size:16px}
+  #lanStep {display:none}
+}

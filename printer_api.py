@@ -1,22 +1,29 @@
-"""Admin-only LAN pairing, monitoring and explicit one-shot dispatch."""
-import base64
-from contextlib import closing
+"""Fjord3D printer controls. No cloud login, UI automation or generic MQTT API."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import re
+import secrets
 import shutil
 import tempfile
 import threading
-import secrets
 import time
+from urllib.parse import urlsplit
 
-from cryptography.fernet import Fernet
-from flask import jsonify, request
+from cryptography.fernet import InvalidToken
+from flask import Response, jsonify, request
 from flask_login import login_required, current_user
 
+import bambu_camera as camera
 import bambu_lan as lan
+from bambu_report import H2D, MODELS, stock_names, verify_model
+import printer_store as store
 
-sending = threading.Lock()
+# Keep web threads available for controls even when two streams are open.
+_streams = threading.BoundedSemaphore(3)
+_ACTIONS = {"probe", "test", "pair", "discard", "forget", "retest", "status", "notify",
+            "control", "camera", "calibrations", "save", "delete-history", "plan", "print", "progress"}
 
 
 def digest(stream):
@@ -24,97 +31,360 @@ def digest(stream):
     return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def same_origin():
+    try:
+        origin = urlsplit(request.headers.get("Origin", ""))
+        return (request.is_json and request.headers.get("X-Fjord3D-LAN") == "1"
+                and request.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
+                and not (origin.path or origin.query or origin.fragment or origin.username is not None)
+                and origin.netloc.lower() == request.host.lower()
+                and (origin.scheme == "https" or (origin.scheme == "http" and origin.hostname in
+                                                  ("localhost", "127.0.0.1", "::1"))))
+    except ValueError:
+        return False
+
+
+@contextmanager
+def dispatching(db, serial):
+    """Keep mutations exclusive across accounts and Gunicorn workers.
+
+    Commit the lease before network I/O. Other printers can still be controlled
+    and an interrupted worker cannot leave the device permanently locked.
+    """
+    lease, now = secrets.token_hex(16), int(time.time())
+    db.execute("DELETE FROM lan_dispatch WHERE expires<=?", (now,))
+    acquired = db.execute("INSERT OR IGNORE INTO lan_dispatch VALUES(?,?,?)",
+                          (serial, lease, now + 1800)).rowcount
+    db.commit()
+    if not acquired:
+        raise ValueError("En anden handling på printeren er i gang.")
+    try:
+        yield lease
+    finally:
+        db.rollback()
+        db.execute("DELETE FROM lan_dispatch WHERE serial=? AND lease=?", (serial, lease))
+        db.commit()
+
+
+def probe_camera(config):
+    if not config["pins"].get("322"):
+        return False
+    try:
+        with closing(camera.frames(config, 8)) as stream:
+            return bool(next(stream))
+    except Exception:
+        return False
+
+
+def diagnostics(config):
+    """Only subscribe/request current status, read the PA table and one frame."""
+    checks = dict(contact=True, auth=None, status=None, camera=None, calibration=None,
+                  transfer="990" in config["pins"])
+    try:
+        report = lan.exchange(config)
+        checks.update(auth=True, status=bool(report.get("state")))
+    except lan.LoginError as exc:
+        checks["auth"] = False
+        return dict(checks=checks, reason=str(exc))
+    except lan.MissingStatus as exc:
+        checks.update(auth=True, status=False)
+        return dict(checks=checks, reason=str(exc))
+    except ValueError as exc:
+        checks["status"] = False
+        return dict(checks=checks, reason=str(exc) if type(exc) is ValueError else "Kontrollér forbindelsen.")
+    except OSError:
+        checks["contact"] = False
+        return dict(checks=checks, reason="Ingen kontakt. Kontrollér IP og LAN Only på printeren.")
+    if not checks["status"]:
+        return dict(checks=checks, reason="Mangler printerstatus. Kontrollér serienummer og Developer Mode.")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        frame = pool.submit(probe_camera, config)
+        try:
+            rows = lan.history(config, report)
+            checks["calibration"] = True
+            checks["readings"] = len(rows)
+        except (OSError, ValueError, KeyError, TypeError):
+            checks["calibration"] = False
+        checks["camera"] = frame.result()
+    return dict(checks=checks, status=report)
+
+
+def setup(db, owner, serial, action, data):
+    if action == "pair":
+        if data.get("confirmed") is not True:
+            raise ValueError("Bekræft forbindelsen, før den gemmes.")
+        with dispatching(db, serial):
+            return dict(printer=store.pair(db, owner, serial, data.get("token")))
+    if action == "discard":
+        db.execute("DELETE FROM lan_tickets WHERE owner=? AND serial=? AND action='pair' AND token=?",
+                   (owner, serial, str(data.get("token"))))
+        db.commit()
+        return {}
+    previous = None
+    if data.get("editing") is True:
+        previous = store.connection(db, owner, serial)
+    elif db.execute("SELECT 1 FROM lan_connections WHERE owner=? AND serial=?", (owner, serial)).fetchone():
+        raise ValueError("Serienummeret er allerede tilsluttet. Vælg Redigér på printeren.")
+    host = lan.address(data.get("host") or (previous and previous["host"]))
+    model = data.get("model")
+    name = data.get("name")
+    if model not in MODELS or not isinstance(name, str) or not name.isprintable() or not 1 <= len(name.strip()) <= 60:
+        raise ValueError("Vælg H2D eller H3C, og giv printeren et navn på højst 60 tegn.")
+    verify_model(serial, model)
+    if action == "probe":
+        pins = lan.certificates(host)
+        if not pins.get("8883"):
+            raise ValueError("Ingen kontakt til printeren. Tjek IP, LAN Only, Developer Mode og netværket.")
+        changed = bool(previous and pins != previous["pins"])
+        return dict(pins=pins, changed=changed)
+    pins = data.get("pins")
+    if (data.get("verified") is not True or not isinstance(pins, dict) or not pins.get("8883")
+            or any(k not in {"8883", "990", "322"} or not isinstance(v, str)
+                   or not re.fullmatch("[0-9a-f]{64}", v) for k, v in pins.items())):
+        raise ValueError("Kontrollér printerens certifikater først.")
+    code = data.get("code")
+    if previous and not code and pins == previous["pins"] and host == previous["host"]:
+        code = previous["code"]
+    if not isinstance(code, str) or not re.fullmatch("[A-Za-z0-9]{6,32}", code):
+        raise ValueError("Indtast den aktuelle LAN-kode. Ved ændret IP eller certifikat skal den indtastes igen.")
+    config = dict(serial=serial, host=host, model=model, name=name.strip(), code=code, pins=pins)
+    # Verify optional channel pins as well. A failing camera cannot block MQTT.
+    current = lan.certificates(host)
+    if current.get("8883") != pins["8883"]:
+        raise ValueError("Printerens certifikat har ændret sig. Kontrollér IP og test igen.")
+    config["pins"] = {k: v for k, v in pins.items() if current.get(k) == v}
+    result = diagnostics(config)
+    if result["checks"]["status"]:
+        result["token"] = store.issue(db, owner, serial, "pair", config, 600)
+    return result
+
+
+def view(config):
+    if "322" not in config["pins"]:
+        raise ValueError("Aktivér LAN Only Liveview, og test igen under Redigér.")
+    def stream():
+        if not _streams.acquire(False):
+            return
+        try:
+            with closing(camera.frames(config)) as feed:
+                for frame in feed:
+                    yield len(frame).to_bytes(4, "big") + frame
+        except Exception:
+            # The client closes its stream on navigation or retries a lost camera.
+            return
+        finally:
+            _streams.release()
+    return Response(stream(), mimetype="application/octet-stream",
+                    headers={"X-Accel-Buffering": "no", "Cache-Control": "private, no-store"})
+
+
+def calibration(db, owner, config, action, data):
+    report = lan.exchange(config)
+    try:
+        rows = lan.history(config, report)
+    except (ValueError, KeyError, OSError, TypeError):
+        if action == "save":
+            raise ValueError("Printeren svarede ikke med en gyldig tabel. Ingen værdier er gemt.") from None
+        active = []
+        for slot in report["slots"]:
+            if slot.get("k") is None:
+                continue
+            pos = slot.get("position")
+            if pos is None and config["model"] == H2D:
+                pos = slot.get("extruder")
+            candidates = [t for t in report.get("nozzles", []) if t["position"] == pos]
+            row = dict(slot)
+            if len(candidates) == 1:
+                tool = candidates[0]
+                row.update(position=pos, tool=tool["label"], diameter=tool["diameter"], flow=tool["flow"])
+            active.append(row)
+        return dict(source="active" if active else "unavailable", active=active, tools=report.get("nozzles", []),
+                    reason="Ingen adgang til den gemte tabel. Kontrollér Developer Mode og firmware.")
+    if action == "save":
+        if data.get("confirmed") is not True:
+            raise ValueError("Bekræft de viste K-værdier først.")
+        store.save_table(db, owner, config, rows, data.get("fingerprint"), report.get("cali_version"))
+    return dict(source="table", rows=rows, fingerprint=store.fingerprint(rows),
+                tools=report.get("nozzles", []), version=report.get("cali_version"))
+
+
+def job_state(report):
+    return {k: report.get(k) for k in ("job", "state", "lights")}
+
+
+def control(db, owner, config, data):
+    serial = config["serial"]
+    with dispatching(db, serial):
+        config = store.connection(db, owner, serial)
+        snapshot = store.consume_status(db, owner, config, data.get("token"))
+        current = lan.exchange(config)
+        if snapshot != job_state(current):
+            raise ValueError("Job eller printerstatus er ændret. Hent status igen.")
+        return lan.control(config, data.get("action"), current, data.get("confirmed"))
+
+
+def _copy(a, db, fid, stream):
+    if type(fid) is not int or not 0 < fid < 2**63:
+        raise ValueError("Vælg en printfil.")
+    row = db.execute("SELECT f.*, s.sha256 FROM files f JOIN slice_artifacts s "
+                     "ON f.id=s.file_id WHERE f.id=?", (fid,)).fetchone()
+    if not row or not a.user_can_access_file(current_user, row, "upload"):
+        raise ValueError("Vælg et nyt slicerresultat med skriveadgang.")
+    with a.file_disk_path(row).open("rb") as source:
+        shutil.copyfileobj(source, stream)
+    if digest(stream) != row["sha256"]:
+        raise ValueError("Filen er ændret. Slice igen.")
+    return row
+
+
+def printing(a, db, owner, config, data, action):
+    serial = config["serial"]
+    if "990" not in config["pins"]:
+        raise ValueError("Filoverførsel er ikke tilsluttet. Tjek Developer Mode og test igen under Redigér.")
+    with tempfile.TemporaryFile() as copy:
+        fid = data.get("file_id")
+        row = _copy(a, db, fid, copy)
+        plate = lan.inspect_plate(copy)
+        if config["model"] != plate["model"]:
+            raise ValueError("Printermodellen matcher ikke printfilen.")
+        if action == "plan":
+            report = lan.exchange(config)
+            lan.resolve_groups(config, plate)
+            lan.check_hardware(plate, report)
+            title = re.sub(r"(?i)(?:\.gcode)?\.3mf$", "", row["filename"])
+            plate["job_name"] = re.sub(r"[^\w .()-]+", " ", title).strip(" .")[:60]
+            for m in plate["materials"]:
+                if m:
+                    m["compatible"] = [[s["unit"], s["slot"]] for s in report["slots"] if lan.suitable(plate, m, s)]
+            token = store.issue(db, owner, serial, "plan", dict(
+                file_id=fid, filename=row["filename"], digest=row["sha256"], slots=report["slots"], plate=plate,
+                printer=store.fingerprint(config)))
+            return dict(status=report, plate=plate, filename=row["filename"], token=token,
+                        choices=lan.mapping(plate, report["slots"]))
+        if (data.get("confirmed") is not True or data.get("empty") is not True or
+                data.get("bed") != plate["bed"] or "choices" not in data or data.get("md5") != plate["md5"]):
+            raise ValueError("Bekræft den viste fil, den korrekte tomme plade og printstart.")
+        with dispatching(db, serial) as lease:
+            config = store.connection(db, owner, serial)
+            token = data.get("token")
+            plan = store.claim(db, owner, serial, "plan", token)
+            if (plan["file_id"] != fid or plan["filename"] != row["filename"] or plan["digest"] != row["sha256"] or
+                    plan["printer"] != store.fingerprint(config)):
+                raise ValueError("Printfilen eller forbindelsen er ændret. Gennemgå igen.")
+            total = copy.seek(0, 2)
+            db.execute("INSERT INTO lan_transfers VALUES(?,?,?,?,?)",
+                       (owner, token, int(time.time()) + 1800, 0, total))
+            db.commit()  # spend the token before any upload, including a failed one
+            updated = 0
+
+            def progress(sent):
+                nonlocal updated
+                now = time.monotonic()
+                if sent == total or now - updated > 0.6:
+                    if not db.execute("UPDATE lan_dispatch SET expires=? WHERE serial=? AND lease=?",
+                                      (int(time.time()) + 1800, serial, lease)).rowcount:
+                        raise ValueError("Overførslen er udløbet. Gennemgå printet igen.")
+                    db.execute("UPDATE lan_transfers SET sent=? WHERE owner=? AND token=?", (sent, owner, token))
+                    db.commit()
+                    updated = now
+
+            return lan.send(config, copy, plan["plate"], data["choices"], plan["slots"], progress)
+
+
+def route(a, db, owner, action, data):
+    if action == "list":
+        return dict(printers=store.connections(db, owner))
+    if action == "history":
+        return dict(groups=store.history(db, owner), filaments=stock_names())
+    if action == "delete-history":
+        row_id = data.get("id")
+        if type(row_id) is not int or not 0 < row_id < 2**63 or data.get("confirmed") is not True:
+            raise ValueError("Bekræft sletningen af den gemte tabel.")
+        table = "bambu_calibrations" if data.get("legacy") is True else "lan_readings"
+        db.execute(f"DELETE FROM {table} WHERE id=? AND owner=?", (row_id, owner))
+        db.commit()
+        return {}
+    if action == "progress":
+        row = db.execute("SELECT sent,total FROM lan_transfers WHERE owner=? AND token=? AND expires>?",
+                         (owner, str(data.get("token")), int(time.time()))).fetchone()
+        return dict(sent=row[0], total=row[1]) if row else dict(sent=0, total=0)
+
+    serial = str(data.get("serial", "")).strip().upper()
+    if not re.fullmatch("[A-Z0-9]{8,32}", serial):
+        raise ValueError("Ugyldigt serienummer.")
+    if action in ("probe", "test", "pair", "discard"):
+        return setup(db, owner, serial, action, data)
+    if action == "forget":
+        if data.get("confirmed") is not True:
+            raise ValueError("Bekræft fjernelse af printeren.")
+        with dispatching(db, serial):
+            db.execute("DELETE FROM lan_connections WHERE owner=? AND serial=?", (owner, serial))
+            db.execute("DELETE FROM lan_tickets WHERE owner=? AND serial=?", (owner, serial))
+            db.commit()
+            return {}
+    config = store.connection(db, owner, serial)
+    if action == "notify":
+        db.execute("UPDATE lan_connections SET notify=? WHERE serial=? AND owner=?",
+                   (data.get("enabled") is True, serial, owner))
+        db.commit()
+        return {}
+    if action == "status":
+        report = lan.exchange(config)
+        token = store.status_token(owner, config, job_state(report))
+        return dict(status=report, token=token)
+    if action == "retest":
+        return diagnostics(config)
+    if action == "camera":
+        return view(config)
+    if action == "control":
+        return control(db, owner, config, data)
+    if action in ("calibrations", "save"):
+        return calibration(db, owner, config, action, data)
+    if action in ("plan", "print"):
+        return printing(a, db, owner, config, data, action)
+    raise ValueError("Ukendt handling.")
+
+
 def register(a):
+    @a.app.after_request
+    def private_printer_data(response):
+        if request.endpoint == "printer":
+            response.headers["Cache-Control"] = "private, no-store"
+        return response
+
     @a.app.route("/api/slice/lan/<action>", methods=["GET", "POST"])
     @login_required
     def printer(action):
         if not current_user.is_admin:
             return jsonify(ok=False, error="Ingen adgang."), 403
-        write = action in {"pair", "forget", "print", "plan"}
-        if write != (request.method == "POST") or (write and not request.is_json):
+        if request.method == "POST":
+            if action not in _ACTIONS or not same_origin():
+                return jsonify(ok=False, error="Brug Fjord3D via HTTPS og prøv igen."), 403
+            if (request.content_length or 0) > 16384:
+                return jsonify(ok=False, error="For mange printerdata."), 413
+            body = request.stream.read(16385)
+            if len(body) > 16384:
+                return jsonify(ok=False, error="For mange printerdata."), 413
+            try:
+                data = json.loads(body)
+            except (ValueError, RecursionError):
+                data = None
+            if not isinstance(data, dict):
+                return jsonify(ok=False, error="Ugyldige data."), 400
+        elif action in ("list", "history"):
+            data = {}
+        else:
             return jsonify(ok=False, error="Ugyldig handling."), 405
-        data = request.get_json() if write else request.args
-        if not isinstance(data, dict):
-            return jsonify(ok=False, error="Ugyldige data."), 400
         try:
             with closing(a.get_conn()) as db:
-                if action == "list":
-                    return jsonify(ok=True, printers=[dict(serial=r[0], model=r[1]) for r in
-                        db.execute("SELECT serial,model FROM lan_printers ORDER BY model,serial")])
-                serial = str(data.get("serial", "")).strip().upper()
-                if not re.fullmatch("[A-Z0-9]{8,32}", serial):
-                    raise ValueError("Ugyldigt serienummer.")
-                key = hashlib.sha256(("Fjord3D LAN " + str(a.app.secret_key)).encode()).digest()
-                cipher = Fernet(base64.urlsafe_b64encode(key))
-                if action == "forget":
-                    db.execute("DELETE FROM lan_printers WHERE serial=?", (serial,))
-                    db.commit()
-                    return jsonify(ok=True)
-                if action == "pair":
-                    host = lan.address(data.get("host"))
-                    pins = lan.certificates(host)
-                    if "pins" not in data:
-                        return jsonify(ok=True, pins=pins)
-                    if data["pins"] != pins:
-                        raise ValueError("Printerens certifikat har ændret sig.")
-                    model = data.get("model")
-                    models = a._slice_machine_catalog(a._read_bambustudio_profiles())
-                    if model not in {m["model"] for m in models.values()}:
-                        raise ValueError("Ukendt printermodel.")
-                    code = data.get("code")
-                    if not isinstance(code, str) or not re.fullmatch("[A-Za-z0-9]{6,32}", code):
-                        raise ValueError("Ugyldig LAN-kode.")
-                    config = dict(host=host, serial=serial, model=model, pins=pins, code=code)
-                    lan.exchange(config)
-                    db.execute("INSERT OR REPLACE INTO lan_printers VALUES (?,?,?)",
-                               (serial, model, cipher.encrypt(json.dumps(config).encode())))
-                    db.commit()
-                    return jsonify(ok=True)
-                stored = db.execute("SELECT config FROM lan_printers WHERE serial=?", (serial,)).fetchone()
-                if not stored or action not in ("status", "plan", "print"):
-                    raise ValueError("Vælg en parret printer.")
-                config = json.loads(cipher.decrypt(stored[0]))
-                if action == "status":
-                    return jsonify(ok=True, status=lan.exchange(config))
-                fid = int(data.get("file_id", 0))
-                row = db.execute("SELECT f.*, s.sha256 FROM files f JOIN slice_artifacts s "
-                                 "ON f.id=s.file_id WHERE f.id=?", (fid,)).fetchone()
-                if not row or not a.user_can_access_file(current_user, row, "upload"):
-                    raise ValueError("Vælg et nyt slicerresultat med skriveadgang.")
-                with tempfile.TemporaryFile() as copy:
-                    with a.file_disk_path(row).open("rb") as source:
-                        shutil.copyfileobj(source, copy)
-                    if digest(copy) != row["sha256"]:
-                        raise ValueError("Filen er ændret. Slice igen.")
-                    plate = lan.inspect_plate(copy)
-                    if config["model"] != plate["model"]:
-                        raise ValueError("Printermodellen matcher ikke printfilen.")
-                    if action == "plan":
-                        status = lan.exchange(config)
-                        token = secrets.token_urlsafe(24)
-                        db.execute("INSERT OR REPLACE INTO lan_print_plans VALUES (?,?,?,?,?,?)",
-                                   (serial, token, current_user.id, row["sha256"],
-                                    int(time.time()) + 300, json.dumps(status["slots"])))
-                        db.commit()
-                        return jsonify(ok=True, status=status, plate=plate, token=token,
-                                       choices=lan.mapping(plate, status["slots"]))
-                    if data.get("confirmed") is not True or "choices" not in data or data.get("md5") != plate["md5"]:
-                        raise ValueError("Bekræft den aktuelle fil og en tom plade først.")
-                    if not sending.acquire(False):
-                        raise ValueError("En anden afsendelse er i gang.")
-                    try:
-                        claim = db.execute(
-                            "DELETE FROM lan_print_plans WHERE serial=? AND token=? AND owner=? "
-                            "AND digest=? AND expires>? RETURNING slots",
-                            (serial, str(data.get("token")), current_user.id, row["sha256"], int(time.time()))
-                        ).fetchone()
-                        db.commit()
-                        if not claim:
-                            raise ValueError("Tjek printfil og AMS igen. Planen er udløbet eller brugt.")
-                        return jsonify(ok=True, **lan.send(config, copy, plate, data["choices"], json.loads(claim[0])))
-                    finally:
-                        sending.release()
+                result = route(a, db, int(current_user.id), action, data)
+            return result if isinstance(result, Response) else jsonify(ok=True, **result)
+        except lan.Uncertain as exc:
+            return jsonify(ok=False, uncertain=True, error=str(exc)), 504
+        except InvalidToken:
+            return jsonify(ok=False, error="Forbindelsen kan ikke åbnes. Par printeren igen."), 409
         except ValueError as exc:
-            return jsonify(ok=False, error=str(exc)), 400
+            error = str(exc) if type(exc) in (ValueError, lan.Refused, lan.LoginError, lan.MissingStatus) else "Ugyldigt printersvar."
+            return jsonify(ok=False, error=error), 400
         except Exception:
-            return jsonify(ok=False, error="Kontrollér printer, LAN-adgang og jobstatus før nyt forsøg."), 502
+            return jsonify(ok=False, error="Ingen forbindelse. Kontrollér printerens display og LAN-adgang."), 502

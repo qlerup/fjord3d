@@ -1,0 +1,142 @@
+<div id="printerAlerts" role="status" aria-live="polite"></div>
+
+<dialog id="lanAsk" class="lan-modal" aria-labelledby="lanAskTitle">
+  <header><h2 id="lanAskTitle">Vil du tilslutte en printer nu?</h2></header>
+  <div class="lan-body">Forbind din H2D eller H3C over LAN. Du kan også gøre det senere i fanen Printer.</div>
+  <footer>
+    <button type="button" class="btn" id="lanLater">Ikke nu</button>
+    <button type="button" class="btn primary" id="lanNow">Forbind printer</button>
+  </footer>
+</dialog>
+
+<dialog id="lanSetup" class="lan-modal" aria-labelledby="lanSetupTitle">
+  <header>
+    <div>
+      <small id="lanStep"></small>
+      <h2 id="lanSetupTitle" tabindex="-1">Forbind printer</h2>
+    </div>
+    <button type="button" class="icon-btn" id="lanCancel" aria-label="Annuller" title="Annuller">{{ icon("x") }}</button>
+  </header>
+  <form class="lan-body" id="lanForm" autocomplete="off">
+    <section>
+      <label>Printermodel
+        <select id="lanModel" class="select" data-i18n-ignore>
+          <option>Bambu Lab H2D</option><option>Bambu Lab H3C</option>
+        </select>
+      </label>
+      <label>Giv printeren et navn
+        <input id="lanName" class="input" type="text" maxlength="60" required placeholder="Fx Værksted" autocomplete="off">
+      </label>
+      <div class="lan-help"><strong>Inden du går i gang</strong>
+        <p>LAN Only afbryder forbindelsen til Bambu Cloud og Bambu Handy. Du kan fortsat printe trådløst fra Bambu Studio på samme netværk.</p>
+        <p>Fjord3D-serveren skal kunne nå printeren lokalt. Brug din Fjord3D-konto, når du er ude. Åbn ingen porte på routeren.</p>
+      </div>
+    </section>
+    <section hidden>
+      <p id="lanGuide"></p>
+      <ol class="lan-steps">
+        <li>Åbn <b>⚙ Settings → LAN Only</b> på printeren. Slå <b>LAN Only</b> til, og bekræft skiftet på skærmen.</li>
+        <li>Slå <b>Developer Mode</b> til for lokal styring og overførsel fra Fjord3D. Bekræft på printeren, hvis du vil tillade det. Brug kun et netværk, du har tillid til.</li>
+        <li>Slå <b>LAN Only Liveview</b> til, hvis du vil se kameraet. Du kan springe dette over.</li>
+      </ol>
+      <p class="lan-help" id="lanFirmware"></p>
+    </section>
+    <section hidden>
+      <p>Find <b>IP</b> og <b>Access Code</b> på LAN Only-siden. IP kan også stå under <b>Network</b>. Brug koden, der vises efter skiftet.</p>
+      <label>Lokal IP-adresse
+        <input class="input" id="lanHost" type="text" inputmode="decimal" maxlength="15" placeholder="192.168.1.40" autocomplete="off" spellcheck="false">
+      </label>
+      <label>Serienummer (SN)
+        <input class="input" id="lanId" type="text" maxlength="32" autocapitalize="characters" autocorrect="off" autocomplete="off" spellcheck="false">
+        <small>Åbn Settings → Device → Serial Number eller Device and Serial Number. På nogle versioner står SN under Device Info. Brug printerens SN fra skærmen eller mærkaten på kabinettet.</small>
+      </label>
+      <label>LAN-kode
+        <span class="lan-actions">
+          <input class="input" id="lanCode" type="password" maxlength="32" autocomplete="new-password" spellcheck="false" autocapitalize="off" autocorrect="off">
+          <button type="button" class="btn" id="lanReveal" aria-pressed="false">Vis</button>
+        </span>
+      </label>
+      <small id="lanReuse" hidden>Lad IP og kode stå tomme for at beholde dem. Ved ændret IP eller certifikat skal du indtaste koden igen.</small>
+      <p class="lan-help">Printerens certifikat er dens digitale fingeraftryk. Vi viser det, inden vi sender LAN-koden. Ved senere forbindelser afviser Fjord3D et ændret fingeraftryk.</p>
+    </section>
+    <section hidden>
+      <div class="lan-checks" id="lanChecks" aria-live="polite"></div>
+      <div id="lanTrust" hidden>
+        <p id="lanChanged" class="lan-note error" hidden>Certifikaterne har ændret sig. Fortsæt kun, hvis du kender årsagen og har kontrolleret printeren.</p>
+        <details><summary>Vis fingeraftryk (SHA-256)</summary><div id="lanPins" data-i18n-ignore></div></details>
+        <label class="lan-tick"><input type="checkbox" id="lanVerified"><span id="lanVerifyText"></span></label>
+      </div>
+      <p id="lanReadOnly">Testen læser status, én kameraramme og gemte K-værdier. Den ændrer ingen indstillinger og starter intet print.</p>
+    </section>
+    <section hidden>
+      <strong id="lanSummary" data-i18n-ignore></strong>
+      <p id="lanCapabilities"></p>
+      <p>Forbindelsen knyttes til din konto. LAN-koden gemmes krypteret på serveren.</p>
+      <p class="lan-help"><b>På pc'en</b> kan du åbne Device i Bambu Studio, vælge printeren under Other Devices eller LAN og indtaste den samme LAN-kode.</p>
+    </section>
+    <div id="lanProblem" class="lan-note error" role="alert"></div>
+  </form>
+  <footer>
+    <button type="button" class="btn" id="lanBack">Tilbage</button>
+    <button type="button" class="btn primary" id="lanNext">Næste</button>
+  </footer>
+</dialog>
+
+<dialog id="lanConfirm" class="lan-modal" aria-labelledby="lanConfirmTitle">
+  <header><h2 id="lanConfirmTitle"></h2></header>
+  <div class="lan-body" id="lanConfirmText" data-i18n-ignore></div>
+  <footer>
+    <button class="btn" type="button" id="lanDecline" autofocus>Annuller</button>
+    <button class="btn primary" type="button" id="lanAccept"></button>
+  </footer>
+</dialog>
+
+<dialog id="lanK" class="lan-modal lan-wide" aria-labelledby="lanKTitle">
+  <header>
+    <h2 id="lanKTitle">{{ icon("spool") }} Flow Dynamics</h2>
+    <button class="icon-btn" type="button" id="lanKClose" aria-label="Luk">{{ icon("x") }}</button>
+  </header>
+  <div class="lan-body">
+    <div class="lan-filters">
+      <label>Printer<select id="lanKPrinter" class="select" data-i18n-ignore></select></label>
+      <label>Dyse<select id="lanKTool" class="select"></select></label>
+    </div>
+    <label>Visning<select class="select" id="lanKGroup" data-i18n-ignore></select></label>
+    <div class="lan-actions">
+      <button class="btn small" type="button" id="lanKFetch">{{ icon("refresh") }} Hent K-værdier</button>
+      <input type="search" class="input" placeholder="Søg i profiler" id="lanKQuery" aria-label="Søg i profiler">
+    </div>
+    <button id="lanKNew" type="button" class="btn small" hidden>Kalibreringen har ændret sig · Vis nye værdier</button>
+    <div id="lanKStatus" role="status" class="lan-note"></div>
+    <div id="lanKRows"></div>
+    <small>En gemt tabel er et øjebliksbillede af alle dyser. Dine filamentprofiler og tidligere tabeller ændres ikke.</small>
+  </div>
+  <footer>
+    <button class="btn" type="button" id="lanKDelete" hidden>Slet tabel…</button>
+    <button class="btn primary" type="button" id="lanKSave" hidden>Gem hele tabellen på min konto</button>
+  </footer>
+</dialog>
+
+<dialog id="lanPrint" class="lan-modal lan-wide" aria-labelledby="lanPrintTitle">
+  <header>
+    <h2 id="lanPrintTitle">{{ icon("printer") }} Print på LAN</h2>
+    <button class="icon-btn" type="button" id="lanPrintClose" aria-label="Luk">{{ icon("x") }}</button>
+  </header>
+  <div class="lan-body">
+    <label>Printer<select class="select" id="lanTarget" data-i18n-ignore></select></label>
+    <button id="lanPrintPair" type="button" class="btn" hidden>Forbind printer</button>
+    <div id="lanReview" hidden>
+      <div class="lan-help" data-i18n-ignore><strong id="lanFilename"></strong><p id="lanPlate"></p></div>
+      <div id="lanMapping"></div>
+      <label class="lan-tick" id="lanExternalRow"><input type="checkbox" id="lanExternal"><span>Brug en ekstern spole i stedet for AMS <b id="lanExternalInfo" data-i18n-ignore></b></span></label>
+      <label class="lan-tick"><input type="checkbox" id="lanEmptyBed"><span id="lanBedCheck"></span></label>
+      <label class="lan-tick"><input type="checkbox" id="lanApprove"><span id="lanStartCheck"></span></label>
+    </div>
+    <progress max="100" id="lanProgress" aria-label="Overførsel" hidden></progress>
+    <div id="lanPrintStatus" class="lan-note" role="status"></div>
+  </div>
+  <footer>
+    <button type="button" class="btn" id="lanRecheck">Tjek igen</button>
+    <button type="button" class="btn primary" id="lanSend" disabled>Send og start print</button>
+  </footer>
+</dialog>

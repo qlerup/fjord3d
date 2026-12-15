@@ -163,7 +163,7 @@ def test_private_upload_and_one_shot_project(peer,monkeypatch):
         jobs=mqtt_server.result(timeout=10)
     assert result=={"accepted":True} and content==received
     assert len(jobs)==1
-    assert jobs[0]["url"]=="file:///sdcard/"+filename
+    assert jobs[0]["url"]=="ftp:///"+filename
     assert jobs[0]["ams_mapping"]==[0,1]
     assert jobs[0]["md5"]==plate["md5"]
 
@@ -185,3 +185,118 @@ def test_certificate_change_refused_before_login(peer,monkeypatch):
         with pytest.raises(ValueError,match="certifikat"):
             lan.exchange(printer)
         assert server.result(timeout=8)==b""
+
+
+def test_camera_pinned_h264_to_jpeg(peer, monkeypatch):
+    from fractions import Fraction
+    import re
+    import av
+    import bambu_camera as camera
+    from PIL import Image
+
+    tls, printer = peer
+    printer["pins"]["322"] = printer["pins"]["8883"]
+
+    def rtsps(listener):
+        encoder = av.CodecContext.create("libx264", "w")
+        encoder.width, encoder.height = 96, 64
+        encoder.time_base = Fraction(1, 25)
+        encoder.pix_fmt = "yuv420p"
+        encoder.options = {"preset": "ultrafast", "tune": "zerolatency"}
+        encoder.thread_count = 1
+        data = bytearray()
+        for i in range(6):
+            frame = av.VideoFrame.from_image(Image.new("RGB", (96, 64), "#d04020"))
+            frame.pts = i
+            for packet in encoder.encode(frame):
+                data.extend(bytes(packet))
+        with accept(listener, tls) as stream, stream.makefile("rb") as reader:
+            for seq, method in enumerate(["DESCRIBE", "DESCRIBE", "SETUP", "PLAY"], 1):
+                line = reader.readline().decode().strip()
+                assert line.startswith(method+" rtsps://192.168.10.249:322/streaming/live/1")
+                headers = []
+                while header := reader.readline().strip():
+                    headers.append(header)
+                assert not any(b"LOCALTEST" in h for h in headers)
+                if seq > 1:
+                    assert any(h.startswith(b"Authorization: Digest ") for h in headers)
+                status, extra, body = "200 OK", "", b""
+                if seq == 1:
+                    status = "401 Unauthorized"
+                    extra = 'WWW-Authenticate: Digest realm="local", nonce="xyz", qop="auth"'+"\r\n"
+                if seq == 2:
+                    body = (b"v=0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"
+                            b"a=control:rtsps://other.invalid:322/not-followed/trackID=0\r\n")
+                if seq == 3:
+                    assert line.endswith("/trackID=0 RTSP/1.0")
+                    assert b"Transport: RTP/AVP/TCP;unicast;interleaved=0-1" in headers
+                    extra = "Session: abc;timeout=60\r\n"
+                if seq == 4:
+                    assert b"Session: abc" in headers
+                stream.sendall((f"RTSP/1.0 {status}\r\nCSeq: {seq}\r\n{extra}Content-Length: "
+                                f"{len(body)}\r\n\r\n").encode()+body)
+            interleaved = bytearray()
+            for i, nal in enumerate(re.split(b"\0\0\0?\x01", data)[1:]):
+                packet = struct.pack("!BBHII", 128, 96, i, 3600*i, 1) + nal
+                interleaved.extend(b"$\0"+struct.pack("!H", len(packet))+packet)
+            stream.sendall(interleaved)
+
+    with listener() as local, ThreadPoolExecutor(max_workers=1) as pool:
+        redirect(monkeypatch, {322: local})
+        server = pool.submit(rtsps, local)
+        frames = camera.frames(printer)
+        image = Image.open(io.BytesIO(next(frames)))
+        frames.close()
+        server.result(timeout=8)
+        assert image.size == (96, 64) and image.format == "JPEG"
+        assert image.getpixel((20, 20))[0] > 170
+
+
+def test_camera_fragments_and_aggregation():
+    from bambu_camera import START, CameraError, nal_units
+    assert b"".join(nal_units(b"\x7c\x85abc", False)) == START + b"\x65abc"
+    assert b"".join(nal_units(b"\x7c\x45def", False)) == b"def"
+    assert b"".join(nal_units(b"\x62\x01\x93a", True)) == START + b"\x26\x01a"
+    assert list(nal_units(b"\x18\x00\x02ab\x00\x01c", False)) == [START+b"ab", START+b"c"]
+    with pytest.raises(CameraError):
+        list(nal_units(b"\x18\x00\x04ab", False))
+
+
+@pytest.mark.parametrize("kind", ["status", "rejection", "uncertain", "light"])
+def test_match_one_publication_including_ack_loss(peer, monkeypatch, kind):
+    tls, printer = peer
+    with listener() as local, ThreadPoolExecutor(max_workers=1) as pool:
+        redirect(monkeypatch, {8883: local})
+
+        def respond():
+            with accept(local, tls) as s, s.makefile("rb") as reader:
+                packet(reader)
+                s.sendall(b"\x20\x02\x00\x00")
+                packet(reader)
+                s.sendall(b"\x90\x03\x00\x01\x00")
+                _, body = packet(reader)
+                channel = "system" if kind == "light" else "print"
+                cmd = json.loads(body[len(string("device/VIRTUAL01/request"))+2:])[channel]
+                if kind == "status":
+                    assert cmd["command"] == "extrusion_cali_get" and cmd["filament_id"] == ""
+                    report(s, {**cmd, "result": "success", "filaments": []})
+                elif kind == "light":
+                    assert cmd["command"] == "ledctrl" and cmd["led_mode"] == "on"
+                    reply = dict(command="ledctrl", sequence_id=cmd["sequence_id"], result="OK")
+                    lan._send(s, 0x30, string("device/VIRTUAL01/report")+json.dumps({"system": reply}).encode())
+                else:
+                    assert cmd["command"] == "stop"
+                    if kind == "rejection":
+                        report(s, {**cmd, "result": "fail"})
+                    else:
+                        report(s, {**cmd, "result": "success", "sequence_id": "wrong"})
+
+        server = pool.submit(respond)
+        if kind == "status":
+            assert lan.history(printer, {}) == []
+        elif kind == "light":
+            assert lan.control(printer, "light-on", dict(lights={"chamber_light": "off"}), False)["accepted"]
+        else:
+            with pytest.raises(lan.Uncertain if kind == "uncertain" else lan.Refused):
+                lan.control(printer, "stop", dict(state="RUNNING", job="1"), True)
+        server.result(timeout=8)

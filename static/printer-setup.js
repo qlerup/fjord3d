@@ -1,0 +1,242 @@
+/* The only browser copy of a LAN code is the transient password field. */
+window.initPrinterSetup = function ({call, paired, note, el}) {
+  const box = el("lanSetup"), form = el("lanForm"), code = el("lanCode");
+  const steps = [...form.querySelectorAll("section")];
+  const next = el("lanNext"), back = el("lanBack"), verified = el("lanVerified");
+  const names = ["Forbind printer", "Indstil printeren", "Find forbindelsen", "Test forbindelse", "Gem forbindelsen"];
+  const checks = [
+    ["contact", "Kontakt", "Tjek IP-adresse, LAN Only og serverens adgang til printerens netværk."],
+    ["auth", "Godkendelse", "Tjek den aktuelle Access Code og Developer Mode."],
+    ["status", "Printerstatus", "Kontrollér printerens serienummer og Developer Mode."],
+    ["camera", "Kamera", "Aktivér LAN Only Liveview, luk andre kameravisninger, og test igen. Kamera er valgfrit."],
+    ["calibration", "Flow Dynamics", "Tjek Developer Mode. Nogle firmwareversioner viser kun aktive K-værdier."],
+    ["transfer", "Filkanal", "Tjek Developer Mode og lokal adgang til filoverførsel. Testen sender ingen filer."],
+  ];
+  let step = 0, generation = 0, editing, pins, ticket, timeout, saving = false, previous, probeFailed;
+
+  function conceal() {
+    clearTimeout(timeout);
+    code.type = "password";
+    el("lanReveal").textContent = "Vis";
+    el("lanReveal").setAttribute("aria-pressed", "false");
+  }
+  el("lanReveal").onclick = () => {
+    if (code.type === "text") return conceal();
+    code.type = "text";
+    el("lanReveal").textContent = "Skjul";
+    el("lanReveal").setAttribute("aria-pressed", "true");
+    timeout = setTimeout(conceal, 6500);
+  };
+  document.addEventListener("visibilitychange", () => { if (document.hidden) conceal(); });
+
+  function discard(data) {
+    if (data?.token) call("discard", {serial:data.serial, token:data.token}).catch(() => {});
+  }
+  function reset() {
+    generation++;
+    conceal();
+    discard(ticket);
+    ticket = pins = previous = null;
+    verified.checked = false;
+    el("lanPins").replaceChildren();
+    el("lanTrust").hidden = true;
+    el("lanVerifyText").textContent = "";
+    el("lanChecks").replaceChildren();
+    form.reset();
+    code.value = "";
+  }
+  box.addEventListener("cancel", e => { if (saving) e.preventDefault(); });
+  box.addEventListener("close", reset);
+  window.addEventListener("pagehide", () => {
+    if (box.open) box.close();
+    reset();
+  });
+  el("lanCancel").onclick = () => box.close();
+
+  function details() {
+    return {name:el("lanName").value.trim(), serial:el("lanId").value.trim().toUpperCase(),
+      host:el("lanHost").value.trim().replaceAll(",", "."), model:el("lanModel").value, editing:!!editing};
+  }
+
+  function renderChecks(result = {}, testing = false) {
+    const list = el("lanChecks");
+    list.replaceChildren();
+    for (const [key, title, tip] of checks) {
+      const row = document.createElement("div"), state = document.createElement("b");
+      const value = result[key];
+      row.append(title, state);
+      state.textContent = value === true ? (key === "calibration" ? `${result.readings} værdier` :
+        key === "transfer" ? "Fundet" : "OK") : value === false ? "Tjek" : testing ? "Tester…" : "Afventer";
+      state.className = value === true ? "ok" : value === false ? "error" : testing ? "lan-busy" : "";
+      if (value === false) {
+        const small = document.createElement("small");
+        small.textContent = tip;
+        row.append(small);
+      }
+      list.append(row);
+    }
+  }
+
+  function show(n) {
+    conceal();
+    generation++;
+    step = n;
+    steps.forEach((s,i) => { s.hidden = n !== i; });
+    el("lanStep").textContent = `Trin ${n+1} af 5`;
+    el("lanSetupTitle").textContent = previous ? "Test forbindelse" : !n && editing ? "Redigér printer" : names[n];
+    note(el("lanProblem"));
+    back.hidden = !n || !!previous;
+    next.disabled = false;
+    next.textContent = previous ? "Luk" : ["Næste","Næste","Tjek certifikat","Test forbindelse","Gem forbindelse"][n];
+    el("lanReadOnly").hidden = !!previous;
+    el("lanTrust").hidden = n !== 3 || !!previous || !pins || !!ticket;
+    if (n === 1) {
+      const model = details().model;
+      el("lanGuide").textContent = `På skærmen på din ${model}`;
+      el("lanFirmware").textContent = model.endsWith("H2D")
+        ? "På H2D kan kontakten hedde Developer Mode (only for 3D printing). Begge valg ligger på LAN Only-siden. Rul ned, hvis du ikke ser dem."
+        : "På H3C varierer menuen med firmwaren. Se også under Settings → Network → LAN Only. Rul ned efter Developer Mode og Liveview. Hvis de mangler, så tjek printerens firmware og brug testen til at se, hvad den tillader.";
+    }
+    if (n === 4) {
+      const {name, model, serial} = details();
+      el("lanSummary").textContent = `${name} · ${model} · ${serial}`;
+      const missing = checks.filter(([k]) => ticket.checks[k] === false).map(([,label]) => label);
+      el("lanCapabilities").textContent = missing.length ?
+        "Status virker. Disse funktioner er endnu ikke tilgængelige – "+missing.join(", ")+"." :
+        "Printeren svarer. Kamera, filkanal og kalibreringstabel er tilgængelige.";
+    }
+    form.scrollTop = 0;
+    el("lanSetupTitle").focus({preventScroll:true});
+  }
+  function problem(message) {
+    note(el("lanProblem"), message, true);
+    el("lanProblem").scrollIntoView({block:"nearest"});
+  }
+  function busy(value) {
+    next.disabled = value;
+    next.classList.toggle("lan-busy", value);
+  }
+  function valid() {
+    const d = details();
+    if (!step && !d.name) return "Giv printeren et navn.";
+    if (step === 2) {
+      if (!d.host && !editing) return "Angiv printerens lokale IP-adresse.";
+      if (!/^[A-Z0-9]{8,32}$/.test(d.serial)) return "Tjek serienummeret på printeren.";
+      if ((code.value || !editing) && !/^[A-Za-z0-9]{6,32}$/.test(code.value)) return "Indtast den aktuelle LAN-kode.";
+    }
+  }
+  async function probe() {
+    pins = null;
+    probeFailed = false;
+    verified.checked = false;
+    show(3);
+    const id = generation, d = details();
+    renderChecks();
+    busy(true);
+    next.textContent = "Kontakter printer…";
+    try {
+      const data = await call("probe", d);
+      if (generation !== id) return;
+      pins = data.pins;
+      el("lanPins").textContent = Object.entries(pins).map(([k, v]) =>
+        ({"8883":"Status","990":"Filkanal","322":"Kamera"})[k]+" · "+v.match(/.{1,4}/g).join(" ")).join("\n");
+      el("lanChanged").hidden = !data.changed;
+      el("lanTrust").hidden = false;
+      el("lanVerifyText").textContent = `Jeg har kontrolleret IP og serienummer på printeren ${d.name} (${d.serial}) og godkender certifikaterne.`;
+      renderChecks({contact:true});
+      busy(false);
+      next.textContent = "Test forbindelse";
+      next.disabled = true;
+    } catch (e) {
+      if (generation !== id) return;
+      probeFailed = true;
+      renderChecks({contact:false});
+      problem(e.message);
+      busy(false);
+      next.textContent = "Prøv igen";
+    }
+  }
+  verified.onchange = () => { next.disabled = !verified.checked; };
+  async function test() {
+    const d = previous || details(), id = generation;
+    busy(true);
+    next.textContent = "Tester forbindelse…";
+    el("lanTrust").hidden = true;
+    renderChecks(previous ? {} : {contact:true}, true);
+    try {
+      const result = previous ? await call("retest", {serial:d.serial}) :
+        await call("test", {...d, pins, verified:verified.checked, code:code.value});
+      if (generation !== id) return discard({serial:d.serial, token:result.token});
+      renderChecks(result.checks);
+      busy(false);
+      if (result.token) {
+        ticket = {serial:d.serial, token:result.token, checks:result.checks};
+        next.textContent = "Næste";
+      } else {
+        if (result.reason) problem(result.reason);
+        next.textContent = previous ? "Luk" : "Test igen";
+        el("lanTrust").hidden = !!previous;
+      }
+    } catch (e) {
+      if (generation !== id) return;
+      busy(false);
+      next.textContent = previous ? "Luk" : "Prøv igen";
+      probeFailed = true;
+      renderChecks({contact:false});
+      problem(e.message);
+    }
+  }
+  async function save() {
+    busy(true);
+    saving = true;
+    back.disabled = el("lanCancel").disabled = true;
+    try {
+      const {printer} = await call("pair", {token:ticket.token, serial:ticket.serial, confirmed:true});
+      ticket = null;
+      code.value = "";
+      box.close();
+      paired(printer);
+    } catch (e) {
+      problem(e.message);
+    } finally {
+      saving = false;
+      busy(false);
+      back.disabled = el("lanCancel").disabled = false;
+    }
+  }
+  back.onclick = () => {
+    if (step === 4) { show(3); next.textContent = "Næste"; renderChecks(ticket.checks); return; }
+    discard(ticket);
+    ticket = pins = null;
+    verified.checked = false;
+    busy(false);
+    show(step-1);
+  };
+  form.onsubmit = e => { e.preventDefault(); if (step < 3) next.click(); };
+  next.onclick = () => {
+    const msg = valid();
+    if (msg) return problem(msg);
+    note(el("lanProblem"));
+    if (previous) return box.close();
+    if (step < 2) return show(step+1);
+    if (step === 2 || step === 3 && probeFailed) return probe();
+    if (step === 3) return ticket ? show(4) : test();
+    if (step === 4) return save();
+  };
+  return function start(printer, retest = false) {
+    reset();
+    editing = printer;
+    busy(false);
+    el("lanModel").disabled = el("lanId").disabled = !!printer;
+    el("lanReuse").hidden = !printer;
+    el("lanName").value = printer?.name || "";
+    el("lanId").value = printer?.serial || "";
+    el("lanModel").value = printer?.model || "Bambu Lab H2D";
+    box.showModal();
+    if (retest) {
+      previous = printer;
+      show(3);
+      test();
+    } else show(0);
+  };
+};
