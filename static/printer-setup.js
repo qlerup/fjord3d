@@ -2,13 +2,14 @@
 window.initPrinterSetup = function ({call, paired, note, el}) {
   const box = el("lanSetup"), form = el("lanForm"), code = el("lanCode");
   const steps = [...form.querySelectorAll("section")];
+  const retry = el("lanRetry");
   const next = el("lanNext"), back = el("lanBack"), verified = el("lanVerified");
   const names = ["Forbind printer", "Indstil printeren", "Find forbindelsen", "Test forbindelse", "Gem forbindelsen"];
   const checks = [
     ["contact", "Kontakt", "Tjek IP-adresse, LAN Only og serverens adgang til printerens netværk."],
     ["auth", "Godkendelse", "Tjek den aktuelle Access Code og Developer Mode."],
     ["status", "Printerstatus", "Kontrollér printerens serienummer og Developer Mode."],
-    ["camera", "Kamera", "Aktivér LAN Only Liveview, luk andre kameravisninger, og test igen. Kamera er valgfrit."],
+    ["camera", "Kamera", "Kamera er valgfrit."],
     ["calibration", "Flow Dynamics", "Tjek Developer Mode. Nogle firmwareversioner viser kun aktive K-værdier."],
     ["transfer", "Filkanal", "Tjek Developer Mode og lokal adgang til filoverførsel. Testen sender ingen filer."],
   ];
@@ -122,7 +123,12 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
       state.className = value === true ? "ok" : value === false ? "error" : testing ? "lan-busy" : "";
       if (value === false) {
         const small = document.createElement("small");
-        small.textContent = tip;
+        if (key === "camera" && result.camera_issue) {
+          const issue = document.createElement("span");
+          issue.textContent = result.camera_issue;
+          small.append(issue, " ");
+        }
+        small.append(tip);
         row.append(small);
       }
       list.append(row);
@@ -138,6 +144,7 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
     el("lanSetupTitle").textContent = previous ? "Test forbindelse" : !n && editing ? "Redigér printer" : names[n];
     note(el("lanProblem"));
     back.hidden = !n || !!previous;
+    retry.hidden = n !== 3 || !ticket;
     next.disabled = false;
     next.textContent = previous ? "Luk" : ["Næste","Næste","Tjek certifikat","Test forbindelse","Gem forbindelse"][n];
     el("lanReadOnly").hidden = !!previous;
@@ -221,7 +228,16 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
     }
   }
   verified.onchange = () => { next.disabled = !verified.checked; };
+  retry.onclick = () => {
+    const refresh = ticket && (!pins?.["322"] || ticket.checks.camera_reverify);
+    discard(ticket);
+    ticket = null;
+    note(el("lanProblem"));
+    if (refresh) return probe();
+    test();
+  };
   async function test() {
+    retry.hidden = true;
     const d = previous || details(), id = generation;
     busy(true);
     next.textContent = "Tester forbindelse…";
@@ -232,6 +248,7 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
         await call("test", {...d, pins, verified:verified.checked, code:code.value});
       if (generation !== id) return discard({serial:d.serial, token:result.token});
       renderChecks(result.checks);
+      retry.hidden = !previous && !result.token;
       busy(false);
       if (result.token) {
         ticket = {serial:d.serial, token:result.token, checks:result.checks, model:result.model};
@@ -248,6 +265,7 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
     } catch (e) {
       if (generation !== id) return;
       busy(false);
+      retry.hidden = !previous;
       next.textContent = previous ? "Luk" : "Prøv igen";
       probeFailed = true;
       renderChecks({contact:false});

@@ -908,6 +908,11 @@ def wizard(page, serial, model, wrong=False):
     expect(page.locator("#lanNext")).to_have_text("Næste")
     if serial == "READYTEST":
         expect(page.locator("#lanChecks")).to_contain_text("Kamera er valgfrit")
+        with page.expect_response("**/api/slice/lan/test"):
+            page.click("#lanRetry")
+        expect(page.locator("#lanNext")).to_have_text("Næste")
+        expect(page.locator("#lanRetry")).to_be_visible()
+        expect(page.locator("#lanVerified")).to_be_checked()
     page.click("#lanNext")
     assert_fit(page,["#lanSetup","#lanForm"])
     expect(page.locator("#lanSummary")).to_contain_text("Bambu Lab "+model)

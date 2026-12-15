@@ -866,3 +866,24 @@ def test_discovery_helper(monkeypatch, tmp_path):
         with pytest.raises(ValueError, match="printer-discovery"):
             discovery.discover()
         worker.join(4)
+
+
+def test_camera_retry_and_certificate_review(service, monkeypatch):
+    c = client(service)
+    real_frames = api.camera.frames
+
+    def rejected(*args):
+        raise api.camera.CameraError("Kameraet afviste login.")
+
+    monkeypatch.setattr(api.camera, "frames", rejected)
+    first = pairing(c)
+    assert first["checks"]["camera_issue"] == "Kameraet afviste login."
+    assert first["checks"]["camera"] is False
+    monkeypatch.setattr(api.camera, "frames", real_frames)
+    second = pairing(c)
+    assert second["checks"]["camera"] is True and "camera_issue" not in second["checks"]
+    assert not call(c, "pair", token=first["token"], confirmed=True)["ok"]
+    service.pins["322"] = "d"*64
+    changed = call(c, "test", **DETAILS, verified=True, pins=PINS, code="localTest")
+    assert changed["checks"]["camera"] is False and changed["checks"]["camera_reverify"]
+    assert pairing(c)["checks"]["camera"] is True

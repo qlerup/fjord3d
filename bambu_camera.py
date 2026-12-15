@@ -20,7 +20,9 @@ START = b"\x00\x00\x00\x01"
 
 
 class CameraError(Exception):
-    pass
+    def __init__(self, issue="Kameraet sendte et uventet videosvar."):
+        self.issue = issue
+        super().__init__(issue)
 
 
 def authorization(challenge, code, method, uri, count):
@@ -101,7 +103,12 @@ class Session:
                 return reply, body
             if not attempt and status.startswith("RTSP/1.0 401"):
                 self.challenge = reply["www-authenticate"]
+            elif status.startswith(("RTSP/1.0 401", "RTSP/1.0 403")):
+                raise CameraError("Kameraet afviste login. Kontrollér LAN-koden på printeren.")
             else:
+                match = re.match(r"RTSP/1.0 ([0-9]{3})", status)
+                if match:
+                    raise CameraError(f"Kameraet afviste {method} (RTSP {match[1]}).")
                 raise CameraError()
         raise CameraError()
 
@@ -174,7 +181,10 @@ def nal_units(payload, hevc):
 def frames(printer, seconds=48):
     if not printer.get("pins", {}).get("322"):
         raise CameraError()
-    stream, _ = lan.connect(printer["host"], 322, printer["pins"]["322"])
+    try:
+        stream, _ = lan.connect(printer["host"], 322, printer["pins"]["322"])
+    except OSError as exc:
+        raise CameraError("Fjord3D kunne ikke oprette en sikker forbindelse til kameraet på TCP 322.") from exc
     with stream:
         now = time.monotonic()
         session = Session(stream, printer, now + min(9, seconds))
@@ -184,6 +194,7 @@ def frames(printer, seconds=48):
         codec.options = {"max_pixels": "9437184"}
         last = 0
         pending = 0
+        decode_failed = False
         for payload in session.packets(target, payload_type):
             for chunk in nal_units(payload, hevc):
                 pending += len(chunk)
@@ -191,7 +202,15 @@ def frames(printer, seconds=48):
                     raise CameraError()
                 for packet in codec.parse(initial + chunk):
                     pending = 0
-                    for frame in codec.decode(packet):
+                    try:
+                        decoded = codec.decode(packet)
+                    except av.error.InvalidDataError as exc:
+                        # Joining a live stream can yield dependent slices before the first keyframe.
+                        if last:
+                            raise CameraError("Videostrømmen kunne ikke afkodes.") from exc
+                        decode_failed = True
+                        continue
+                    for frame in decoded:
                         current = time.monotonic()
                         if current - last < 0.16:
                             continue
@@ -203,3 +222,5 @@ def frames(printer, seconds=48):
                         frame.to_image().save(image, format="JPEG", quality=78)
                         yield image.getvalue()
                 initial = b""
+        if decode_failed and not last:
+            raise CameraError("Videostrømmen kunne ikke afkodes.")

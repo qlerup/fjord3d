@@ -187,7 +187,8 @@ def test_certificate_change_refused_before_login(peer,monkeypatch):
         assert server.result(timeout=8)==b""
 
 
-def test_camera_pinned_h264_to_jpeg(peer, monkeypatch):
+@pytest.mark.parametrize("midstream", [False, True])
+def test_camera_pinned_h264_to_jpeg(peer, monkeypatch, midstream):
     from fractions import Fraction
     import re
     import av
@@ -236,7 +237,10 @@ def test_camera_pinned_h264_to_jpeg(peer, monkeypatch):
                 stream.sendall((f"RTSP/1.0 {status}\r\nCSeq: {seq}\r\n{extra}Content-Length: "
                                 f"{len(body)}\r\n\r\n").encode()+body)
             interleaved = bytearray()
-            for i, nal in enumerate(re.split(b"\0\0\0?\x01", data)[1:]):
+            units = re.split(b"\0\0\0?\x01", data)[1:]
+            if midstream:
+                units.insert(0, next(unit for unit in units if unit[0] & 31 == 1))
+            for i, nal in enumerate(units):
                 packet = struct.pack("!BBHII", 128, 96, i, 3600*i, 1) + nal
                 interleaved.extend(b"$\0"+struct.pack("!H", len(packet))+packet)
             stream.sendall(interleaved)

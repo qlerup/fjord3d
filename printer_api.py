@@ -93,12 +93,21 @@ def dispatching(db, serial):
 
 def probe_camera(config):
     if not config["pins"].get("322"):
-        return False
+        return "Kameraets certifikat mangler. Tjek LAN Only Liveview og TCP 322, og test igen."
     try:
         with closing(camera.frames(config, 8)) as stream:
-            return bool(next(stream))
+            if next(stream, None):
+                return None
+    except camera.CameraError as exc:
+        return exc.issue
+    except TimeoutError:
+        pass
+    except OSError:
+        return "Kameraforbindelsen blev afbrudt. Luk andre kameravisninger, og test igen."
     except Exception:
-        return False
+        # Never expose credentials, packet contents or raw decoder errors.
+        return "Fjord3D kunne ikke behandle kameraets videosvar."
+    return "Kameraet leverede ikke et billede i tide. Luk andre kameravisninger, og test igen."
 
 
 def diagnostics(config):
@@ -138,7 +147,10 @@ def diagnostics(config):
             checks["readings"] = len(rows)
         except (OSError, ValueError, KeyError, TypeError):
             checks["calibration"] = False
-        checks["camera"] = frame.result()
+        issue = frame.result()
+        checks["camera"] = issue is None
+        if issue:
+            checks["camera_issue"] = issue
     return dict(checks=checks, status=report)
 
 
@@ -191,6 +203,10 @@ def setup(db, owner, serial, action, data):
         raise ValueError("Printerens certifikat har ændret sig. Kontrollér IP og test igen.")
     config["pins"] = {k: v for k, v in pins.items() if current.get(k) == v}
     result = diagnostics(config)
+    if result["checks"]["camera"] is False and current.get("322") != pins.get("322"):
+        result["checks"]["camera_reverify"] = True
+        if current.get("322"):
+            result["checks"]["camera_issue"] = "Kameraets certifikat skal godkendes. Vælg Test igen."
     if result["checks"]["status"]:
         config["name"] = name or result["status"].get("printer_name") or config["model"]
         result.update(name=config["name"], model=config["model"])
@@ -433,7 +449,10 @@ def route(a, db, owner, action, data):
         filaments.describe_routes(config["model"], report)
         return dict(status=report, token=token)
     if action == "retest":
-        return diagnostics(config)
+        result = diagnostics(config)
+        if result["checks"]["camera"] is False and not config["pins"].get("322"):
+            result["checks"]["camera_issue"] = "Kameraets certifikat mangler. Vælg Redigér, og godkend certifikatet."
+        return result
     if action == "filaments":
         return filaments.inventory(config, lan.exchange(config))
     if action == "camera":
