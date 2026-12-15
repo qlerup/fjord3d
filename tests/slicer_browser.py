@@ -1308,6 +1308,9 @@ def verify(url, login):
         expect(page.locator('.lan-card:visible [data-field="feedback"]')).to_contain_text("accepterede")
         expect(page.locator("#printerDock #openLayers")).to_be_visible()
         expect(page.locator("#printerDock #resultLan")).to_be_visible()
+        # The whole action may move to another row on a narrow phone.
+        expect(page.locator("#printerDock #resultLan")).to_have_css("white-space","nowrap")
+        assert_fit(page, ["#lanNotices",".slice-result-actions","#openLayers","#resultLan"])
         page.set_viewport_size(dict(width=390, height=844))
         assert_fit(page, ["#sliceModal",".main"])
         page.click("#openLayers")
