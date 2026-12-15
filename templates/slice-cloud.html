@@ -4,12 +4,15 @@
     <button type="button" class="btn small" id="cloudEnd" hidden>Afslut session</button>
   </div>
   <div id="cloudConnectIntro" class="cloud-stack">
-    <div class="hint">Fjord3D henter Bambus officielle netværksplugin i en midlertidig session på serveren. Log ind hos Bambu i vinduet her.</div>
+    <div class="hint">Log ind hos Bambu. Fjord3D henter automatisk profiler og printere via Bambus officielle netværksplugin i en midlertidig session på serveren.</div>
     <button type="button" class="btn primary" id="cloudConnect">Forbind Bambu</button>
   </div>
   <div class="cloud-line" id="cloudTargets" hidden>
-    <select id="cloudTarget" class="select" aria-label="Printer til kalibrering og kamera" data-i18n-ignore></select>
-    <button class="btn small" id="cloudDiscover" type="button">Hent printere</button>
+    <span class="cloud-picker">
+      <select id="cloudTarget" class="select" aria-label="Printer til kalibrering og kamera" data-i18n-ignore></select>
+      <span class="cloud-loading" role="status" hidden></span>
+    </span>
+    <button class="btn small" id="cloudDiscover" type="button" aria-label="Opdatér printere" title="Opdatér printere">Opdatér</button>
   </div>
   <div class="cloud-line cloud-controls">
     <button type="button" class="btn small" id="cloudDevice">Printer og kamera</button>
@@ -34,7 +37,10 @@
     </form>
     <div class="cloud-stack" id="cloudDevices" hidden>
       <div class="cloud-line">
-        <select id="cloudPrinter" aria-label="Cloudprinter" class="select" data-i18n-ignore></select>
+        <span class="cloud-picker">
+          <select id="cloudPrinter" aria-label="Cloudprinter" class="select" data-i18n-ignore></select>
+          <span class="cloud-loading" role="status" hidden></span>
+        </span>
         <button type="button" class="btn small" id="cloudRefresh">Opdatér</button>
       </div>
       <div id="cloudStatus" aria-live="polite">

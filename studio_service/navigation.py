@@ -15,6 +15,7 @@ from Xlib.ext import xtest
 
 
 HISTORY = "Flow Dynamics Calibration Result"
+PROFILE_WINDOWS = ("Synchronization", "Loading")
 MAIN_BAR = (50, 34, 1044, 64)
 DEVICE_LABEL = (52, 79, 214, 115)
 FLOW_PAGE = (5, 127, 205, 168)
@@ -98,12 +99,44 @@ def press_label(screen, box, label, *, reverse=False, require=(), psm=7):
     if min(item[3] for item in match) < 50:
         raise NavigationError("label")
     _, x, y, _ = match[0]
+    click_unchanged(screen, before, image, box, x, y)
+
+
+def click_unchanged(screen, before, image, box, x, y):
     if before != active(screen) or ImageChops.difference(crop(box), image).getbbox():
         raise NavigationError("changed")
     xtest.fake_input(screen, X.MotionNotify, x=x + box[0], y=y + box[1])
     xtest.fake_input(screen, X.ButtonPress, 1)
     xtest.fake_input(screen, X.ButtonRelease, 1)
     screen.sync()
+
+
+def profile_step(screen):
+    """One bounded login step. Never answer other notices or press a default key."""
+    before = active(screen)
+    title, (x, y, w, h) = before
+    if title != "Synchronization":
+        return "profiles" if title == "Loading" else "ready"
+    if not (400 <= w <= 900 and 100 <= h <= 300 and 0 <= x <= 1280-w and 0 <= y <= 900-h):
+        raise NavigationError("profiles")
+    box = x, y, x + w, y + h
+    image = crop(box)
+    # Check the whole accessible message, including any lines below the fold.
+    result = subprocess.run(["/usr/bin/python3", "/service/presets.py"], timeout=4,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode:
+        raise NavigationError("profiles")
+    # MsgDialog has two 58x24 buttons with 20px spacing in this Studio build.
+    button = image.crop((w - 157, h - 31, w - 117, h - 13))
+    labels = words(button, reverse=True)
+    if len(labels) != 1 or labels[0][0] != "Yes" or labels[0][3] < 50:
+        raise NavigationError("profiles")
+    click_unchanged(screen, before, image, box, w - 137, h - 22)
+    for _ in range(10):
+        time.sleep(.1)
+        if active(screen)[0] != "Synchronization":
+            return "profiles"
+    raise NavigationError("profiles")
 
 
 def nav_tab(screen, label):

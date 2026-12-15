@@ -106,10 +106,62 @@ def check(page, url, login):
 
     page.route("**/studio/sync", sync)
     page.route("**/studio/record", record)
-    page.route("**/studio/printers", lambda r: r.fulfill(json={
-        "ok": True, "status": "printers", "names": ["Unit 1", "Unit 2"], "printer": "Unit 1"}))
-    page.click("#cloudDiscover")
+    # A successful login can leave a profile question and then a long download
+    # in front of Studio. No manual refresh, second view or real cloud account.
+    image = page.screenshot(clip={"x": 0, "y": 0, "width": 120, "height": 80})
+    stages, polls, requests = [], [], []
+    ready = False
+
+    def login_frame(route):
+        data = route.request.post_data_json
+        assert data["login_only"] and not data["events"]
+        stages.append(data["view"])
+        if len(stages) == 1:
+            return route.fulfill(body=image, content_type="image/png", headers={
+                "X-Studio-Stage": "login", "X-Studio-Region": "0,0,120,80"})
+        route.fulfill(status=204, headers={"X-Studio-Stage": "profiles"})
+
+    def presets(route):
+        polls.append(route.request.post_data_json["view"])
+        route.fulfill(json={"ok": True, "status": "ready" if ready else "profiles"})
+
+    def printers(route):
+        requests.append(route)
+        if len(requests) > 1:
+            route.fulfill(json=listing)
+
+    listing = {"ok": True, "status": "printers", "names": ["Unit 1", "Unit 2"], "printer": "Unit 1"}
+    page.route("**/studio/connect", lambda r: r.fulfill(json={"ok": True, "status": "login"}))
+    page.route("**/studio/frame", login_frame)
+    page.route("**/studio/profiles", presets)
+    page.route("**/studio/printers", printers)
+    picker = page.locator("#cloudTarget")
+    progress = page.locator("#cloudTargets [role=status]")
+    with page.expect_response("**/studio/profiles"):
+        page.click("#cloudConnect")
+    expect(page.locator("#studioConsole")).to_be_hidden()
+    expect(progress).to_have_text("Henter Bambu-profiler…")
+    expect(progress).to_be_visible()
+    expect(picker).to_be_disabled()
+    expect(picker).to_have_attribute("aria-busy", "true")
+    expect(page.locator("#cloudEnd")).to_be_enabled()
+    page.clock.fast_forward(75000)
+    assert polls and not requests
+    ready = True
+    expect(progress).to_have_text("Henter printere…")
+    expect(page.locator("#cloudDiscover")).to_be_disabled()
+    assert len(requests) == 1 and len(set(stages + polls + [requests[0].request.post_data_json["view"]])) == 1
+    requests[0].fulfill(json=listing)
+    expect(picker).to_have_value("Unit 1")
+    expect(progress).to_be_hidden()
+    expect(page.locator("#cloudConnectIntro")).to_be_hidden()
+    expect(page.locator("#cloudSessionNote")).to_be_empty()
+    page.unroute("**/studio/frame", login_frame)
     page.select_option("#cloudTarget", "Unit 2")
+    page.click("#cloudDiscover")
+    expect(picker).to_be_enabled()
+    expect(picker).to_have_value("Unit 2")
+    assert len(requests) == 2
     page.select_option("#cloudSide", "right")
     page.click("#cloudRead")
     expect(page.locator("#studioReview")).to_be_visible()
@@ -149,11 +201,23 @@ def check(page, url, login):
     assert len(reads) == 3 and reads[-1]["side"] == "right" and len(saves) == 1
     page.click("#studioBack")
     page.click("#studioHide")
+    # Closing the session while Studio is still downloading must cancel
+    # discovery, even if an old timer fires after the browser is resumed.
+    ready = False
+    page.route("**/studio/printers", lambda r: r.fulfill(json={"ok": True, "status": "profiles"}))
+    with page.expect_response("**/studio/profiles"):
+        page.click("#cloudDiscover")
+    expect(progress).to_be_visible()
     page.click("#cloudEnd")
     expect(page.locator("#cloudEnd")).to_be_hidden()
+    count = len(polls)
+    page.clock.fast_forward(5000)
+    expect(progress).to_be_hidden()
+    expect(page.locator("#cloudConnect")).to_be_enabled()
+    assert len(polls) == count
     assert len(saves) == 1
     assert not errors, errors
-    print("Print preview, private session, resume, native K-value sync and change review OK")
+    print("Print preview, private session, automatic post-login discovery, cancellation and K-value review OK")
 
 
 def run(web_image, studio_image):

@@ -6,6 +6,15 @@ function sliceTrayName({unit,slot}) {
   return "AMS " + String.fromCharCode(65 + unit) + (slot + 1);
 }
 
+function cloudPickerLoading(select,text="") {
+  const status=select.nextElementSibling;
+  if (status.textContent===text && status.hidden===!text) return;
+  status.textContent=text;
+  status.hidden=!text;
+  if (text) select.setAttribute("aria-busy","true");
+  else select.removeAttribute("aria-busy");
+}
+
 function initStudioCalibrations({call, getPrinters, target, hide, tr}) {
   const el=id=>document.getElementById("studio"+id);
   const cloud=id=>document.getElementById("cloud"+id);
@@ -178,7 +187,7 @@ function initStudioPanel({api,getFile,getPrinters,selected}) {
     instructions.classList.remove("cloud-error");
     instructions.textContent=tr(steps[stage] || nextStep);
   }
-  let view="", reading=false, opening=false;
+  let view="", reading=false, opening=false, discovering=false;
   const tr = text => window.Fjord3DI18n?.translateText(text) || text;
   let generation=0, events=[], pending=false, timer, started=false, seen=false, failed=false;
   let focus="", continueAfterTip, printAfterLogin=0, authMode=false, loginShown=false, loginGone=0, area={x:0,y:0,w:1280,h:900};
@@ -299,24 +308,29 @@ function initStudioPanel({api,getFile,getPrinters,selected}) {
         continueAfterTip();
         return;
       }
-      if (authMode) {
-        if (stage!=="login" || !region) {
+      if (stage==="login") loginShown=true;
+      if (authMode || (focus==="panel" && loginShown)) {
+        // Some logins return directly to the main window. Others show a
+        // profile question, sometimes a little after the login window closes.
+        if (stage==="ready" && loginShown) loginGone ||= Date.now();
+        else loginGone=0;
+        if (!opening && (stage==="profiles" || (loginGone && Date.now()-loginGone>1500))) {
+          seen=false;
+          events=[];
+          ctx.clearRect(0,0,screen.width,screen.height);
+          if (!printAfterLogin) hide();
+          await discover(stage,printAfterLogin);
+          return;
+        }
+        if (authMode && (stage!=="login" || !region)) {
           seen=false;
           events=[];
           ctx.clearRect(0,0,screen.width,screen.height);
           showMessage("Venter på Bambu…");
-          if (loginShown && stage==="ready") {
-            if (!loginGone) loginGone=Date.now();
-            if (Date.now()-loginGone>1500) {
-              hide();
-              if (printAfterLogin) open(printAfterLogin,"print");
-              else discover();
-            }
-          } else loginGone=0;
           return;
         }
-        loginGone=0;
-      } else {
+      }
+      if (!authMode) {
         byId("studioReturn").hidden=focus!=="print" || stage!=="print";
         const previous=lastStage;
         showStep(stage);
@@ -337,7 +351,6 @@ function initStudioPanel({api,getFile,getPrinters,selected}) {
           if (token===generation && image.width===area.w && image.height===area.h) {
             ctx.drawImage(image,0,0);
             seen=true;
-            if (authMode) loginShown=true;
             if (focus==="tip") byId("studioNext").disabled=false;
             readButton.disabled=reading || authMode;
             showMessage("");
@@ -365,21 +378,59 @@ function initStudioPanel({api,getFile,getPrinters,selected}) {
     targets.value=choices.includes(preferred)?preferred:"";
   }
   targets.onchange=()=>{noticeSession();calibration.history();};
-  async function discover() {
-    if (opening || reading || dialog.open) return;
+  // A preset download can take minutes. Keep one view and use short requests
+  // so the user can still end the session while Studio is busy.
+  async function afterProfiles(action,args,token,profiles=false) {
+    const until=Date.now()+10*60*1000;
+    while (token===generation) {
+      const status=profiles?"Henter Bambu-profiler…":"Henter printere…";
+      if (action==="printers") cloudPickerLoading(targets,tr(status));
+      if (dialog.open) showMessage(action==="printers" || profiles ? status : "Starter Bambu-panelet…");
+      const response=await call(profiles?"profiles":action,profiles?{}:args);
+      if (token!==generation) return;
+      if (!profiles && response.status!=="profiles") return response;
+      if (Date.now()>=until) throw Error(tr("Bambu henter stadig profiler. Prøv at opdatere printerlisten om lidt."));
+      if (profiles && response.status==="profiles") await new Promise(resolve=>setTimeout(resolve,1500));
+      profiles=response.status==="profiles";
+    }
+  }
+  async function discover(stage="",fileId=0) {
+    if (opening || reading || (dialog.open && !fileId)) return;
+    const token=++generation;
     busy(true);
-    noticeSession("Henter printere…");
+    noticeSession();
+    cloudPickerLoading(targets,tr(stage==="profiles"?"Henter Bambu-profiler…":"Henter printere…"));
     try {
-      await attach();
-      const response=await call("printers");
+      if (!stage) await attach();
+      if (token!==generation) return;
+      discovering=true;
+      byId("cloudEnd").disabled=byId("studioEnd").disabled=false;
+      if (stage) byId("cloudConnectIntro").hidden=true;
+      const response=await afterProfiles("printers",{},token,stage==="profiles");
+      if (token!==generation) return;
       sessionState(true,true);
-      targetOptions(response.names,targets.value || selected()?.name || response.printer);
-      noticeSession();
+      const preferred=[targets.value, selected()?.name, response.printer].find(name=>response.names.includes(name));
+      targetOptions(response.names,preferred || response.names[0]);
+      cloudPickerLoading(targets);
       await calibration.history();
     } catch (err) {
+      if (token!==generation) return;
       if ([410,412].includes(err.status)) sessionState(false);
+      if (stage) byId("cloudConnectIntro").hidden=false;
       noticeSession(err.message,true);
-    } finally {busy(false);}
+    } finally {
+      if (token===generation) {
+        discovering=false;
+        cloudPickerLoading(targets);
+        busy(false);
+        // Never submit a job here. Return to the official review dialog
+        // even if the device list itself could not be read.
+        if (fileId) {
+          hide();
+          if (started) open(fileId,"print");
+        }
+      }
+    }
   }
   const sessionNote=byId("cloudSessionNote");
   const sessionButtons=["cloudRead","cloudConnect","cloudDevice","cloudCalibrate","cloudEnd","cloudStop",
@@ -415,11 +466,14 @@ function initStudioPanel({api,getFile,getPrinters,selected}) {
     return true;
   }
   async function finish() {
-    if (opening || reading) return false;
+    if ((opening && !discovering) || reading) return false;
     if (started && !confirm(tr("Afslut Bambu-sessionen? Vent til overførslen er færdig. Et igangværende print fortsætter."))) return false;
     generation++;
     clearTimeout(timer);
     events=[];
+    discovering=false;
+    cloudPickerLoading(targets);
+    busy(true);
     if (started) {
       try {
         if (!view) await call("logout");
@@ -430,6 +484,7 @@ function initStudioPanel({api,getFile,getPrinters,selected}) {
           if (dialog.open) showMessage(err.message,true);
           else noticeSession(err.message,true);
           failed=true;
+          busy(false);
           return false;
         }
       }
@@ -438,6 +493,7 @@ function initStudioPanel({api,getFile,getPrinters,selected}) {
     view="";
     noticeSession();
     hide();
+    busy(false);
     return true;
   }
   async function open(fileId=0,mode="panel",printer=target()) {
@@ -475,8 +531,9 @@ function initStudioPanel({api,getFile,getPrinters,selected}) {
       if (!await attach(fileId)) {hide();return;}
       if (token!==generation) return;
       if (mode!=="panel") {
-        const response=await call(mode,{printer});
+        const response=mode==="print" ? await afterProfiles(mode,{printer},token) : await call(mode,{printer});
         if (token!==generation) return;
+        if (mode==="connect" && response.status==="profiles") loginShown=true;
         if (response.status==="print") sessionState(true,true);
         if (response.status==="tip") {
           authMode=false;
@@ -572,7 +629,7 @@ function initStudioPanel({api,getFile,getPrinters,selected}) {
   byId("cloudRead").onclick=sync;
   byId("cloudConnect").onclick=()=>open(0,"connect");
   byId("cloudOfficial").onclick=()=>open();
-  byId("cloudDiscover").onclick=discover;
+  byId("cloudDiscover").onclick=()=>discover();
   byId("cloudDevice").onclick=()=>open(0,"device");
   byId("cloudStop").onclick=()=>open(0,"device",selected()?.name);
   byId("cloudCalibrate").onclick=()=>open(0,"calibration");
@@ -697,7 +754,10 @@ window.initSliceCloud = function({api, profile, getFile}) {
   async function refresh(list) {
     if (list || !selected()?.online) {
       const current=selected()?.serial;
-      const response=await call("list");
+      cloudPickerLoading(el("Printer"),tr("Henter printere…"));
+      let response;
+      try {response=await call("list");}
+      finally {cloudPickerLoading(el("Printer"));}
       printers=response.printers;
       const normalize=s=>s?.toLowerCase().replace(/^bambu lab\s*/,"");
       const match = printers.find(p=>p.serial===current) ||

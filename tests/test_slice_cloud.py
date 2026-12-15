@@ -13,6 +13,7 @@ import pytest
 import bambu_cloud as cloud
 import studio_bridge
 from studio_service.calibrations import table
+from studio_service.presets import is_preset_question
 
 
 class User(UserMixin):
@@ -257,6 +258,45 @@ def test_table_confirmation_is_exact_and_isolated_per_user_and_nozzle(service,mo
     assert studio(other,"forget",id=groups[0]["id"]).json["groups"]==[]
     assert len(studio(c,"history").json["groups"])==2
     assert len(studio(c,"forget",id=groups[0]["id"]).json["groups"])==1
+
+
+def test_only_the_complete_studio_preset_question_is_accepted():
+    question = ("Do you want to synchronize your personal data from Bambu Cloud? \n"
+                "It contains the following information:\n1. Process presets\n2. Filament presets")
+    assert is_preset_question(question)
+    assert is_preset_question(question + "\n3. Printer presets")
+    assert is_preset_question(question.replace("personal data", "personal\n data"))
+    assert not is_preset_question(question + "\n4. Delete presets")
+    assert not is_preset_question(question.replace("from", "to"))
+    assert not is_preset_question("Synchronization")
+    assert not is_preset_question("Send print job")
+
+
+def test_studio_profile_progress_is_scoped_to_the_session(service, monkeypatch):
+    state = {"status": "profiles"}
+
+    def send(action, owner, view="", payload=b"", length=0, plate="-"):
+        if action in ("probe", "open"):
+            return b""
+        assert view and owner and not payload
+        return json.dumps(state).encode()
+
+    monkeypatch.setattr(studio_bridge, "_send", send)
+    c = client(service)
+    url = "/api/slice/studio/"
+    assert c.post(url + "profiles", json={}, headers=HEAD).status_code == 410
+    view = c.post(url + "open", json={}, headers=HEAD).json["view"]
+    assert c.post(url + "profiles", json={"view": "other"}, headers=HEAD).status_code == 400
+    for action in ("connect", "printers", "profiles", "print"):
+        response = c.post(url + action, json={"view": view}, headers=HEAD)
+        assert response.json == {"ok": True, "status": "profiles"}
+    assert c.post(url + "record", json={"view": view}, headers=HEAD).status_code == 422
+    state["status"] = "ready"
+    assert c.post(url + "profiles", json={"view": view}, headers=HEAD).json["status"] == "ready"
+    state.clear()
+    state["error"] = "profiles"
+    failed = c.post(url + "profiles", json={"view": view}, headers=HEAD)
+    assert failed.status_code == 422 and "spørgsmål om profiler" in failed.json["error"]
 
 
 def test_native_sync_checks_input_and_rechecks_source_before_save(service, monkeypatch):

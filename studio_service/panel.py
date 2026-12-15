@@ -107,9 +107,16 @@ def interact(screen, events, login=None):
 
 
 def studio_action(room, action, args):
-    """Only open views, sign in through Studio and extract calibration data. No job commands."""
+    """Handle Studio login, profile download and navigation. No job commands."""
     screen = room.screen
+    setup = action in ("/connect", "/printers", "/print")
     try:
+        if action == "/profiles":
+            if not PLUGIN.is_file() or navigation.active(screen)[0] == "Login":
+                return {"error": "login"}
+            return {"status": navigation.profile_step(screen)}
+        if setup and PLUGIN.is_file() and navigation.active(screen)[0] in navigation.PROFILE_WINDOWS:
+            return {"status": "profiles"}
         if action == "/connect":
             navigation.sign_in(screen, PLUGIN)
             return {"status": "login"}
@@ -138,6 +145,9 @@ def studio_action(room, action, args):
             navigation.navigate(screen, action[1:].capitalize(), expected)
             return {"status": action[1:]}
     except navigation.NavigationError as exc:
+        # Studio can defer the question until after it has loaded the account.
+        if setup and PLUGIN.is_file() and navigation.active(screen)[0] in navigation.PROFILE_WINDOWS:
+            return {"status": "profiles"}
         if str(exc) == "tip" and action in ("/print", "/connect"):
             return {"status": "tip"}
         return {"error": str(exc)}
@@ -149,7 +159,8 @@ def studio_action(room, action, args):
 def panel_stage(screen):
     """Expose only the next setup step, never a window title or account name."""
     steps = {"Install network plug-in": "install", "Downloading Bambu Network Plug-in": "downloading",
-             "Login": "login", "Flow Dynamics Calibration Result": "calibration"}
+             "Login": "login", "Flow Dynamics Calibration Result": "calibration",
+             **{name: "profiles" for name in navigation.PROFILE_WINDOWS}}
     try:
         active = screen.screen().root.get_full_property(screen.intern_atom("_NET_ACTIVE_WINDOW"), X.AnyPropertyType)
         if active and active.value[0]:
@@ -272,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path in ("/close", "/logout"):
                 room.started = -1e8
                 return self.reply(200)
-            if self.path in ("/calibrations", "/sync", "/connect", "/device", "/calibration", "/print", "/printers"):
+            if self.path in ("/calibrations", "/sync", "/connect", "/profiles", "/device", "/calibration", "/print", "/printers"):
                 if not 0 <= size <= 8192:
                     return self.reply(400)
                 args = json.loads(self.rfile.read(size)) if size else {}

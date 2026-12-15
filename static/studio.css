@@ -48,7 +48,7 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
   box-shadow:0 6px 18px #13171d80; font-size:14px; font-weight:600; pointer-events:none;
   animation:slice-model-loading-drop 580ms both;
 }
-.slice-model-loading-spinner {
+.slice-model-loading-spinner, .cloud-loading::before {
   flex:none; width:15px; height:15px; border:2px solid #718096;
   border-top-color:var(--orange); border-radius:50%;
   animation:slice-model-loading-spin 740ms linear infinite;
@@ -61,7 +61,7 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 }
 @keyframes slice-model-loading-spin {to {transform:rotate(360deg)}}
 @media (prefers-reduced-motion: reduce) {
-  .slice-model-loading,.slice-model-loading-spinner {animation:none}
+  .slice-model-loading,.slice-model-loading-spinner,.cloud-loading::before {animation:none}
 }
 .stage-machine {
   pointer-events:none; position:absolute; left:22px; top:22px; gap:9px;
@@ -128,6 +128,14 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 #cloudPanel label {gap:6px}
 #cloudPanel .input, #cloudPanel .select {width:100%; min-width:0}
 #cloudPanel .btn {flex:none}
+.cloud-picker {position:relative; flex:1; min-width:0}
+.cloud-picker select[aria-busy=true] {opacity:0}
+.cloud-loading:not([hidden]) {
+  position:absolute; inset:0; display:flex; align-items:center; gap:9px; padding:0 12px;
+  font-size:13px; font-weight:550; border:1px solid var(--border); border-radius:8px;
+  background:var(--panel-2); cursor:progress; line-height:1.2;
+}
+.cloud-loading::before {content:""; width:14px; height:14px; border-color:var(--border); border-top-color:var(--orange)}
 #cloudPanel .cloud-controls .btn {flex:1; white-space:normal}
 #cloudPanel>details {border-top:1px solid var(--border); padding-top:12px}
 #cloudPanel details summary {font-weight:620; cursor:pointer}

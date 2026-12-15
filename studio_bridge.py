@@ -97,7 +97,8 @@ def _send(action, owner, view="", payload=b"", length=0, plate="-", headers=None
         data = reply.read(5_000_000)
         if headers is not None:
             stage = reply.getheader("X-Studio-Stage")
-            if stage in ("setup", "install", "downloading", "login", "ready", "calibration", "saved", "print", "tip", "review_closed"):
+            if stage in ("setup", "install", "downloading", "login", "profiles", "ready", "calibration",
+                         "saved", "print", "tip", "review_closed"):
                 headers["X-Studio-Stage"] = stage
             bounds = reply.getheader("X-Studio-Region", "")
             if re.fullmatch(r"[0-9]{1,4}(,[0-9]{1,4}){3}", bounds):
@@ -143,13 +144,17 @@ def _studio_action(owner, view, action, body):
         payload = json.dumps(args).encode()
     raw = _send(action, owner, view, payload, len(payload))
     data = json.loads(raw or b"{}")
-    if isinstance(data, dict) and data.get("status") in ("login", "device", "calibration", "setup", "print", "printers", "tip"):
+    if isinstance(data, dict) and (
+            data.get("status") in ("login", "device", "calibration", "setup", "print", "printers", "tip")
+            or action in ("profiles", "connect", "printers", "print") and data.get("status") == "profiles"
+            or action == "profiles" and data.get("status") == "ready"):
         return data
     if not isinstance(data, dict) or not data.get("results"):
         messages = {
             "plate": "Printvinduet kunne ikke åbnes. Kontrollér pladen i Bambu-panelet.",
             "select": "Kontrollér den valgte printer i Bambu-panelet, og vælg Flow Dynamics.",
             "login": "Log ind via Forbind Bambu først.",
+            "profiles": "Bambus spørgsmål om profiler kunne ikke genkendes. Åbn Bambu-panelet for at fortsætte.",
             "install": "Åbn Bambu-panelet for at afslutte installationen af netværkspluginet.",
             "side": "Den valgte dyse er ikke tilgængelig på printeren.",
             "window": "Afslut den åbne dialog i Bambu-panelet, og prøv igen.",
@@ -264,7 +269,7 @@ def _handle(a, action, body):
         if not data.startswith(b"\xff\xd8"):
             raise PanelError(NOT_RUNNING, 503)
         return Response(data, mimetype="image/jpeg", headers=headers)
-    if action in ("connect", "device", "calibration", "calibrations", "sync", "record", "print", "printers"):
+    if action in ("connect", "profiles", "device", "calibration", "calibrations", "sync", "record", "print", "printers"):
         result = _studio_action(owner, view, "calibrations" if action == "record" else action, body)
         if action == "record":
             return _history(a, action, body, result)
