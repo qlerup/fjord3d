@@ -177,6 +177,7 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
   color:var(--quiet); font:570 12.5px/1.3 var(--font); padding:8px 4px; border-radius:7px;
   background:none; border:1px solid transparent;
 }
+[data-slice-process-tab="experimental"] {grid-column:1/-1}
 .slice-process-tab.active {color:var(--accent); background:white; border-color:var(--border); box-shadow:0 1px 3px #1f32450d}
 .slice-process-tab:hover:not(.active) {background:#fff8; color:var(--text)}
 .slice-process-settings-head {display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; position:sticky; top:0; z-index:2; padding:8px 0; margin:-6px 0; background:#fff}

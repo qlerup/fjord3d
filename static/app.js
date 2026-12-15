@@ -7365,9 +7365,10 @@
     return String(rawValue == null ? "" : rawValue);
   }
 
-  const SLICE_PROCESS_TAB_ORDER = ["quality", "strength", "speed", "support", "others", "registry"];
+  const SLICE_PROCESS_TAB_ORDER = ["quality", "strength", "speed", "support", "others", "registry", "experimental"];
   const SLICE_PROCESS_TAB_LABELS = {
     registry: "Register",
+    experimental: "Eksperimentelle indstillinger",
     quality: "Quality",
     strength: "Strength",
     speed: "Speed",
@@ -8368,6 +8369,8 @@
   function syncSliceProcessSettingsTabUi() {
     if (!els.sliceProcessTabBar) return;
     const active = String(state.sliceProcessSettingsActiveTab || "quality");
+    plateEl("experimentalHint").hidden = active !== "experimental";
+    plateEl("registryHint").hidden = active !== "registry";
     const buttons = Array.from(els.sliceProcessTabBar.querySelectorAll("[data-slice-process-tab]"));
     buttons.forEach((button) => {
       const tab = String(button.getAttribute("data-slice-process-tab") || "").toLowerCase();
@@ -9472,17 +9475,19 @@
         canonicalToKey.set(canonical, key);
       }
     });
-    const keys = activeTab === "registry"
+    const registryView = activeTab === "registry" || activeTab === "experimental";
+    const keys = registryView
       ? rawKeys.filter(k => state.sliceRegistry?.[k])
       : Array.from(canonicalToKey.values()).sort((a, b) => a.localeCompare(b, "da"));
 
     const raftLayersEnabled = isSliceProcessRaftEnabled(base, overrides);
     const categorizedAll = keys.map((key) => {
       const canonical = canonicalSliceProcessKey(key);
-      if (activeTab === "registry") {
+      if (registryView) {
         const spec = state.sliceRegistry[key];
         const label = spec.label || sliceProcessSettingLabel(spec.native);
-        return {key, label, labelLower: label.toLowerCase(), category: {tab: "registry", section: spec.category}};
+        const tab = activeTab === "experimental" && /\bexperimental\b/i.test(label) ? "experimental" : "registry";
+        return {key, label, labelLower: label.toLowerCase(), category: {tab, section: spec.category}};
       }
       let category = sliceProcessSettingCategory(key);
       if (activeTab === "support" && canonical === "top_z_distance" && raftLayersEnabled) {
@@ -9500,7 +9505,7 @@
     const qualityFallbackToAll = activeTab === "quality" && allTabCount === 0 && categorizedAll.length > 0;
     const filtered = categorizedAll.filter((entry) => {
       if (!qualityFallbackToAll && entry.category.tab !== activeTab) return false;
-      if (activeTab !== "registry" && !shouldRenderSliceProcessSettingEntry(entry, base, overrides)) return false;
+      if (!registryView && !shouldRenderSliceProcessSettingEntry(entry, base, overrides)) return false;
       if (!search) return true;
       if (entry.key.toLowerCase().includes(search)) return true;
       if (state.sliceRegistry?.[entry.key]?.native?.includes(search)) return true;
@@ -9549,7 +9554,7 @@
             const kind = state.sliceRegistry?.[key]?.kind || "";
             const valueType = kind.includes("OrPercent") ? "string" : sliceProcessValueInputType(baseValue);
             const canonical = canonicalSliceProcessKey(key);
-            let rowLabel = entry.label;
+            let rowLabel = activeTab === "experimental" ? entry.label.replace(/\s*\(experimental\)/ig,"") : entry.label;
             if (activeTab === "support" && entry.category.section === "Raft" && canonical === "top_z_distance") {
               rowLabel = "Raft contact Z distance";
             }
@@ -18044,6 +18049,16 @@
       });
     }
     if (els.sliceProcessTabBar) {
+      els.sliceProcessTabBar.addEventListener("keydown", event => {
+        if (!["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) return;
+        event.preventDefault();
+        const tabs = SLICE_PROCESS_TAB_ORDER;
+        const index = tabs.indexOf(state.sliceProcessSettingsActiveTab);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length-1 :
+          (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+        setSliceProcessSettingsActiveTab(tabs[next]);
+        els.sliceProcessTabBar.querySelector('[aria-selected="true"]').focus();
+      });
       els.sliceProcessTabBar.addEventListener("click", (event) => {
         const btn = event.target instanceof HTMLElement ? event.target.closest("[data-slice-process-tab]") : null;
         if (!btn) return;

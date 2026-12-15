@@ -1453,12 +1453,15 @@
             <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="support">Support</button>
             <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="others">Øvrige</button>
             <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="registry">Register</button>
+            <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="experimental">Eksperimentelle indstillinger</button>
           </div>
           <div class="slice-process-settings-head">
             <input id="sliceProcessSettingsSearchInput" class="input" type="search" placeholder="Søg i indstillinger" aria-label="Søg i indstillinger">
             <button id="sliceProcessSettingsResetBtn" class="btn" type="button">Nulstil</button>
           </div>
           <div id="sliceProcessSettingsMeta" class="hint">Indlæser process settings...</div>
+          <p id="registryHint" class="hint" hidden>Register viser alle profilens indstillinger. Ændringer gælder også i de andre faner.</p>
+          <p id="experimentalHint" class="hint" hidden>Bambu Studio markerer disse funktioner som eksperimentelle. Kontrollér lagvisningen før print.</p>
           <div id="sliceProcessSettingsList" class="slice-process-settings-list"></div>
           <div class="hint">Dine ændringer gælder for denne slicing. Gem dem som en profil under Opsætning.</div>
           <div id="sliceProcessSettingsStatus" class="status hidden"></div>
