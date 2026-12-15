@@ -4,6 +4,7 @@ Only the paired TLS connection is used. Treat SDP track names as untrusted
 data. Never follow URLs, open UDP sockets, or pass credentials to a player.
 """
 import base64
+from collections import deque
 import hashlib
 import io
 import re
@@ -68,6 +69,8 @@ class Session:
         self.challenge = None
         self.deadline = deadline
         self.buffer = bytearray()
+        self.early = deque()
+        self.stage = "DESCRIBE"
 
     def read(self, length):
         while len(self.buffer) < length:
@@ -84,18 +87,26 @@ class Session:
         return value
 
     def request(self, method, uri, headers):
+        self.stage = method
         for attempt in range(2):
             self.seq += 1
             lines = [f"{method} {uri} RTSP/1.0", f"CSeq: {self.seq}", "User-Agent: Fjord3D", *headers]
             if self.challenge:
                 lines.append("Authorization: " + authorization(self.challenge, self.code, method, uri, self.seq))
             self.socket.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("ascii"))
-            header = bytearray()
+            # Binary interleaved frames can precede the PLAY status line.
+            first = self.read(1)
+            while method == "PLAY" and first == b"$":
+                if len(self.early) >= 32:
+                    raise CameraError("For mange videopakker før kameraets PLAY-svar.")
+                self.early.append(self.interleaved(first))
+                first = self.read(1)
+            header = bytearray(first)
             while not header.endswith(b"\r\n\r\n"):
                 if len(header) > 16384:
                     raise CameraError()
                 header.extend(self.read(1))
-            status, *fields = header.decode("ascii").split("\r\n")
+            status, *fields = header.decode("latin-1").split("\r\n")
             reply = {k.strip().lower(): v.strip() for k, _, v in
                      (f.partition(":") for f in fields if ":" in f)}
             length = int(reply.get("content-length", 0))
@@ -117,7 +128,8 @@ class Session:
 
     def describe(self):
         _, raw = self.request("DESCRIBE", self.uri, ["Accept: application/sdp"])
-        tracks = re.split(r"(?m)^m=", raw.decode("ascii"))
+        self.stage = "SDP"
+        tracks = re.split(r"(?m)^m=", raw.decode("utf-8", errors="replace"))
         for track in tracks[1:]:
             if not track.startswith("video "):
                 continue
@@ -132,9 +144,23 @@ class Session:
                 raise CameraError()
             init = []
             for match in re.finditer(r"sprop-(?:parameter-sets|vps|sps|pps)=([a-zA-Z0-9,=+/]+)", track):
-                init.extend(START + base64.b64decode(v, validate=True) for v in match[1].split(","))
+                for value in match[1].split(","):
+                    if not value:
+                        continue
+                    # Some encoders omit the trailing Base64 padding in SDP.
+                    padded = value + "=" * (-len(value) % 4)
+                    try:
+                        init.append(START + base64.b64decode(padded, validate=True))
+                    except ValueError as exc:
+                        raise CameraError("Ugyldige videoparametre i kameraets SDP-svar.") from exc
             return self.uri + "/" + target, int(fmt[1]), fmt[2].upper() != "H264", b"".join(init)
         raise CameraError()
+
+    def interleaved(self, first):
+        if first != b"$":
+            raise CameraError("Uventet data i kameraets RTP-strøm.")
+        header = self.read(3)
+        return header[0], self.read(int.from_bytes(header[1:], "big"))
 
     def packets(self, target, payload_type):
         headers, _ = self.request("SETUP", target, ["Transport: RTP/AVP/TCP;unicast;interleaved=0-1"])
@@ -143,11 +169,9 @@ class Session:
             raise CameraError()
         self.request("PLAY", self.uri, ["Session: " + sid, "Range: npt=0.000-"])
         while time.monotonic() < self.deadline:
-            header = self.read(4)
-            if header[0] != 36:
-                raise CameraError()
-            packet = self.read(int.from_bytes(header[2:4], "big"))
-            if header[1] or len(packet) < 12 or packet[1] & 127 != payload_type or packet[0] >> 6 != 2:
+            self.stage = "RTP"
+            channel, packet = self.early.popleft() if self.early else self.interleaved(self.read(1))
+            if channel or len(packet) < 12 or packet[1] & 127 != payload_type or packet[0] >> 6 != 2:
                 continue
             pos = 12 + (packet[0] & 15) * 4
             if packet[0] & 16:
@@ -163,6 +187,8 @@ def nal_units(payload, hevc):
     typ = (payload[0] >> 1) & 63 if hevc else payload[0] & 31
     offset = 2 if hevc else 1
     if typ == (49 if hevc else 28):
+        if len(payload) <= offset:
+            raise CameraError("Ufuldstændig videopakke fra kameraet.")
         marker = payload[offset]
         head = b""
         if marker & 128:
@@ -191,39 +217,53 @@ def frames(printer, seconds=48):
     with stream:
         now = time.monotonic()
         session = Session(stream, printer, now + min(9, seconds))
-        target, payload_type, hevc, initial = session.describe()
-        codec = av.CodecContext.create("hevc" if hevc else "h264", "r")
-        codec.thread_count = 1
-        codec.options = {"max_pixels": "9437184"}
-        last = 0
-        pending = 0
-        decode_failed = False
-        for payload in session.packets(target, payload_type):
-            for chunk in nal_units(payload, hevc):
-                pending += len(chunk)
-                if pending > 8 * 1024 * 1024:
-                    raise CameraError()
-                for packet in codec.parse(initial + chunk):
-                    pending = 0
-                    try:
-                        decoded = codec.decode(packet)
-                    except av.error.InvalidDataError as exc:
-                        # Joining a live stream can yield dependent slices before the first keyframe.
-                        if last:
-                            raise CameraError("Videostrømmen kunne ikke afkodes.") from exc
-                        decode_failed = True
+        try:
+            yield from _decode(session, now, seconds)
+        except (CameraError, TimeoutError, ConnectionError):
+            raise
+        except Exception as exc:
+            # Expose only a local stage and exception class, never wire data or credentials.
+            raise CameraError(f"Kamerafejl ved {session.stage} ({type(exc).__name__}).") from exc
+
+
+def _decode(session, now, seconds):
+    target, payload_type, hevc, initial = session.describe()
+    session.stage = "HEVC" if hevc else "H264"
+    codec = av.CodecContext.create("hevc" if hevc else "h264", "r")
+    codec.thread_count = 1
+    codec.options = {"max_pixels": "9437184"}
+    last = 0
+    pending = 0
+    decode_failed = False
+    for payload in session.packets(target, payload_type):
+        session.stage = "NAL"
+        for chunk in nal_units(payload, hevc):
+            pending += len(chunk)
+            if pending > 8 * 1024 * 1024:
+                raise CameraError()
+            session.stage = "DECODE"
+            for packet in codec.parse(initial + chunk):
+                pending = 0
+                try:
+                    decoded = codec.decode(packet)
+                except av.error.InvalidDataError as exc:
+                    # Joining a live stream can yield dependent slices before the first keyframe.
+                    if last:
+                        raise CameraError("Videostrømmen kunne ikke afkodes.") from exc
+                    decode_failed = True
+                    continue
+                for frame in decoded:
+                    current = time.monotonic()
+                    if current - last < 0.16:
                         continue
-                    for frame in decoded:
-                        current = time.monotonic()
-                        if current - last < 0.16:
-                            continue
-                        last = current
-                        session.deadline = now + seconds
-                        if frame.width > 960:
-                            frame = frame.reformat(width=960, height=max(2, round(frame.height * 960 / frame.width)))
-                        image = io.BytesIO()
-                        frame.to_image().save(image, format="JPEG", quality=78)
-                        yield image.getvalue()
-                initial = b""
-        if decode_failed and not last:
-            raise CameraError("Videostrømmen kunne ikke afkodes.")
+                    last = current
+                    session.deadline = now + seconds
+                    session.stage = "JPEG"
+                    if frame.width > 960:
+                        frame = frame.reformat(width=960, height=max(2, round(frame.height * 960 / frame.width)))
+                    image = io.BytesIO()
+                    frame.to_image().save(image, format="JPEG", quality=78)
+                    yield image.getvalue()
+            initial = b""
+    if decode_failed and not last:
+        raise CameraError("Videostrømmen kunne ikke afkodes.")

@@ -241,12 +241,17 @@ def test_camera_pinned_h264_to_jpeg(peer, monkeypatch, midstream, qop):
                 if seq == 2:
                     body = (b"v=0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"
                             b"a=control:rtsps://other.invalid:322/not-followed/trackID=0\r\n")
+                    if not qop:
+                        body = body.replace(b"v=0\r\n", "v=0\r\ns=Værksted\r\n".encode())
                 if seq == 3:
                     assert line.endswith("/trackID=0 RTSP/1.0")
                     assert b"Transport: RTP/AVP/TCP;unicast;interleaved=0-1" in headers
                     extra = "Session: abc;timeout=60\r\n"
                 if seq == 4:
                     assert b"Session: abc" in headers
+                    if midstream:
+                        # Some servers start interleaved RTCP before the PLAY reply.
+                        stream.sendall(b"$\x01\x00\x04\x80\xc8\x00\x00")
                 stream.sendall((f"RTSP/1.0 {status}\r\nCSeq: {seq}\r\n{extra}Content-Length: "
                                 f"{len(body)}\r\n\r\n").encode()+body)
             interleaved = bytearray()
@@ -317,3 +322,31 @@ def test_match_one_publication_including_ack_loss(peer, monkeypatch, kind):
             with pytest.raises(lan.Uncertain if kind == "uncertain" else lan.Refused):
                 lan.control(printer, "stop", dict(state="RUNNING", job="1"), True)
         server.result(timeout=8)
+
+
+def test_camera_sdp_unpadded_parameter_sets(monkeypatch):
+    from bambu_camera import START, Session
+    session = Session(None, dict(host="192.168.10.249", code="LOCALTEST"), 0)
+    body = (b"v=0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"
+            b"a=fmtp:96 packetization-mode=1;sprop-parameter-sets=ZwE,aAI\r\n"
+            b"a=control:track1\r\n")
+    monkeypatch.setattr(session, "request", lambda *args: ({}, body))
+    assert session.describe()[3] == START + b"g\x01" + START + b"h\x02"
+
+
+def test_camera_diagnostics_hide_private_values(peer, monkeypatch):
+    import bambu_camera as camera
+    from contextlib import nullcontext
+
+    _, printer = peer
+    printer["pins"]["322"] = printer["pins"]["8883"]
+    monkeypatch.setattr(lan, "connect", lambda *args: (nullcontext(), None))
+
+    def fail(session):
+        session.stage = "SDP"
+        raise ValueError(printer["code"])
+
+    monkeypatch.setattr(camera.Session, "describe", fail)
+    with pytest.raises(camera.CameraError) as caught:
+        next(camera.frames(printer))
+    assert caught.value.issue == "Kamerafejl ved SDP (ValueError)."
