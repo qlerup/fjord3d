@@ -297,49 +297,49 @@ window.slicePaint = (() => {
   return {apply,display,plan,remap};
 })();
 
-window.bindSlicePaint = function ({canvas,active,open,close,limit,add,change,undo,redo,clear,ready}) {
+window.bindSlicePaint = function ({canvas,active,open,close,limit,add,change,setColor,undo,redo,clear,ready}) {
   const el=id=>document.getElementById(id);
-  const tool=el("paintMode"), color=el("paintColor"), brush=el("paintBrush"), size=el("paintSize");
+  const tool=el("paintMode"), size=el("paintSize");
   const palette=el("paintPalette"), message=el("paintMessage"), slider=el("paintAngle");
-  const radius=el("brushRadius"), whole=el("paintSelection");
-  tool.replaceChildren(...Array.from(brush.options,o=>o.cloneNode(true)));
-  let stroke,down;
+  const whole=el("paintSelection"), tint=el("paintTint");
+  let stroke,down,choice="";
   const report=text=>{ message.hidden=!text;message.textContent=text; };
   function updateTool() {
     const height=tool.value==="height";
     const sized=["brush","sphere","height"].includes(tool.value);
     el("paintAngleRow").hidden=tool.value!=="smart";
-    el("paintSizeRow").hidden=el("paintRadiusRow").hidden=!sized;
+    el("paintSizeRow").hidden=!sized;
     el("paintSizeRow").querySelector("span").textContent=height?"Højde":"Radius";
-    el("paintRadiusRow").querySelector("span").textContent=height?"Højde i mm":"Radius i mm";
     el("paintTip").textContent=height?"Tryk midt i båndet":tool.value==="sphere"?"Alle sider i kuglen":"Træk for at male";
     report("");
   }
   function status(back,forward) {
-    el("paintBack").disabled=el("paintUndo").disabled=!back;
-    el("paintForward").disabled=el("paintRedo").disabled=!forward;
+    el("paintBack").disabled=!back;
+    el("paintForward").disabled=!forward;
   }
   function mark() {
-    for (const b of palette.children) b.setAttribute("aria-pressed",String(b.value===color.value));
+    for (const b of palette.children) {
+      const current=b.value===(choice || "1");
+      b.setAttribute("aria-pressed",String(current));
+      if (current) tint.value=b.dataset.color;
+    }
   }
   function render(rows, fragment) {
-    const selected=color.value;
-    color.replaceChildren();
     palette.replaceChildren();
     for (const [i,row] of rows.entries()) {
       const n=String(i+1), short="F"+n;
       const name=[short,row.profile.split(" @")[0],row.color.toUpperCase()].join(" · ");
-      color.add(new Option(name,n));
       const b=document.createElement("button"),swatch=document.createElement("i");
       b.type="button";b.value=n;b.title=name;
       b.setAttribute("aria-label",name);
+      b.dataset.color=row.color;
       swatch.style.backgroundColor=row.color;
       b.append(swatch,short);
-      b.onclick=()=>{color.value=n;mark();report("");};
+      b.onclick=()=>{choice=n;mark();report("");};
       palette.append(b);
     }
-    color.value=selected && Number(selected)<=rows.length ? selected : rows.length>1 ? "2" : "1";
-    if (rows.length<2) color.value="";
+    if (rows.length<2) choice="";
+    else if (!choice || Number(choice)>rows.length) choice="2";
     mark();
     whole.textContent=fragment?(fragment.startsWith("object-")?"Hele objektet":"Hele delen"):"Hele modellen";
     whole.disabled=tool.disabled=rows.length<2;
@@ -347,11 +347,11 @@ window.bindSlicePaint = function ({canvas,active,open,close,limit,add,change,und
     report(rows.length<2?"Tilføj et filament med + eller vælg en spole i opsætningen.":"");
   }
   function paint(e,first,selection=false) {
-    if (!active() || !ready() || !color.value) return false;
+    if (!active() || !ready() || !choice) return false;
     const mode=selection?"selection":tool.value;
-    const mm=Math.max(.1,Math.min(200,radius.valueAsNumber || 3));
+    const mm=Math.max(.1,Math.min(200,size.valueAsNumber || 3));
     try {
-      const updated=change(e,first,{mode,choice:Number(color.value),angle:slider.valueAsNumber,
+      const updated=change(e,first,{mode,choice:Number(choice),angle:slider.valueAsNumber,
         radius:mm,protect:el("paintProtect").checked});
       if (updated) report("");
       return updated;
@@ -362,27 +362,24 @@ window.bindSlicePaint = function ({canvas,active,open,close,limit,add,change,und
     }
   }
   slider.oninput=()=>{ el("paintDegrees").textContent=slider.value+"°"; };
-  radius.oninput=()=>{size.value=radius.value;};
-  size.oninput=()=>{radius.value=size.value;};
-  tool.onchange=()=>{brush.value=tool.value;updateTool();};
-  brush.onchange=()=>{tool.value=brush.value;updateTool();open();};
-  color.onchange=mark;
-  el("sliceToolPaintBtn").onclick=el("paintStart").onclick=open;
+  tool.onchange=updateTool;
+  tint.oninput=()=>setColor(Number(choice || 1)-1,tint.value);
+  el("sliceToolPaintBtn").onclick=open;
   el("paintFinish").onclick=close;
-  el("paintBack").onclick=el("paintUndo").onclick=()=>{undo();report("");};
-  el("paintForward").onclick=el("paintRedo").onclick=()=>{redo();report("");};
+  el("paintBack").onclick=()=>{undo();report("");};
+  el("paintForward").onclick=()=>{redo();report("");};
   el("paintClear").onclick=()=>{clear();report("");};
   el("paintAdd").onclick=()=>{
     add();
     open();
-    color.value=String(color.options.length);
+    choice=String(palette.children.length);
     mark();
     palette.scrollLeft=palette.scrollWidth;
   };
   whole.onclick=()=>paint(null,true,true);
   canvas.addEventListener("pointerdown",e=>{
     down=null;
-    if (!active() || !ready() || e.button!==0 || !e.isPrimary || !color.value) return;
+    if (!active() || !ready() || e.button!==0 || !e.isPrimary || !choice) return;
     if (!["brush","sphere"].includes(tool.value)) {
       down={x:e.clientX,y:e.clientY,id:e.pointerId};
       return;

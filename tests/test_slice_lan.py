@@ -786,3 +786,29 @@ def test_project_slot_preferences_are_private_and_follow_the_pairing(service):
             assert "source" not in restored[0]["rows"][1]
         db.execute("DELETE FROM lan_connections WHERE owner=1 AND serial=?", (SERIAL,))
         assert not db.execute("SELECT 1 FROM lan_project_spools").fetchone()
+
+
+def test_automatic_printer_identity(service, monkeypatch):
+    c = client(service)
+    serial = "094TEST123"
+    details = dict(serial=serial, host=DETAILS["host"])
+    pins = call(c, "probe", **details)["pins"]
+    tested = call(c, "test", **details, verified=True, pins=pins, code="localTest")
+    assert tested["name"] == tested["model"] == report.H2D
+    paired = call(c, "pair", serial=serial, confirmed=True, token=tested["token"], name=" Gyngehesten ")
+    assert paired["printer"]["name"] == "Gyngehesten"
+    edited = call(c, "test", serial=serial, editing=True, verified=True, pins=pins)
+    assert edited["name"] == "Gyngehesten"
+    payload = dict(gcode_state="IDLE", printer_model="O1D", dev_name="Printer 1", subtask_name="Testjob")
+    monkeypatch.setattr(lan, "exchange", lambda config, command=None: report.status(payload, config["model"]))
+    args = dict(host=DETAILS["host"], pins=pins, verified=True, code="localTest")
+    live = call(c, "test", **args)
+    assert live["model"] == report.H2D and live["name"] == "Printer 1"
+    payload["printer_model"] = "N10"
+    conflict = call(c, "test", serial=serial, editing=True, **args)
+    assert not conflict["checks"]["status"] and "token" not in conflict
+    payload.clear()
+    payload.update(gcode_state="IDLE", subtask_name="Testjob")
+    unknown = call(c, "test", **args)
+    assert unknown["needs_model"] and "token" not in unknown
+    assert call(c, "test", model=report.H3C, **args)["name"] == report.H3C

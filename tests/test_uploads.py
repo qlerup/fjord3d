@@ -109,3 +109,39 @@ def test_share_thumbnails_keep_share_filters(library, monkeypatch):
         conn.commit()
     result = client.post("/api/share/example/thumbnails", json=dict(file_ids=[1, 2, 3, 809, 810]))
     assert result.json["items"] == [dict(id=1, thumb_url="", thumb_status="none")]
+
+
+def test_preview_model_uses_the_same_permissions_as_the_file(library, monkeypatch, tmp_path):
+    preview = tmp_path / "model.glb"
+    preview.write_bytes(b"glTF")
+    generated = []
+
+    def export(row):
+        generated.append(row["id"])
+        return preview
+
+    monkeypatch.setattr(app, "_ensure_preview_glb_for_row", export)
+    path = "/api/file/809/preview_model"
+    assert app.app.test_client().get(path).status_code == 401
+    assert library(3).get(path).status_code == 403
+    assert generated == []
+    with library(1).get(path) as response:
+        assert response.status_code == 200 and response.data == b"glTF"
+    assert generated == [809]
+
+
+def test_preview_migration_only_requeues_ready_3mf(library):
+    app.set_setting("thumb_render_style_version", "9")
+    with closing(app.get_conn()) as conn:
+        conn.execute("UPDATE files SET ext='.3mf',thumb_status='ready',thumb_rel='old.png' WHERE id IN (1,2,3)")
+        conn.execute("UPDATE files SET ext='.stl' WHERE id=2")
+        conn.execute("UPDATE files SET thumb_status='cancelled' WHERE id=3")
+        conn.commit()
+        app.migrate_thumbnail_render_style_if_needed()
+        assert [tuple(row) for row in conn.execute(
+            "SELECT thumb_status,thumb_rel FROM files WHERE id IN (1,2,3) ORDER BY id"
+        )] == [("queued", "old.png"), ("ready", "old.png"), ("cancelled", "old.png")]
+        conn.execute("UPDATE files SET thumb_status='ready' WHERE id=1")
+        conn.commit()
+        app.migrate_thumbnail_render_style_if_needed()
+        assert conn.execute("SELECT thumb_status FROM files WHERE id=1").fetchone()[0] == "ready"

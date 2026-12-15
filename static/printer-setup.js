@@ -43,6 +43,7 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
     el("lanVerifyText").textContent = "";
     el("lanChecks").replaceChildren();
     form.reset();
+    el("lanManual").hidden = true;
     code.value = "";
   }
   box.addEventListener("cancel", e => { if (saving) e.preventDefault(); });
@@ -54,7 +55,7 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
   el("lanCancel").onclick = () => box.close();
 
   function details() {
-    return {name:el("lanName").value.trim(), serial:el("lanId").value.trim().toUpperCase(),
+    return {serial:el("lanId").value.trim().toUpperCase(),
       host:el("lanHost").value.trim().replaceAll(",", "."), model:el("lanModel").value, editing:!!editing};
   }
 
@@ -91,15 +92,14 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
     el("lanReadOnly").hidden = !!previous;
     el("lanTrust").hidden = n !== 3 || !!previous || !pins || !!ticket;
     if (n === 1) {
-      const model = details().model;
+      const model = editing?.model || "Bambu Lab-printer";
       el("lanGuide").textContent = `På skærmen på din ${model}`;
       el("lanFirmware").textContent = model.endsWith("H2D")
         ? "På H2D kan kontakten hedde Developer Mode (only for 3D printing). Begge valg ligger på LAN Only-siden. Rul ned, hvis du ikke ser dem."
         : "Menuen varierer med model og firmware. Se også under Settings → Network → LAN Only. Hvis Developer Mode eller Liveview mangler, så brug testen til at se, hvad printeren tillader. Kameraet er valgfrit.";
     }
     if (n === 4) {
-      const {name, model, serial} = details();
-      el("lanSummary").textContent = `${name} · ${model} · ${serial}`;
+      el("lanSummary").textContent = `${ticket.model} · ${ticket.serial}`;
       const missing = checks.filter(([k]) => ticket.checks[k] === false).map(([,label]) => label);
       el("lanCapabilities").textContent = missing.length ?
         "Status virker. Disse funktioner er endnu ikke tilgængelige – "+missing.join(", ")+"." :
@@ -118,7 +118,7 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
   }
   function valid() {
     const d = details();
-    if (!step && !d.name) return "Giv printeren et navn.";
+    if (step === 3 && !el("lanManual").hidden && !d.model) return "Vælg printermodel, og test igen.";
     if (step === 2) {
       if (!d.host && !editing) return "Angiv printerens lokale IP-adresse.";
       if (!/^[A-Z0-9]{8,32}$/.test(d.serial)) return "Tjek serienummeret på printeren.";
@@ -127,6 +127,8 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
   }
   async function probe() {
     pins = null;
+    el("lanManual").hidden = true;
+    el("lanModel").value = "";
     probeFailed = false;
     verified.checked = false;
     show(3);
@@ -142,7 +144,7 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
         ({"8883":"Status","990":"Filkanal","322":"Kamera"})[k]+" · "+v.match(/.{1,4}/g).join(" ")).join("\n");
       el("lanChanged").hidden = !data.changed;
       el("lanTrust").hidden = false;
-      el("lanVerifyText").textContent = `Jeg har kontrolleret IP og serienummer på printeren ${d.name} (${d.serial}) og godkender certifikaterne.`;
+      el("lanVerifyText").textContent = `Jeg har kontrolleret IP og serienummer på printeren (${d.serial}) og godkender certifikaterne.`;
       renderChecks({contact:true});
       busy(false);
       next.textContent = "Test forbindelse";
@@ -170,9 +172,13 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
       renderChecks(result.checks);
       busy(false);
       if (result.token) {
-        ticket = {serial:d.serial, token:result.token, checks:result.checks};
+        ticket = {serial:d.serial, token:result.token, checks:result.checks, model:result.model};
+        el("lanManual").hidden = true;
+        el("lanName").value = result.name;
+        el("lanName").placeholder = result.name;
         next.textContent = "Næste";
       } else {
+        if (result.needs_model) el("lanManual").hidden = false;
         if (result.reason) problem(result.reason);
         next.textContent = previous ? "Luk" : "Test igen";
         el("lanTrust").hidden = !!previous;
@@ -191,7 +197,7 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
     saving = true;
     back.disabled = el("lanCancel").disabled = true;
     try {
-      const {printer} = await call("pair", {token:ticket.token, serial:ticket.serial, confirmed:true});
+      const {printer} = await call("pair", {token:ticket.token, serial:ticket.serial, name:el("lanName").value.trim(), confirmed:true});
       ticket = null;
       code.value = "";
       box.close();
@@ -227,11 +233,9 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
     reset();
     editing = printer;
     busy(false);
-    el("lanModel").disabled = el("lanId").disabled = !!printer;
+    el("lanId").disabled = !!printer;
     el("lanReuse").hidden = !printer;
-    el("lanName").value = printer?.name || "";
     el("lanId").value = printer?.serial || "";
-    el("lanModel").value = printer?.model || "Bambu Lab H2D";
     box.showModal();
     if (retest) {
       previous = printer;

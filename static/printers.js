@@ -1,5 +1,5 @@
 /* One panel and one status loop per account-owned device, shared by both views. */
-window.initPrinters = function ({file, open, materials, showSetup, uiIcon}) {
+window.initPrinters = function ({file, open, materials, showSetup, pickModels, uiIcon}) {
   const el = id => document.getElementById(id);
   const panel = el("printerPanel"), page = el("tab-printers"), dock = el("printerDock");
   const picker = el("lanSerial"), grid = el("lanCards"), message = el("lanMessage");
@@ -12,7 +12,10 @@ window.initPrinters = function ({file, open, materials, showSetup, uiIcon}) {
   let generation = 0, offer = false, fileId = null, listRequest;
   const visible = () => !document.hidden && (slicer ? workspace : dashboard);
   const devices = () => printers;
-  const label = p => [p.name, p.model?.replace("Bambu Lab ", ""), p.serial].filter(Boolean).join(" · ");
+  const label = p => {
+    const model = p.model?.replace("Bambu Lab ", "");
+    return [p.name, p.name !== p.model && p.name !== model && model, p.serial].filter(Boolean).join(" · ");
+  };
   const spools = window.initSpoolPicker({el, call, note, select, devices, label, materials,
     current:() => selected, loaded:() => listRequest || Promise.resolve(true)});
   function showCard(serial) {
@@ -380,6 +383,14 @@ window.initPrinters = function ({file, open, materials, showSetup, uiIcon}) {
     field("model").textContent = printer.model || "";
     field("identity").textContent = [printer.model, serial].filter(Boolean).join(" · ");
     action("choose").onclick=()=>{select(serial);showCard(serial);};
+    action("slice").onclick=()=>{
+      if (slicer) {
+        if (spools.usePrinter(printer)) showSetup();
+      } else {
+        select(serial);
+        pickModels();
+      }
+    };
     field("notify").checked = printer.notify;
     action("camera").disabled = !printer.camera;
     node.querySelector(".lan-camera-help").hidden = printer.camera || printer.unavailable;
@@ -436,6 +447,11 @@ window.initPrinters = function ({file, open, materials, showSetup, uiIcon}) {
     }
     function syncCard() {
       node.classList.toggle("selected", serial === selected);
+      const slice = action("slice");
+      slice.hidden = printer.unavailable || !printer.model || !pickModels;
+      const title = tr(slicer ? "Brug i slicer" : "Åbn slicer");
+      slice.querySelector("span").textContent=title;
+      slice.setAttribute("aria-label", title+" · "+printer.name);
       overview.sync(card, !node.hidden && (slicer ? workspace : dashboard));
       camera.syncVideo();
       if (pending.has(serial)) {

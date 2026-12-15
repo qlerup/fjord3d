@@ -100,10 +100,6 @@
     if (file.external_cover_url) {
       return `<img src="${esc(file.external_cover_url)}" alt="${esc(displayName || "Link")}" loading="lazy" decoding="async">`;
     }
-    if (file.preview_3d_thumbnail) {
-      const src = String(file.preview_model_url || file.content_url || "");
-      return `<model-viewer src="${esc(src)}" camera-controls interaction-prompt="none" disable-pan></model-viewer>`;
-    }
     if (String(file.mime_type || "").startsWith("image/")) {
       return `<img src="${esc(file.content_url)}" alt="${esc(file.filename)}" loading="lazy">`;
     }
@@ -169,6 +165,7 @@
               <div class="file-name">${esc(displayName)}</div>
               <div class="file-meta">${esc(metaParts.join("  -  "))}</div>
               <div class="file-actions">
+                ${file.is_3d_openable ? `<button class="btn" type="button" data-view-id="${id}">3D</button>` : ""}
                 <a class="btn" href="${esc(file.external_url || file.download_url)}" target="_blank" rel="noopener">${file.external_url ? "Åbn link" : "Download"}</a>
                 ${state.share && state.share.can_delete ? `<button class="btn danger" data-delete-id="${id}">Slet</button>` : ""}
               </div>
@@ -389,8 +386,18 @@
   }
 
   function bindEvents() {
+    const fileById = id => state.files.find(f => f.id === Number(id));
+    const open = window.initModelPreview({
+      modules:window.loadFjordThree, grid:els.shareFileGrid, fileById,
+      formatSize:bytes => Math.ceil(bytes/1024)+" KB", selecting:()=>false, canSlice:()=>false,
+    });
+    els.shareFileGrid.addEventListener("click", event => {
+      const view = event.target.closest("[data-view-id]");
+      if (view) open(fileById(view.dataset.viewId));
+    });
     if (els.shareAuthBtn) {
-      els.shareAuthBtn.addEventListener("click", () => {
+      els.shareAuthBtn.form.addEventListener("submit", event => {
+        event.preventDefault();
         authShare().catch((err) => {
           showStatus(els.shareAuthStatus, err.message || "Kunne ikke godkende adgang", "error");
         });

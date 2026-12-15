@@ -166,6 +166,23 @@
         });
       }
     }
+    return show;
+  };
+
+  window.bindPlateName = ({active,rename}) => {
+    const dialog=$("plateNameDialog"), input=$("plateName");
+    let plate;
+    $("renameWorkPlate").onclick=()=>{
+      plate=active();
+      if (!plate) return;
+      input.value=plate.name;
+      dialog.showModal();
+      input.select();
+    };
+    $("plateNameCancel").onclick=$("plateNameClose").onclick=()=>dialog.close();
+    $("plateNameForm").onsubmit=()=>{
+      if (plate===active()) rename(plate,input.value.trim());
+    };
   };
 
   window.renderSliceTree = ({plates, active, select, choose, selection, remove, uiIcon}) => {
@@ -189,7 +206,7 @@
     }
     for (const [i,plate] of plates.entries()) {
       const current=plate===active;
-      const title=tr("Plade")+" "+(i+1);
+      const title=tr("Plade")+" "+(i+1)+(plate.name ? " · "+plate.name : "");
       const tab=button(String(i+1).padStart(2,"0"),"work-plate",()=>select(plate));
       tab.title=title+" · "+(plate.focus?.file.filename || tr("Tom plade"));
       tab.setAttribute("aria-pressed",String(current));

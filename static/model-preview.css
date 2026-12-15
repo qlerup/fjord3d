@@ -1,0 +1,142 @@
+/* One uncluttered inspection surface, from a file card to a full window. */
+body:has(#modelModal[open]) {overflow:hidden}
+#modelModal {
+  --pad:clamp(14px,2vw,24px);
+  width:min(1200px,94vw); height:min(930px,92dvh); max-width:none; max-height:none;
+  margin:auto; padding:0; border:0; border-radius:18px; overflow:hidden; background:var(--panel);
+  color:var(--text); box-shadow:0 28px 95px #0f172a40; font:500 14px/1.45 var(--font);
+}
+#modelModal[open] {display:grid; grid-template-rows:auto minmax(0,1fr) auto}
+#modelModal::backdrop {background:#0f172979; backdrop-filter:blur(4px)}
+#modelModal [hidden],#modelModal:not(.expanded) #modelExpand svg+svg,#modelModal.expanded #modelExpand svg:first-child {display:none}
+#modelModal.expanded {width:100vw; height:100dvh; border-radius:0}
+.model-head,.model-bottom,.model-options,.model-tools,.model-views,.model-help summary,#modelSourceUnits,#modelInfoBar,#modelInfoBar dt {
+  display:flex; align-items:center;
+}
+.model-head,.model-bottom {padding:15px var(--pad); gap:10px; min-width:0}
+.model-head {border-bottom:1px solid var(--border)}
+.model-emblem {
+  background:var(--tint); color:var(--accent); display:grid; place-items:center;
+  width:42px; height:42px; border-radius:11px; flex:none; margin-right:3px;
+}
+.model-emblem .ui-icon {width:24px; height:24px}
+.model-file {flex:1; min-width:0}
+#modelTitle {font-size:18px; font-weight:710; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; margin:0 0 3px}
+#modelFacts {font-size:12px; color:var(--muted); line-height:1.35; letter-spacing:.01em}
+.model-head .icon-btn {border-color:transparent; color:var(--quiet); box-shadow:none; width:38px; height:38px}
+.model-head .icon-btn .ui-icon {width:20px; height:20px}
+.model-head .icon-btn:hover {background:var(--panel-2); color:var(--text)}
+.model-divider {width:1px; height:24px; background:var(--border); margin-inline:4px; flex:none}
+.model-stage {
+  position:relative; isolation:isolate; overflow:hidden; min-height:0;
+  background:radial-gradient(ellipse at 48% 32%,#fff 0%,#f3f5f8 52%,#e7ebf0 100%);
+  user-select:none; -webkit-user-select:none;
+}
+#threePane,#threeCanvas {position:absolute; inset:0; height:100%; width:100%; display:block}
+#threeCanvas {cursor:grab; touch-action:none; outline-offset:-4px}
+#threeCanvas:active {cursor:grabbing}
+.model-views,.model-tools {
+  position:absolute; gap:2px; padding:4px; border-radius:12px; border:1px solid #dfe3e9;
+  box-shadow:0 2px 6px #20305008; background:var(--panel);
+}
+.model-views {top:var(--pad); left:var(--pad)}
+.model-tools {
+  left:50%; bottom:var(--pad); transform:translateX(-50%); background:var(--ink);
+  box-shadow:0 4px 14px #131c3024; color:white; border:0; padding:5px;
+}
+.model-views button,.model-tools button,.model-help summary {
+  display:flex; align-items:center; justify-content:center; gap:6px; border:0; background:none;
+  border-radius:8px; height:34px; min-width:36px; font-size:13px; font-weight:650; padding:0 12px; color:var(--quiet);
+}
+.model-views .ui-icon {width:16px; height:16px}
+.model-views button:hover,.model-help summary:hover {background:var(--panel-2)}
+.model-views button[aria-pressed=true],#modelCompare[aria-pressed=true] {color:var(--accent-2); background:var(--tint)}
+.model-tools button {width:40px; height:36px; padding:0; color:#f8fafc}
+.model-tools .model-divider {background:#ffffff35; height:21px}
+.model-tools button:hover {background:#ffffff1a}
+.model-tools button[aria-pressed=true] {background:#78351c; color:#ffb595}
+.model-help {position:absolute; left:var(--pad); bottom:calc(var(--pad) + 6px)}
+.model-help summary {padding:0 6px; list-style:none; font-size:12px}
+.model-help summary::-webkit-details-marker {display:none}
+#modelControlHint {
+  width:min(295px,calc(100vw - 42px)); position:absolute; bottom:calc(100% + 10px); left:0; padding:16px;
+  color:var(--quiet); background:white; border:1px solid var(--border); border-radius:12px;
+  box-shadow:var(--shadow); font-size:13px; max-height:calc(100dvh - 220px); overflow:auto;
+}
+#modelControlHint p {margin:7px 0 0}
+#modelControlHint strong {color:var(--text)}
+#modelAxes {position:absolute; top:12px; right:14px; width:90px; height:90px; pointer-events:none; font:700 12px var(--font)}
+.axis-X {color:#c64536}
+.axis-Y {color:#148261}
+.axis-Z {color:#366dcc}
+.model-bottom {justify-content:space-between; border-top:1px solid var(--border); padding-block:17px}
+#modelInfoBar {margin:0; min-width:0; font-variant-numeric:tabular-nums}
+#modelInfoBar div {padding-inline:clamp(18px,2.7vw,46px); min-width:0}
+#modelInfoBar div:first-child {padding-left:0}
+#modelInfoBar div+div {border-left:1px solid var(--border)}
+#modelInfoBar dt {font-size:12px; color:var(--quiet); gap:6px}
+#modelInfoBar dt span {font-weight:780}
+#modelInfoBar dd {margin:2px 0 0; font-size:16px; font-weight:710; letter-spacing:-.03em; overflow-wrap:anywhere}
+.model-options {gap:18px}
+#modelSourceUnits {white-space:nowrap; gap:7px; color:var(--quiet); font-size:13px}
+#modelUnit {width:auto; border:1px solid var(--border); background:white; border-radius:8px; padding:8px 6px; min-height:38px}
+#modelCompare[aria-pressed=true] {border-color:#f1b298}
+#modelCompare[aria-pressed=true] span:first-of-type,#modelCompare[aria-pressed=false] .model-can-size {display:none}
+.model-status {position:absolute; inset:0; display:grid; justify-items:center; align-content:center; gap:14px; color:var(--quiet); padding:20px; text-align:center}
+.model-loader {width:38px; height:38px; border-radius:50%; border:3px solid var(--line); border-top-color:var(--accent); animation:model-loading .8s linear infinite}
+@keyframes model-loading {to {transform:rotate(360deg)}}
+#modelModal[data-state=ready] .model-status,#modelModal[data-state=error] .model-loader,
+#modelModal:not([data-state=ready]) :is(.model-tools,.model-help,.model-views,#modelAxes,.model-bottom,#threeCanvas) {display:none}
+#modelModal:not([data-state=ready]) .model-stage {grid-row:2/4}
+.file-preview>.model-turntable {position:absolute; inset:0; width:100%; height:100%; pointer-events:none; filter:drop-shadow(0 8px 5px #1e324426)}
+.file-preview:has(>.model-turntable)>img {visibility:hidden}
+@media (max-width:900px) {
+  #modelSourceUnits span {display:none}
+  .model-options {gap:8px}
+  #modelInfoBar div {padding-inline:16px}
+}
+@media (max-width:740px), (max-height:520px) {
+  #modelModal {width:100vw; height:100dvh; border-radius:0; --pad:12px}
+  #modelExpand,.model-head .model-divider,.model-help summary span,#modelSlice span {display:none}
+  .model-head {gap:5px; padding-block:max(8px,env(safe-area-inset-top)) 8px}
+  .model-head .icon-btn,#modelSlice {display:grid; width:36px; min-width:36px; min-height:36px; height:36px; padding:0; flex:none}
+  .model-emblem {width:34px; height:34px}
+  .model-emblem .ui-icon {width:19px; height:19px}
+  #modelTitle {font-size:15px}
+  #modelFacts {font-size:11px}
+  #modelAxes {width:68px; height:68px; top:2px; right:4px}
+  .model-views {padding:3px; border-radius:10px}
+  .model-views button {font-size:12px; padding-inline:8px; min-width:32px; gap:4px}
+  .model-bottom {padding-block:11px max(11px,env(safe-area-inset-bottom))}
+  #modelInfoBar dd {font-size:14px}
+  .model-tools button {width:36px}
+  .model-help {left:6px}
+}
+@media (max-width:640px) {
+  .model-bottom {flex-wrap:wrap}
+  #modelInfoBar,.model-options {width:100%; justify-content:space-between}
+  #modelInfoBar div {flex:1; padding-inline:12px}
+  #modelInfoBar div:last-child {padding-right:0}
+  #modelSourceUnits span {display:inline}
+  #modelCompare {margin-left:auto; padding-inline:9px; font-size:13px}
+  #modelControlHint {max-height:calc(100dvh - 280px)}
+}
+@media (max-width:400px) {
+  .model-views button {padding-inline:6px}
+  .model-views svg,.model-emblem {display:none}
+  #modelAxes {width:56px; height:56px}
+  #modelSourceUnits span {display:none}
+  #modelInfoBar div {padding-inline:8px}
+  .model-help summary {padding:0}
+}
+@media (max-height:520px) {
+  .model-bottom {padding-block:6px; flex-wrap:nowrap}
+  .model-head {padding-block:5px}
+  .model-tools {left:auto; right:10px; bottom:9px; transform:none; padding:3px}
+  .model-views {top:8px; left:8px}
+  #modelSourceUnits span,.model-options #modelCompare span {display:none}
+  #modelCompare {min-height:36px}
+  #modelControlHint {max-height:calc(100dvh - 174px)}
+  .model-options {width:auto}
+}
+@media (prefers-reduced-motion:reduce) {.model-loader {animation:none}}

@@ -322,7 +322,8 @@ RUN python3 -c "import urllib.request; urllib.request.urlretrieve('https://regis
     && tar -xzf /tmp/three.tgz --strip-components=1 -C static/vendor/three \
         package/LICENSE package/build/three.module.min.js \
         package/examples/jsm/controls/OrbitControls.js \
-        package/examples/jsm/controls/FlyControls.js package/examples/jsm/loaders/STLLoader.js package/examples/jsm/loaders/OBJLoader.js \
+        package/examples/jsm/loaders/GLTFLoader.js package/examples/jsm/utils/BufferGeometryUtils.js \
+        package/examples/jsm/loaders/STLLoader.js package/examples/jsm/loaders/OBJLoader.js \
     && sed -i "s|from 'three'|from '../../../build/three.module.min.js'|g" static/vendor/three/examples/jsm/*/*.js \
     && rm /tmp/three.tgz
 

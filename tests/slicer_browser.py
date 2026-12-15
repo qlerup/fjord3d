@@ -39,7 +39,8 @@ def simulate(p, command=None):
         else:
             assert command["command"] in ("pause","resume","stop")
         return dict(accepted=True)
-    rack = p["model"].endswith("H3C")
+    rack = p["serial"] in ("RACKTEST", "READYTEST")
+    reported = "H3C" if rack else "H2D"
     tools = [dict(id=i+(16 if rack else 0), type="HH00-0.6" if i and rack else "HS00-0.4",
                   snow=(32 << 8)+i if rack else i<<8, temp=205+i, bind_ams=[32 if rack else i]) for i in [0,1]]
     def tray(n, color):
@@ -47,7 +48,7 @@ def simulate(p, command=None):
     units = ([dict(id=32,humidity_raw=28,info="6",tray=[tray(0,"000000"),tray(1,"000000")])] if rack else [
         dict(id=0,humidity_raw=28,info="1",tray=[tray(0,"1177AA"),tray(1,"FFFFFF")]),
         dict(id=1,humidity_raw=26,info="101",tray=[tray(0,"EE5522")])])
-    data = dict(gcode_state="IDLE" if p["serial"]=="READYTEST" else "RUNNING",
+    data = dict(printer_model=reported, gcode_state="IDLE" if p["serial"]=="READYTEST" else "RUNNING",
                 print_error=0,mc_percent=32,subtask_name="Testjob",layer_num=5,total_layer_num=9,
                 bed_temp=(60 << 16) | 56, chamber_temper=31, ctt=0, mc_remaining_time=76,
                 lights_report=[dict(node="chamber_light",mode=lamps.get(p["serial"],"off"))],cali_version=1,
@@ -291,6 +292,57 @@ def check_library_previews(page):
     assert page.request.get(urljoin(page.url, "/api/files/unseen-summary")).json()["total"] == 0
 
 
+def check_model_viewer(page):
+    """Use one real WebGL context for the rotating card and the full dialog."""
+    stl = page.locator('.file-card[data-file-id="1"] .file-preview')
+    canvas = stl.locator("canvas.model-turntable")
+    stl.hover()
+    expect(canvas).to_be_visible(timeout=12000)
+    first = canvas.screenshot()
+    page.wait_for_timeout(350)
+    assert first != canvas.screenshot()
+    page.mouse.move(2, 2)
+    expect(canvas).to_have_count(0)
+    page.emulate_media(reduced_motion="reduce")
+    stl.hover()
+    page.wait_for_timeout(350)
+    expect(canvas).to_have_count(0)
+    stl.click()
+    dialog = page.locator("#modelModal")
+    expect(dialog).to_have_attribute("data-state", "ready", timeout=12000)
+    expect(page.locator("#modelSizeX")).to_have_text("24 mm")
+    expect(page.locator("#modelSizeY")).to_have_text("18 mm")
+    expect(page.locator("#modelSizeZ")).to_have_text("8 mm")
+    page.select_option("#modelUnit", "10")
+    expect(page.locator("#modelSizeX")).to_have_text("240 mm")
+    for action in ("Wire", "Spin", "Compare"):
+        button = page.locator("#model"+action)
+        button.click()
+        expect(button).to_have_attribute("aria-pressed", "true")
+        button.click()
+    page.click("#modelExpand")
+    expect(page.locator("#modelModal.expanded")).to_be_visible()
+    page.click("#modelExpand")
+    page.click('.model-views [data-view="front"]')
+    expect(dialog.locator('[data-view="front"]')).to_have_attribute("aria-pressed", "true")
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    page.emulate_media(reduced_motion="no-preference")
+    page.locator('.file-card[data-file-id="2"] .file-preview').click()
+    expect(dialog).to_have_attribute("data-state", "ready", timeout=12000)
+    expect(page.locator("#modelSizeX")).to_have_text("16 mm")
+    expect(page.locator("#modelSourceUnits")).to_be_hidden()
+    expect(page.locator("#modelSlice")).to_be_visible()
+    for w,h in ((320,700),(390,844),(844,390),(1520,950)):
+        page.set_viewport_size(dict(width=w,height=h))
+        assert_fit(page, ["#modelModal", ".model-head", ".model-bottom"])
+        for control in ("#modelSlice", "#modelCompare", "#modelFit", "#closeModelModalBtn"):
+            expect(page.locator(control)).to_be_in_viewport(ratio=.99)
+    page.click("#closeModelModalBtn")
+    expect(dialog).to_be_hidden()
+    print("STL and 3MF viewer, dimensions, controls, animation and reduced motion OK", flush=True)
+
+
 def check_app_icons(page):
     manifest_url = urljoin(page.url, page.locator('link[rel="manifest"]').get_attribute("href"))
     response = page.request.get(manifest_url)
@@ -363,6 +415,14 @@ def check_painted_project(page):
     expect(page.locator("#paintBack")).to_be_enabled()
     page.click("#paintBack")
     page.click("#paintForward")
+    page.click("#paintClear")
+    expect(page.locator("#paintCount")).to_have_text("0 malede trekanter")
+    page.click("#paintBack")
+    page.click("#paintFinish")
+    page.click("#renameWorkPlate")
+    page.fill("#plateName", "Stander og låg")
+    page.keyboard.press("Enter")
+    expect(page.locator("#plateLabels span.named")).to_have_text("01 · Stander og låg")
     page.click("#sliceSaveProject")
     page.fill("#saveProjectName", "Min første model")
     with page.expect_response("**/api/slice/projects") as saved:
@@ -387,6 +447,8 @@ def check_painted_project(page):
     page.click("#fileInfoSliceBtn")
     page.wait_for_selector("#sliceSaveProject:enabled")
     expect(page.locator("#geoX")).to_have_value("24")
+    expect(page.locator("#plateLabels span.named")).to_have_text("01 · Stander og låg")
+    expect(page.locator("#plateTree")).to_contain_text("Stander og låg")
     with page.expect_response("**/api/slice/lan/filaments") as inventory:
         page.click("#sliceModalStartBtn")
     assert inventory.value.ok
@@ -538,6 +600,25 @@ def check_stage(page, touch=False, run_slice=True):
     expect(page.locator("#plateLabels span:visible")).to_have_count(3)
     expect(page.locator("#plateTree .tree-native")).to_have_count(6)
     expect(page.locator("#sliceModalStartBtn")).to_be_enabled()
+    def visible_meshes():
+        return page.evaluate("""() => {
+            const {scene,modelGroup,bedMesh,plateGroup}=window.stageProbe;
+            const objects=[];
+            scene.traverseVisible(n=>{if(n.userData.partId) objects.push(n);});
+            return [objects.length, objects.some(n=>n.parent===modelGroup),
+                !!(bedMesh.visible || plateGroup?.visible)];
+        }""")
+    for start, finish in [("#sliceToolCutBtn", "#cutClose"), ("#sliceToolPaintBtn", "#paintFinish")]:
+        page.click(start)
+        expect(page.locator("#plateLabels span:visible")).to_have_count(0)
+        expect(page.locator(".plate-navigator")).to_be_hidden()
+        expect(page.locator("#sliceToolFitBtn")).to_have_attribute("aria-label", "Vis model")
+        page.click("#sliceToolFitBtn")
+        assert visible_meshes() == [1, True, False]
+        page.click(finish)
+        expect(page.locator("#sliceToolFitBtn")).to_have_attribute("aria-label", "Vis plade")
+        expect(page.locator("#plateLabels span:visible")).to_have_count(3)
+        assert visible_meshes() == [3, True, True]
     def stage():
         return page.evaluate("""() => {
             const {camera,scene,canvas,THREE:T}=window.stageProbe;
@@ -769,10 +850,10 @@ def check_workspace(page):
 
 
 def wizard(page, serial, model, wrong=False):
-    page.select_option("#lanModel", "Bambu Lab "+model)
-    page.fill("#lanName","Værksted")
+    expect(page.locator("#lanModel")).to_be_hidden()
+    expect(page.locator("#lanName")).to_be_hidden()
     page.click("#lanNext")
-    expect(page.locator("#lanGuide")).to_contain_text(model)
+    expect(page.locator("#lanGuide")).to_be_visible()
     page.click("#lanNext")
     previous_size = page.viewport_size
     if wrong:
@@ -808,6 +889,8 @@ def wizard(page, serial, model, wrong=False):
         expect(page.locator("#lanChecks")).to_contain_text("Kamera er valgfrit")
     page.click("#lanNext")
     assert_fit(page,["#lanSetup","#lanForm"])
+    expect(page.locator("#lanSummary")).to_contain_text("Bambu Lab "+model)
+    expect(page.locator("#lanName")).to_have_value("Bambu Lab "+model)
     page.click("#lanNext")
     expect(page.locator("#lanSetup")).to_be_hidden()
     expect(page.locator("#lanSerial")).to_have_value(serial)
@@ -972,7 +1055,7 @@ def check_printers(page):
     expect(page.locator("#printerPanel")).to_have_css("color-scheme", css("html", "color-scheme"))
     expect(page.locator("#lanAsk")).to_be_hidden()
     page.click("#lanConnect")
-    page.fill("#lanName","Annuller")
+    expect(page.locator("#lanName")).to_be_hidden()
     page.click("#lanCancel")
     expect(page.locator("#lanAsk")).to_be_hidden()
     page.click("#sliceModalCloseBtn")
@@ -1055,7 +1138,6 @@ def check_printers(page):
     expect(page.locator("#lanChecks")).to_contain_text("2 værdier")
     page.click("#lanNext")
     page.click('[data-do="edit"]')
-    page.fill("#lanName","Værksted 2")
     page.click("#lanNext")
     page.click("#lanNext")
     assert not page.input_value("#lanCode") and not page.input_value("#lanHost")
@@ -1065,6 +1147,7 @@ def check_printers(page):
     page.click("#lanNext")
     expect(page.locator("#lanNext")).to_have_text("Næste")
     page.click("#lanNext")
+    page.fill("#lanName","Værksted 2")
     page.click("#lanNext")
     expect(page.locator('.lan-card [data-field="name"]')).to_have_text("Værksted 2")
     page.click("#lanConnect")
@@ -1108,6 +1191,22 @@ def check_printers(page):
     expect(page.locator(".lan-card .online")).to_have_count(2)
     expect(page.locator("#lanSerial")).to_have_value("READYTEST")
     assert_fit(page,["#printerPanel","#lanCards"])
+    # Selecting a dashboard printer must also choose its physical device and matching profile.
+    page.click(".lan-card.selected [data-do=slice]")
+    page.locator("#pickerList .picker-row").filter(has_text="Test.stl").first.click()
+    page.click("#pickerOpen")
+    page.wait_for_selector("#sliceModalStartBtn:enabled")
+    expect(page.locator("#spoolPrinter")).to_have_value("READYTEST")
+    expect(page.locator("#slicePrinterSelect option:checked")).to_have_text("Bambu Lab H3C")
+    page.click('[data-workspace="printer"]')
+    page.select_option("#lanSerial","TESTPRINTER")
+    page.click(".lan-card.selected [data-do=slice]")
+    expect(page.locator("#spoolPrinter")).to_have_value("TESTPRINTER")
+    expect(page.locator("#slicePrinterSelect option:checked")).to_have_text("Bambu Lab H2D")
+    expect(page.locator("#sliceModalFileName")).to_have_text("Test.stl")
+    page.select_option("#spoolPrinter","READYTEST")
+    page.click("#sliceModalCloseBtn")
+    expect(page.locator("#tab-printers")).to_be_visible()
     page.click('[data-tab="files"]')
     page.set_viewport_size(dict(width=390, height=844))
     reopen()
@@ -1131,6 +1230,11 @@ def verify(url, login):
             (url + "/", "blob:" + url + "/")) else route.abort())
         errors = []
         page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.on("console", lambda msg: errors.append(msg.text) if "Multiple instances of Three.js" in msg.text else None)
+        page.add_init_script("""window.policyViolations = [];
+            document.addEventListener("securitypolicyviolation", event => {
+                window.policyViolations.push([event.effectiveDirective, event.blockedURI]);
+            });""")
         page.on("dialog", lambda d: d.accept("QA") if d.type=="prompt" else d.accept())
         page.clock.install()
         requests = []
@@ -1171,7 +1275,17 @@ def verify(url, login):
         page.click('[data-library-view="list"]')
         expect(page.locator("#fileGrid")).to_have_class("file-grid library-list")
         page.click('[data-library-view="grid"]')
+        check_model_viewer(page)
+        expect(page.locator('#sidebarNav [data-tab="printers"] + #openSlicerPicker')).to_be_visible()
+        expect(page.locator('.mapper-current-actions #openSlicerPicker')).to_have_count(0)
+        page.click("#openSlicerPicker")
+        expect(page.locator("#slicePicker")).to_be_visible()
+        page.click("#pickerClose")
         page.set_viewport_size(dict(width=390, height=844))
+        page.click('[data-mobile-action="navigate"]')
+        page.click("#openSlicerPicker")
+        expect(page.locator("#slicePicker")).to_be_visible()
+        page.click("#pickerClose")
         page.locator('[data-file-id="1"][data-action="open-info"]').click()
         page.click("#fileInfoSliceBtn")
         check_printers(page)
@@ -1267,15 +1381,27 @@ def verify(url, login):
         page.uncheck("#useObjects")
         page.click("#objectBox summary")
         page.click('[data-workspace="setup"]')
-        page.select_option("#plateMode", "paint")
-        page.select_option("#paintBrush", "fill")
+        page.click("#sliceToolPaintBtn")
+        expect(page.locator("#setup-workspace [id^=paint]")).to_have_count(0)
+        primary_color = page.locator("#plateFirstColor input").input_value()
+        second_color = page.locator("#paintTint").input_value()
+        page.locator("#paintTint").fill("#334455")
+        expect(page.locator('#plateRows input[type="color"]').first).to_have_value("#334455")
+        page.locator("#paintPalette button").first.click()
+        page.locator("#paintTint").fill("#112233")
+        expect(page.locator('#plateFirstColor input')).to_have_value("#112233")
+        page.locator("#paintTint").fill(primary_color)
+        page.locator("#paintPalette button").nth(1).click()
+        expect(page.locator("#paintTint")).to_have_value("#334455")
+        page.locator("#paintTint").fill(second_color)
+        page.select_option("#paintMode", "fill")
         page.click("#slicePreviewCanvas")
         expect(page.locator("#paintCount")).to_contain_text("12 malede")
-        page.click("#paintUndo")
-        page.select_option("#paintBrush", "brush")
+        page.click("#paintBack")
+        page.select_option("#paintMode", "brush")
         page.click("#slicePreviewCanvas")
-        page.click("#paintUndo")
-        page.select_option("#paintBrush", "plane")
+        page.click("#paintBack")
+        page.select_option("#paintMode", "plane")
         page.click("#slicePreviewCanvas")
         expect(page.locator("#paintCount")).to_contain_text("2 malede")
         requests.clear()
@@ -1383,6 +1509,8 @@ def verify(url, login):
         check_ring(page)
         page.click("#sliceModalCloseBtn")
         check_painted_project(page)
+        violations = page.evaluate("window.policyViolations")
+        assert violations == [], violations
         assert not errors, errors
         browser.close()
 

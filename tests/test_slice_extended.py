@@ -162,7 +162,8 @@ def test_solid_and_sparse_infill_survive_3mf_import(tmp_path):
     assert roles["sparse_infill_filament"] == roles["solid_infill_filament"] == 2
 
 
-def test_3mf_without_embedded_image_renders_first_populated_plate(tmp_path, monkeypatch):
+@pytest.mark.parametrize("embedded", [False, True])
+def test_3mf_renders_first_populated_plate_even_with_dark_preview(tmp_path, monkeypatch, embedded):
     import app
     from PIL import Image
 
@@ -171,6 +172,10 @@ def test_3mf_without_embedded_image_renders_first_populated_plate(tmp_path, monk
     with zipfile.ZipFile(source, "a") as z:
         z.writestr("Metadata/model_settings.config", """<config><plate/><plate><model_instance>
             <metadata key="object_id" value="1"/></model_instance></plate></config>""")
+        if embedded:
+            dark = io.BytesIO()
+            Image.new("RGB", (170, 170), "#101720").save(dark, "PNG")
+            z.writestr("Metadata/thumbnail.png", dark.getvalue())
     # Explicit plate selection when slicing must still reject the empty plate.
     with pytest.raises(ValueError, match="printbare"):
         slice_geometry.project_mesh(source, plate=1)
@@ -184,7 +189,25 @@ def test_3mf_without_embedded_image_renders_first_populated_plate(tmp_path, monk
         with Image.open(app.THUMBS_DIR / rel) as image:
             assert image.format == "PNG" and image.getbbox()
             assert image.width == image.height and image.width > 90
+            assert image.convert("RGBA").getpixel((0, 0))[3] == 0
+            assert image.convert("RGBA").getpixel((image.width//2, image.height//2))[3] > 0
     assert app._ensure_preview_glb_for_row(row).read_bytes().startswith(b"glTF")
+
+
+def test_3mf_image_only_fallback_keeps_transparent_margins(tmp_path):
+    import app
+    from PIL import Image
+
+    source = tmp_path / "sliced.3mf"
+    preview = io.BytesIO()
+    Image.new("RGBA", (150, 90), "#428fbf").save(preview, "PNG")
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr("Metadata/thumbnail.png", preview.getvalue())
+    output = tmp_path / "fallback.png"
+    assert app._write_3mf_embedded_thumbnail(source, output, size_px=120)
+    with Image.open(output) as image:
+        assert image.getpixel((0, 0))[3] == 0
+        assert image.getpixel((60, 60)) == (66, 143, 191, 255)
 
 
 def test_independent_3mf_component_under_a_transformed_parent(tmp_path):

@@ -210,6 +210,7 @@ window.initSliceCut = ({api,uiIcon,preview,bounds,render,dispose,open,selected,i
     const hide=card.classList.toggle("minimized");
     $("cutCollapse").textContent=hide ? "Vis felter" : "Skjul felter";
     $("cutCollapse").setAttribute("aria-expanded",String(!hide));
+    view?.stage.fit("model");
   };
   $("cutClose").onclick=$("cutCancel").onclick=close;
   $("cutApply").onclick=async()=>{

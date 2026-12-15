@@ -2,13 +2,13 @@
 
 ## Første test uden at starte et print
 
-1. Log på Fjord3D via HTTPS med din administratorkonto. Vælg **Printere → Forbind printer**. Du kan også vælge **Printer** i sliceren. Vælg printerens model og giv den et navn.
+1. Log på Fjord3D via HTTPS med din administratorkonto. Vælg **Printere → Forbind printer**. Du kan også vælge **Printer** i sliceren.
 2. Stå ved den ledige printer. Åbn **⚙ Settings → LAN Only**, slå **LAN Only** til og bekræft på skærmen. Det afbryder Bambu Cloud og Handy. Bambu Studio på en pc på samme netværk kan fortsat forbinde lokalt.
 3. Rul ned på samme side. **Developer Mode (only for 3D printing)** tillader lokal styring, hvor firmwaren understøtter det. Læs beskeden på printeren og brug kun denne mulighed på et betroet netværk. **LAN Only Liveview** er valgfrit og skal være slået til for at se video.
 4. Brug **IP** og den aktuelle **Access Code** fra LAN Only. Se også under **Network**. Find printerens **SN** under **Settings → Device → Serial Number**, **Device and Serial Number** eller **Device Info**, afhængigt af firmware. Du kan også bruge printerens mærkat. Brug serienummeret for selve printeren.
 5. Sammenhold IP og serienummer med displayet. **Tjek certifikat** viser serverens første aflæsning af de digitale fingeraftryk. Godkend kun på et netværk, du har tillid til. Ved en uventet ændring skal du afbryde og kontrollere adressen og printeren.
 6. Vælg **Test forbindelse**. Testen læser status, prøver at modtage ét kamerabillede og beder om de gemte Flow Dynamics-værdier. Filkanalen kontrolleres med en TLS-forbindelse. Testen overfører ingen printfil og kan derfor ikke afgøre, om firmwaren tillader overførsel og printstart.
-7. Vælg **Næste → Gem forbindelse**. Kontrollér navn, serienummer, temperaturer og AMS på kortet. Åbn **Livekamera** og **Hent K-værdier**. Sammenlign venstre og højre dyse med Bambu Studio. Du kan lukke tabellen uden at gemme noget.
+7. Vælg **Næste**. Fjord3D finder modellen ud fra serienummeret eller printerens svar. Hvis ingen af delene identificerer modellen, kan du vælge den manuelt og teste igen. Fjord3D foreslår printerens navn, hvis den oplyser det, og ellers modelnavnet. Du kan rette navnet inden **Gem forbindelse** eller senere via **Redigér**. Kontrollér navn, serienummer, temperaturer og AMS på kortet. Åbn **Livekamera** og **Hent K-værdier**. Sammenlign venstre og højre dyse med Bambu Studio. Du kan lukke tabellen uden at gemme noget.
 
 På pc'en kan du gå til **Device** i Bambu Studio, vælge printeren under **Other Devices** eller **LAN** og indtaste den samme LAN-kode. Når du er væk hjemmefra, logger du på Fjord3D som normalt. Printeren skal kun være tilgængelig fra lokalnettet.
 
@@ -24,6 +24,12 @@ På pc'en kan du gå til **Device** i Bambu Studio, vælge printeren under **Oth
 - Under **Filament** viser et flueben og en orange ramme, hvilke spoler printeren har ført frem til en dyse. Dysens navn står under spolen, når printeren oplyser det. Procenttallet viser, hvor meget der er tilbage på spolen. Et spørgsmålstegn betyder, at restmængden er ukendt. Tryk på en spole for flere oplysninger.
 - **Tom** betyder, at printeren har meldt pladsen tom. **Ukendt** betyder, at materialet mangler i svaret. På H3C vises lige og ulige pladser i to rækker. En ekstern spole vises som **EXT**.
 - Hvis printeren også er valgt til slicing, kan du fra en spoles detaljer vælge **Vis i opsætning**. Du vælger selv, om spolen skal bruges til modellen. **Filamentbibliotek** åbner dine profiler.
+
+## Åbn sliceren
+
+Vælg **Slicer** lige under **Printere** i menuen, eller vælg **Åbn slicer** på et printerkort. Vælg en lokal fil eller en model i biblioteket. Tjek printer og dyse under **Opsætning**. Hvis du allerede har sliceren åben, kan du vælge **Printer → Brug i slicer** på den ønskede printer. Du kan fortsat vælge en profil uden at forbinde en printer.
+
+Brug blyanten ved pladenummeret til at navngive den aktive plade. Navnet vises over pladen og følger med, når du gemmer projektet som 3MF. **Skær** og **Farvelæg** viser kun den valgte model, så du også kan se undersiden. Maleværktøjer, farvevalg, fortryd, gentag og **Ryd maling** findes i topmenuen.
 
 ## Vælg spoler og dyser
 

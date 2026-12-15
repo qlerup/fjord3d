@@ -19,7 +19,7 @@ from flask_login import login_required, current_user
 import bambu_camera as camera
 import bambu_lan as lan
 import bambu_report
-from bambu_report import DUAL, MODELS, stock_names, verify_model
+from bambu_report import DUAL, MODELS, stock_names, studio_models, verify_model
 import printer_filaments as filaments
 import printer_store as store
 
@@ -121,6 +121,14 @@ def diagnostics(config):
         return dict(checks=checks, reason="Ingen kontakt. Kontrollér IP og LAN Only på printeren.")
     if not checks["status"]:
         return dict(checks=checks, reason="Mangler printerstatus. Kontrollér serienummer og Developer Mode.")
+    if not config["model"]:
+        detected = report.get("printer_model", "")
+        if detected not in MODELS:
+            checks["status"] = False
+            if detected.startswith("Bambu Lab "):
+                return dict(checks=checks, reason="Printermodellen understøttes ikke.")
+            return dict(checks=checks, needs_model=True, reason="Vælg printermodel, og test igen.")
+        config["model"] = detected
     with ThreadPoolExecutor(max_workers=1) as pool:
         frame = pool.submit(probe_camera, config)
         try:
@@ -134,11 +142,15 @@ def diagnostics(config):
 
 
 def setup(db, owner, serial, action, data):
+    name = data.get("name", "")
+    if not isinstance(name, str) or not name.isprintable() or len(name.strip()) > 60:
+        raise ValueError("Brug et printernavn på højst 60 tegn.")
+    name = name.strip()
     if action == "pair":
         if data.get("confirmed") is not True:
             raise ValueError("Bekræft forbindelsen, før den gemmes.")
         with dispatching(db, serial):
-            return dict(printer=store.pair(db, owner, serial, data.get("token")))
+            return dict(printer=store.pair(db, owner, serial, data.get("token"), name))
     if action == "discard":
         db.execute("DELETE FROM lan_tickets WHERE owner=? AND serial=? AND action='pair' AND token=?",
                    (owner, serial, str(data.get("token"))))
@@ -150,11 +162,11 @@ def setup(db, owner, serial, action, data):
     elif db.execute("SELECT 1 FROM lan_connections WHERE owner=? AND serial=?", (owner, serial)).fetchone():
         raise ValueError("Serienummeret er allerede tilsluttet. Vælg Redigér på printeren.")
     host = lan.address(data.get("host") or (previous and previous["host"]))
-    model = data.get("model")
-    name = data.get("name")
-    if model not in MODELS or not isinstance(name, str) or not name.isprintable() or not 1 <= len(name.strip()) <= 60:
-        raise ValueError("Vælg en printermodel, og giv printeren et navn på højst 60 tegn.")
-    verify_model(serial, model)
+    model = previous["model"] if previous else data.get("model") or studio_models()[0].get(serial[:3], "")
+    if model:
+        verify_model(serial, model)
+    if previous and not name:
+        name = previous["name"]
     if action == "probe":
         pins = lan.certificates(host)
         if not pins.get("8883"):
@@ -171,7 +183,7 @@ def setup(db, owner, serial, action, data):
         code = previous["code"]
     if not isinstance(code, str) or not re.fullmatch("[A-Za-z0-9]{6,32}", code):
         raise ValueError("Indtast den aktuelle LAN-kode. Ved ændret IP eller certifikat skal den indtastes igen.")
-    config = dict(serial=serial, host=host, model=model, name=name.strip(), code=code, pins=pins)
+    config = dict(serial=serial, host=host, model=model, name=name, code=code, pins=pins)
     # Verify optional channel pins as well. A failing camera cannot block MQTT.
     current = lan.certificates(host)
     if current.get("8883") != pins["8883"]:
@@ -179,6 +191,8 @@ def setup(db, owner, serial, action, data):
     config["pins"] = {k: v for k, v in pins.items() if current.get(k) == v}
     result = diagnostics(config)
     if result["checks"]["status"]:
+        config["name"] = name or result["status"].get("printer_name") or config["model"]
+        result.update(name=config["name"], model=config["model"])
         result["token"] = store.issue(db, owner, serial, "pair", config, 600)
     return result
 

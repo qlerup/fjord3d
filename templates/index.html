@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='filaments.css', v=app_build) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='printers.css', v=app_build) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='printer-overview.css', v=app_build) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='model-preview.css', v=app_build) }}">
 {% endblock %}
 {% block body %}
 <div id="bootstrap" class="hidden"
@@ -25,6 +26,10 @@
       <div class="nav-heading">Værksted</div>
       <button class="nav-item active" data-tab="files">{{ icon("library") }}<span>Bibliotek</span></button>
       <button class="nav-item admin-only" data-tab="printers">{{ icon("printer3d") }}<span>Printere</span></button>
+      {% if current_user.is_admin %}
+      <button type="button" class="nav-item admin-only" id="openSlicerPicker" aria-haspopup="dialog" aria-controls="slicePicker"
+              {% if slicing_disabled == "1" %}disabled title="Slice slået fra"{% endif %}>{{ icon("layers") }}<span>Slicer</span></button>
+      {% endif %}
       <button class="nav-item nav-item-with-count" data-tab="print-ready">
         {{ icon("printer") }}<span class="nav-item-label">Klar til print</span>
         <span id="printReadyNavBadge" class="nav-count-badge hidden" aria-label="Aktive projekter">0</span>
@@ -99,9 +104,6 @@
             <p class="hint" id="libraryMeta"></p>
           </div>
           <div class="mapper-current-actions">
-            {% if current_user.is_admin %}
-            <button type="button" class="btn" id="openSlicerPicker" title="Indlæs model i sliceren" aria-label="Indlæs model i sliceren">{{ icon("layers") }}<span>Slicer</span></button>
-            {% endif %}
             <span id="mapperSelectSummary" class="mapper-select-summary hidden" aria-live="polite"></span>
             <button id="mapperDesktopUploadBtn" class="btn primary mapper-desktop-upload-btn" type="button">{{ icon("upload") }} Upload</button>
             <button id="mapperAddLinkBtn" class="btn" type="button" title="Tilføj link" aria-label="Tilføj link">{{ icon("link") }} <span>Tilføj link</span></button>
@@ -405,7 +407,7 @@
       </div>
 
       <div id="settings-panel-sms" class="settings-subpanel hidden">
-        <div class="panel">
+        <form class="panel" id="smsForm" method="post" autocomplete="off">
           <h3>SMS Gateway (GatewayAPI)</h3>
           <p class="hint">Aktivér/deaktivér SMS globalt, og gem token + afsendernavn.</p>
           <p class="hint">Sæt <code>SMS_TOKEN_ENCRYPTION_KEY</code> i miljøet for krypteret lagring af token.</p>
@@ -420,7 +422,7 @@
             </div>
             <div>
               <label for="smsGatewayTokenInput">Gateway token</label>
-              <input id="smsGatewayTokenInput" class="input" type="password" placeholder="Indsæt token">
+              <input id="smsGatewayTokenInput" class="input" type="password" autocomplete="off" placeholder="Indsæt token">
               <p class="hint">Når token er gemt, vises kun de første tegn. Klik i feltet for at skrive en ny.</p>
             </div>
             <div>
@@ -432,10 +434,10 @@
           <div class="toolbar end">
             <button id="smsResetTokenBtn" class="btn danger" type="button">Nulstil token</button>
             <button id="smsTestBtn" class="btn" type="button">Send test-SMS</button>
-            <button id="smsSaveBtn" class="btn primary" type="button">Gem SMS</button>
+            <button id="smsSaveBtn" class="btn primary" type="submit">Gem SMS</button>
           </div>
           <div id="smsStatus" class="status hidden"></div>
-        </div>
+        </form>
       </div>
 
       <div id="settings-panel-logs" class="settings-subpanel hidden">
@@ -657,6 +659,7 @@
   <div class="modal-backdrop"></div>
   <div class="modal-card profile-modal-card">
     <form id="profilePasswordForm">
+      <input type="text" name="username" autocomplete="username" value="{{ username }}" hidden>
       <div class="profile-modal-head">
         <h3>Profil</h3>
         <div class="hint">Bruger: <strong>{{ username }}</strong></div>
@@ -1007,7 +1010,7 @@
 
 <div id="shareModal" class="modal hidden">
   <div class="modal-backdrop"></div>
-  <div class="modal-card share-modal-card">
+  <form class="modal-card share-modal-card" method="post" id="createShareForm">
     <div class="toolbar">
       <h3>Opret deling</h3>
       <button id="shareModalCloseBtn" class="btn" type="button">Luk</button>
@@ -1053,19 +1056,19 @@
 
     <div id="sharePasswordWrap" class="hidden">
       <label for="sharePasswordInput">Kode</label>
-      <input id="sharePasswordInput" class="input" type="password" placeholder="Mindst 4 tegn">
+      <input id="sharePasswordInput" class="input" type="password" autocomplete="new-password" placeholder="Mindst 4 tegn">
     </div>
 
     <div class="toolbar">
       <button id="shareModalCancelBtn" class="btn" type="button">Annuller</button>
-      <button id="createShareBtn" class="btn primary" type="button">Opret deling</button>
+      <button id="createShareBtn" class="btn primary" type="submit">Opret deling</button>
     </div>
     <div id="shareCreateStatus" class="status hidden"></div>
     <div id="shareResultWrap" class="toolbar hidden">
       <input id="shareResultLink" class="input" type="text" readonly>
       <button id="copyShareLinkBtn" class="btn" type="button">Kopier</button>
     </div>
-  </div>
+  </form>
 </div>
 
 <div id="trackingAssignModal" class="modal hidden">
@@ -1197,6 +1200,21 @@
 </dialog>
 {% include 'slice-workspace.html' %}
 {% include 'printer-dialogs.html' %}
+
+<dialog id="plateNameDialog" class="lan-modal" aria-labelledby="plateNameTitle">
+  <header>
+    <h2 id="plateNameTitle">{{ icon("layers") }} Navngiv plade</h2>
+    <button id="plateNameClose" class="icon-btn" type="button" aria-label="Luk">{{ icon("x") }}</button>
+  </header>
+  <form method="dialog" class="lan-body" id="plateNameForm">
+    <label>Pladenavn<input type="text" class="input" id="plateName" maxlength="60" autocomplete="off" autofocus></label>
+    <small>Lad feltet stå tomt for at fjerne navnet.</small>
+  </form>
+  <footer>
+    <button type="button" class="btn" id="plateNameCancel">Annuller</button>
+    <button type="submit" class="btn primary" form="plateNameForm">Gem</button>
+  </footer>
+</dialog>
 
 <dialog id="saveProjectDialog" class="lan-modal" aria-labelledby="saveProjectTitle">
   <header>
@@ -1370,29 +1388,10 @@
                 <select class="select" id="plateMode">
                   <option value="roles">På samme model</option>
                   <option value="objects">Ét objekt pr. filament</option>
-                  <option value="paint">Mal på modellen</option>
+                  <option value="paint" hidden>Modellens farver</option>
                 </select>
               </label>
               <div id="plateRoles"></div>
-              <div id="paintTools" class="hidden">
-                <label>Mal med <select class="select" id="paintColor"></select></label>
-                <label>Pensel <select class="select" id="paintBrush">
-                  <option value="smart">Smart spand</option>
-                  <option value="face">Trekant</option>
-                  <option value="brush">Rund pensel</option>
-                  <option value="sphere">Kugle</option>
-                  <option value="height">Højdeinterval</option>
-                  <option value="fill">Udfyld samme farve</option>
-                  <option value="plane">Plan flade</option>
-                  <option value="part">Sammenhængende del</option>
-                </select></label>
-                <label id="paintRadiusRow"><span>Radius i mm</span> <input id="brushRadius" type="number" min="0.1" max="200" value="3" step="0.5"></label>
-                <button class="btn small" id="paintStart" type="button">{{ icon("paint") }} Mal</button>
-                <button class="btn small" id="paintUndo" type="button">Fortryd</button>
-                <button class="btn small" id="paintRedo" type="button">Gentag</button>
-                <button class="btn small" id="paintClear" type="button">Ryd maling</button>
-                <span id="paintCount" class="hint"></span>
-              </div>
               <div class="hint" id="plateHelp"></div>
               <details id="manualAmsPlan"><summary>AMS-plan</summary>
                 <div id="amsSlots"></div>
@@ -1482,6 +1481,7 @@
           <div class="slice-preview-canvas-wrap">
             <div class="plate-navigator">
               <nav id="workPlates" aria-label="Printplader"></nav>
+              <button type="button" id="renameWorkPlate" title="Navngiv plade" aria-label="Navngiv plade">{{ icon("pencil") }}</button>
               <button type="button" id="addWorkPlate" title="Tilføj plade" aria-label="Tilføj plade">{{ icon("plus") }}</button>
               <button type="button" id="allWorkPlates" title="Vis alle plader" aria-label="Vis alle plader" hidden>{{ icon("library") }}</button>
             </div>
@@ -1489,7 +1489,7 @@
             <div id="sliceDropOverlay" class="hidden">{{ icon("upload") }}<strong>Slip modeller her</strong><small id="sliceDropDest"></small></div>
             <div class="stage-machine"><span class="stage-plate" id="stagePlate">01</span><span id="stageMachine"></span></div>
             <canvas id="slicePreviewCanvas" class="slice-preview-canvas" aria-label="Printplade preview"></canvas>
-            <div id="plateLabels" aria-hidden="true"></div>
+            <div id="plateLabels" data-i18n-ignore aria-hidden="true"></div>
             <svg id="stageGizmo" aria-hidden="true"></svg>
             <div id="sliceModelLoading" class="slice-model-loading hidden" role="status">
               <span class="slice-model-loading-spinner" aria-hidden="true"></span>
@@ -1705,36 +1705,7 @@
   </div>
 </div>
 
-<div id="modelModal" class="modal hidden">
-  <div class="modal-backdrop"></div>
-  <div class="modal-card modal-wide">
-    <div class="toolbar">
-      <h3 id="modelTitle">3D visning</h3>
-      <button id="closeModelModalBtn" class="btn">Luk</button>
-    </div>
-    <div id="modelViewerPane" class="viewer-pane">
-      <model-viewer id="modelViewer" camera-controls auto-rotate disable-pan interaction-prompt="none" shadow-intensity="1"></model-viewer>
-    </div>
-    <div id="threePane" class="viewer-pane hidden">
-      <canvas id="threeCanvas"></canvas>
-    </div>
-    <div id="modelInfoBar" class="model-info-bar" aria-live="polite">
-      <div class="model-info-item" role="status">
-        <div class="model-info-label">Kontrol</div>
-        <div id="modelControlHint" class="model-info-value">Træk for rotation, scroll for zoom</div>
-      </div>
-      <div class="model-info-item" role="status">
-        <div class="model-info-label">Højde</div>
-        <div id="modelHeightHint" class="model-info-value">Måler...</div>
-      </div>
-      <div class="model-info-item" role="status">
-        <div class="model-info-label">Skala</div>
-        <div id="modelScaleHint" class="model-info-value">Dåse 122x66 mm</div>
-      </div>
-    </div>
-    <div id="modelHint" class="hint hidden"></div>
-  </div>
-</div>
+{% include "model-preview.html" %}
 
 {# Role-neutral walkthrough. The mandatory reading periods match the previous guides. #}
 {% set chapters = [
@@ -1867,7 +1838,6 @@
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='vendor/tus.min.js', v=app_build) if local_tus else 'https://cdn.jsdelivr.net/npm/tus-js-client@4.2.3/dist/tus.min.js' }}" crossorigin="anonymous"></script>
-<script type="module" src="https://unpkg.com/@google/model-viewer@4.3.1/dist/model-viewer.min.js" integrity="sha384-cprcVQt7wbUl0xngF3PGP6yBB7n4/t+4AoAMG9biiMCGFiWOdzUH10Ie2COTqFNW" crossorigin="anonymous"></script>
 <script src="{{ url_for('static', filename='filaments.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-workspace.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-paint.js', v=app_build) }}"></script>
@@ -1881,5 +1851,6 @@
 <script src="{{ url_for('static', filename='printer-filaments.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='printer-overview.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='printers.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='model-preview.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='app.js', v=app_build) }}"></script>
 {% endblock %}

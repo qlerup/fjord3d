@@ -70,31 +70,11 @@ window.createSliceStage = function ({
     const bed = new T.Mesh(new T.BoxGeometry(width, depth, 2.2),
       new T.MeshStandardMaterial({color:0x404956, roughness:0.9}));
     bed.position.z = -1.1;
-    const points = [];
-    for (let x=10; x<width; x+=10) points.push(x-width/2,-depth/2,.08, x-width/2,depth/2,.08);
-    for (let y=10; y<depth; y+=10) points.push(-width/2,y-depth/2,.08, width/2,y-depth/2,.08);
-    const gridGeo = new T.BufferGeometry();
-    gridGeo.setAttribute("position",new T.Float32BufferAttribute(points,3));
-    const grid = new T.LineSegments(gridGeo,new T.LineBasicMaterial({color:0xafbacb,transparent:true,opacity:.2}));
-    const rim = new T.Mesh(new T.ShapeGeometry(outline(width,depth)), new T.MeshBasicMaterial({
-      color:0xf07842, side:T.DoubleSide, depthWrite:false
-    }));
-    rim.position.z = .3;
-    node.add(bed,grid,rim);
+    node.add(bed);
     scene.add(node);
     label.setAttribute("data-plate",plate.id);
     labels.append(label);
-    return {node,bed,grid,rim,label,width,depth,origin:node.position};
-  }
-  function outline(w,d) {
-    const shape = new T.Shape(), hole = new T.Path();
-    function rect(path, a, b) {
-      path.moveTo(-a,-b); path.lineTo(a,-b); path.lineTo(a,b); path.lineTo(-a,b); path.closePath();
-    }
-    rect(shape,w/2+2.6,d/2+2.6);
-    rect(hole,w/2,d/2);
-    shape.holes.push(hole);
-    return shape;
+    return {node,bed,label,width,depth,origin:node.position};
   }
   function dropMat(mat) {
     mat.label.remove();
@@ -129,10 +109,10 @@ window.createSliceStage = function ({
         mats.set(plate, mat);
       }
       const selected = plate === active;
-      mat.bed.visible = mat.grid.visible = !selected;
-      mat.rim.material.color.setHex(selected ? 0xff8251 : 0x7d8b9e);
+      mat.bed.visible = !selected;
       mat.label.classList.toggle("current", selected);
-      mat.label.textContent = String(i+1).padStart(2,"0");
+      mat.label.classList.toggle("named", !!plate.name);
+      mat.label.textContent = String(i+1).padStart(2,"0")+(plate.name ? " · "+plate.name : "");
       cellX = Math.max(cellX,w+40);
       cellY = Math.max(cellY,d+58);
     }
@@ -241,8 +221,9 @@ window.createSliceStage = function ({
 
   // Fit projected corners including the outermost plates and tall parts.
   function fit(which = "all", direction = "angled") {
-    const {active} = project();
+    const {active,tool} = project();
     if (!active || !mats.has(active)) return;
+    if (tool==="cut" || tool==="paint") which="model";
     const width = canvas.clientWidth, height = canvas.clientHeight;
     if (width < 2 || height < 2) return;
     follow = which;
@@ -262,14 +243,16 @@ window.createSliceStage = function ({
     if (boundary.isEmpty()) return;
     const target = boundary.getCenter(V());
     if (!model) target.z *= .45;
+    const named = !model && (which==="plate" ? active.name : project().plates.some(plate=>plate.name));
     const dir = (direction === "above" ? V(0,-.0001,1) :
-      which === "all" && mats.size>1 ? V(.16,-1,1.32) : V(.45,-1,1.3)).normalize();
+      which === "all" && mats.size>1 ? V(.16,-1,1.32) :
+      named && width<720 ? V(.1,-1,.88) : V(.45,-1,1.3)).normalize();
     const right = V().crossVectors(camera.up,dir).normalize();
     const up = V().crossVectors(dir,right);
-    const top = model ? Math.min(height*.4,Math.max(0,
-      document.getElementById("paintPanel").getBoundingClientRect().bottom-canvas.getBoundingClientRect().top+12))
+    const top = model || named ? Math.min(height*(model ? .65 : .4),Math.max(0,
+      document.querySelector(".slice-stage-toolbar").getBoundingClientRect().bottom-canvas.getBoundingClientRect().top+(model ? 12 : 42)))
       : Math.min(height*.27, width < 720 ? 50 : 126);
-    const bottom = Math.min(38,height*.1);
+    const bottom = Math.min(model || (named && width<720) ? 14 : 38,height*.1);
     const fy = Math.tan(rad(camera.fov)/2), fx = camera.aspect*fy;
     let dist = 1;
     for (const x of [boundary.min.x,boundary.max.x]) for (const y of [boundary.min.y,boundary.max.y])
@@ -281,7 +264,7 @@ window.createSliceStage = function ({
     controls.minDistance = 2;
     controls.maxDistance = Math.max(10000,dist*4);
     camera.far = Math.max(50000,dist*10);
-    if (model || mats.size > 1) camera.setViewOffset(width,height,0,-(top-bottom)/2,width,height);
+    if (model || named || mats.size > 1) camera.setViewOffset(width,height,0,-(top-bottom)/2,width,height);
     else camera.clearViewOffset();
     camera.updateProjectionMatrix();
     controls.target.copy(target);
@@ -458,12 +441,37 @@ window.createSliceStage = function ({
     }
   }
   const xy = u => u.x.toFixed(2)+","+u.y.toFixed(2);
+  function labelPoint(plate,mat,w,h) {
+    if (!plate.name) return projectPoint(mat.origin.clone().add(V(-mat.width/2+12,-mat.depth/2+12,1)),w,h);
+    // Keep the text upright above the rear silhouette, even when orbiting.
+    const center=projectPoint(mat.origin,w,h);
+    let left=Infinity, right=-Infinity;
+    for (const x of [-mat.width/2,mat.width/2]) for (const y of [-mat.depth/2,mat.depth/2]) {
+      const corner=projectPoint(mat.origin.clone().add(V(x,y,0)),w,h);
+      center.y=Math.min(center.y,corner.y);
+      left=Math.min(left,corner.x);
+      right=Math.max(right,corner.x);
+    }
+    center.y-=19;
+    const available=mats.size===1 ? w-28 : Math.min(w-12,Math.max(60,(right-left)*.88));
+    mat.label.style.maxWidth=Math.round(available)+"px";
+    return center;
+  }
   function draw() {
     if (!live || !canvas.clientWidth) return;
     const {tool,active} = project(), w = canvas.clientWidth, h = canvas.clientHeight;
     camera.updateMatrixWorld();
+    // Resolve visibility at draw time so late model/bed loads follow the current tool too.
+    const isolate = tool==="cut" || tool==="paint";
+    p.bedMesh.visible = !isolate && !p.plateGroup;
+    if (p.plateGroup) p.plateGroup.visible = !isolate;
+    for (const {group} of models.values()) {
+      if (group) group.visible = !isolate || group===p.modelGroup;
+    }
     for (const [plate,mat] of mats) {
-      const v = projectPoint(mat.origin.clone().add(V(-mat.width/2+12,-mat.depth/2+12,1)),w,h);
+      mat.node.visible = !isolate;
+      if (isolate) { mat.label.hidden=true; continue; }
+      const v = labelPoint(plate,mat,w,h);
       const hidden = Math.abs(v.z)>1 || v.x<0 || v.y<0 || v.x>w || v.y>h;
       mat.label.hidden = hidden;
       if (!hidden) mat.label.style.transform = `translate(${Math.round(v.x)}px,${Math.round(v.y)}px) translate(-50%,-50%)`;

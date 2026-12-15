@@ -52,14 +52,6 @@
   </header>
   <form class="lan-body" id="lanForm" autocomplete="off">
     <section>
-      <label>Printermodel
-        <select id="lanModel" class="select" data-i18n-ignore>
-          {% for model in lan_models %}<option>{{ model }}</option>{% endfor %}
-        </select>
-      </label>
-      <label>Giv printeren et navn
-        <input id="lanName" class="input" type="text" maxlength="60" required placeholder="Fx Værksted" autocomplete="off">
-      </label>
       <div class="lan-help"><strong>Inden du går i gang</strong>
         <p>LAN Only afbryder forbindelsen til Bambu Cloud og Bambu Handy. Du kan fortsat printe trådløst fra Bambu Studio på samme netværk.</p>
         <p>Fjord3D-serveren skal kunne nå printeren lokalt. Brug din Fjord3D-konto, når du er ude. Åbn ingen porte på routeren.</p>
@@ -83,6 +75,7 @@
         <input class="input" id="lanId" type="text" maxlength="32" autocapitalize="characters" autocorrect="off" autocomplete="off" spellcheck="false">
         <small>Åbn Settings → Device → Serial Number eller Device and Serial Number. På nogle versioner står SN under Device Info. Brug printerens SN fra skærmen eller mærkaten på kabinettet.</small>
       </label>
+      <input type="text" autocomplete="username" value="bblp" hidden>
       <label>LAN-kode
         <span class="lan-actions">
           <input class="input" id="lanCode" type="password" maxlength="32" autocomplete="new-password" spellcheck="false" autocapitalize="off" autocorrect="off">
@@ -94,6 +87,12 @@
     </section>
     <section hidden>
       <div class="lan-checks" id="lanChecks" aria-live="polite"></div>
+      <label id="lanManual" hidden>Printermodel
+        <select id="lanModel" class="select" data-i18n-ignore>
+          <option value="">—</option>
+          {% for model in lan_models %}<option>{{ model }}</option>{% endfor %}
+        </select>
+      </label>
       <div id="lanTrust" hidden>
         <p id="lanChanged" class="lan-note error" hidden>Certifikaterne har ændret sig. Fortsæt kun, hvis du kender årsagen og har kontrolleret printeren.</p>
         <details><summary>Vis fingeraftryk (SHA-256)</summary><div id="lanPins" data-i18n-ignore></div></details>
@@ -103,6 +102,9 @@
     </section>
     <section hidden>
       <strong id="lanSummary" data-i18n-ignore></strong>
+      <label>Navn i Fjord3D
+        <input id="lanName" class="input" type="text" maxlength="60" placeholder="Fx Værksted" autocomplete="off">
+      </label>
       <p id="lanCapabilities"></p>
       <p>Forbindelsen knyttes til din konto. LAN-koden gemmes krypteret på serveren.</p>
       <p class="lan-help"><b>På pc'en</b> kan du åbne Device i Bambu Studio, vælge printeren under Other Devices eller LAN og indtaste den samme LAN-kode.</p>

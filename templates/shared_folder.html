@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Delt mappe  -  Fjord3D{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='model-preview.css', v=app_build) }}">{% endblock %}
 {% block body %}
+{% include "model-preview.html" %}
 <div id="shareBootstrap" data-token="{{ token }}"></div>
 
 <div class="shared-wrap">
@@ -12,24 +14,24 @@
     </div>
   </header>
 
-  <section id="shareAuthBox" class="panel hidden">
+  <form method="post" id="shareAuthBox" class="panel hidden">
     <h3>Adgang påkrævet</h3>
     <p class="hint">Indtast oplysninger for at åbne delingen.</p>
     <div class="form-grid">
       <div>
         <label for="shareVisitorInput">Besøgsnavn</label>
-        <input id="shareVisitorInput" class="input" type="text">
+        <input autocomplete="username" id="shareVisitorInput" class="input" type="text">
       </div>
       <div>
         <label for="sharePasswordInput">Kode</label>
-        <input id="sharePasswordInput" class="input" type="password">
+        <input autocomplete="current-password" id="sharePasswordInput" class="input" type="password">
       </div>
     </div>
     <div class="toolbar">
       <button id="shareAuthBtn" class="btn primary">Åbn deling</button>
     </div>
     <div id="shareAuthStatus" class="status hidden"></div>
-  </section>
+  </form>
 
   <section id="shareMainBox" class="hidden">
     <div id="shareUploadBox" class="panel hidden">
@@ -51,9 +53,9 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="https://cdn.jsdelivr.net/npm/tus-js-client@4.2.3/dist/tus.min.js" crossorigin="anonymous"></script>
-<script type="module" src="https://unpkg.com/@google/model-viewer@4.3.1/dist/model-viewer.min.js" integrity="sha384-cprcVQt7wbUl0xngF3PGP6yBB7n4/t+4AoAMG9biiMCGFiWOdzUH10Ie2COTqFNW" crossorigin="anonymous"></script>
-<script src="{{ url_for('static', filename='shared.js') }}"></script>
+<script src="{{ url_for('static', filename='vendor/tus.min.js', v=app_build) if local_tus else 'https://cdn.jsdelivr.net/npm/tus-js-client@4.2.3/dist/tus.min.js' }}" crossorigin="anonymous"></script>
+<script src="{{ url_for('static', filename='model-preview.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='shared.js', v=app_build) }}"></script>
 {% endblock %}
 
 

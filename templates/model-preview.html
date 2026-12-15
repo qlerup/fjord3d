@@ -1,0 +1,77 @@
+<dialog id="modelModal" aria-labelledby="modelTitle">
+  <header class="model-head">
+    <span class="model-emblem">{{ icon("box") }}</span>
+    <div class="model-file" data-i18n-ignore>
+      <h2 id="modelTitle"></h2>
+      <div id="modelFacts"></div>
+    </div>
+    <a class="icon-btn" id="modelDownload" download title="Hent fil" aria-label="Hent fil">{{ icon("download") }}</a>
+    <button class="btn primary" type="button" id="modelSlice" title="Åbn slicer" aria-label="Åbn slicer">{{ icon("layers") }}<span>Åbn slicer</span></button>
+    <span class="model-divider"></span>
+    <button class="icon-btn" type="button" id="modelExpand" title="Udvid visning" aria-label="Udvid visning">{{ icon("expand") }}{{ icon("collapse") }}</button>
+    <button class="icon-btn" type="button" id="closeModelModalBtn" title="Luk" aria-label="Luk" autofocus>{{ icon("x") }}</button>
+  </header>
+  <div class="model-stage">
+    <div id="threePane" aria-busy="true">
+      <canvas id="threeCanvas" tabindex="0" aria-label="Interaktiv 3D-model" aria-describedby="modelControlHint"></canvas>
+    </div>
+    <div class="model-views" role="group" aria-label="Synsvinkel">
+      <button type="button" data-view="iso" aria-pressed="true">{{ icon("box") }}3D</button>
+      <button type="button" data-view="front" aria-pressed="false">Forfra</button>
+      <button type="button" data-view="side" aria-pressed="false">Fra siden</button>
+      <button type="button" data-view="top" aria-pressed="false">Ovenfra</button>
+    </div>
+    <svg id="modelAxes" viewBox="-50 -50 100 100" aria-hidden="true" data-i18n-ignore>
+      {% for axis in "XYZ" %}
+      <g class="axis-{{ axis }}">
+        <line stroke="currentColor" stroke-width="2.4" />
+        <g><circle r="10" fill="currentColor"/><text y="4" text-anchor="middle" fill="white">{{ axis }}</text></g>
+      </g>
+      {% endfor %}
+    </svg>
+    <div class="model-tools" role="group" aria-label="Visningsværktøjer">
+      {% for id, label, glyph in [("Out","Zoom ud","minus"),("Fit","Tilpas til vindue","fit"),("In","Zoom ind","plus"),
+                                  ("Spin","Drej automatisk","spin"),("Wire","Vis trådmodel","wire")] %}
+      {% if id == "Spin" %}<span class="model-divider"></span>{% endif %}
+      <button type="button" id="model{{ id }}" title="{{ label }}" aria-label="{{ label }}"
+        {% if id in ("Spin","Wire") %}aria-pressed="false"{% endif %}>{{ icon(glyph) }}</button>
+      {% endfor %}
+    </div>
+    <details class="model-help">
+      <summary title="Betjening" aria-label="Betjening">{{ icon("help") }}<span>Betjening</span></summary>
+      <div id="modelControlHint">
+        <strong>Betjening</strong>
+        <p>Træk for at dreje. Rul eller knib med to fingre for at zoome.</p>
+        <p>Flyt med højre museknap eller to fingre.</p>
+        <p>Brug piletasterne eller WASD til at flytte, R og F til at hæve og sænke og 0 til at nulstille.</p>
+      </div>
+    </details>
+    <div class="model-status" role="status">
+      <span class="model-loader"></span>
+      <strong id="modelHint"></strong>
+      <button type="button" class="btn" id="modelRetry" hidden>{{ icon("refresh") }}Prøv igen</button>
+    </div>
+  </div>
+  <footer class="model-bottom">
+    <dl id="modelInfoBar" aria-live="polite">
+      {% for axis, name in [("X","Bredde"),("Y","Dybde"),("Z","Højde")] %}
+      <div>
+        <dt><span class="axis-{{ axis }}" data-i18n-ignore>{{ axis }}</span>{{ name }}</dt>
+        <dd id="modelSize{{ axis }}" data-i18n-ignore>–</dd>
+      </div>
+      {% endfor %}
+    </dl>
+    <div class="model-options">
+      <label id="modelSourceUnits">
+        <span>Filens enhed</span>
+        <select id="modelUnit" aria-label="Filens enhed" data-i18n-ignore>
+          <option value="1">mm</option><option value="10">cm</option>
+          <option value="1000">m</option><option value="25.4">in</option>
+        </select>
+      </label>
+      <button class="btn" id="modelCompare" type="button" aria-pressed="false" title="Sammenlign med en dåse på 122 × 66 mm">
+        {{ icon("can") }}<span>Sammenlign</span><span class="model-can-size">122 × 66 mm</span>
+      </button>
+    </div>
+  </footer>
+</dialog>

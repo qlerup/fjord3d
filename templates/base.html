@@ -18,13 +18,13 @@
   <link rel="manifest" href="{{ url_for('static', filename='logos/web/site.webmanifest', v=app_build) }}">
   <meta name="theme-color" content="#171a20">
   <meta name="application-name" content="Fjord3D">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Fjord3D">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="msapplication-TileColor" content="#171a20">
   <meta name="msapplication-config" content="{{ url_for('static', filename='logos/web/browserconfig.xml', v=app_build) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css', v=app_build) }}">
-  <link rel="preload" as="font" type="font/woff2" crossorigin href="{{ url_for('static', filename='fonts/dm-sans-latin-wght-normal.woff2', v=app_build) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='fjord.css', v=app_build) }}">
   {% block head %}{% endblock %}
 <link rel="stylesheet" href="/static/hub-session.css?v={{ app_build }}"><script defer src="/static/hub-session.js?v=email-update1"></script>

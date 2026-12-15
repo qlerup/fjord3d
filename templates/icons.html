@@ -1,5 +1,12 @@
 {# Shared strokes for server and client-rendered actions. #}
 <svg class="icon-source" width="0" height="0" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="m15 5 4 4M4 20l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15z"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></symbol>
+  <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M9 4v5H4m16 0h-5V4M4 15h5v5m6 0v-5h5"/></symbol>
+  <symbol id="i-spin" viewBox="0 0 24 24"><path d="M19 11c2 .9 3 2 3 3.2 0 2.8-4.5 5-10 5s-10-2.2-10-5c0-1.6 1.6-3 4-4M3 9l4 1-1 4M10 4l6 4-6 4z"/></symbol>
+  <symbol id="i-wire" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10 M3 17l9-5 9 5 M12 2v10"/></symbol>
+  <symbol id="i-can" viewBox="0 0 24 24"><ellipse cx="12" cy="4" rx="5.5" ry="1.75"/><path d="M6.5 4v1L5.4 7v12.5c0 3 13.2 3 13.2 0V7l-1.1-2V4M5.5 8c2.5 1.9 10.5 1.9 13 0M5.5 17c2.5 2 10.5 2 13 0"/></symbol>
   <symbol id="i-archive" viewBox="0 0 24 24"><path d="M3 5.5V4h18v4H3z M5 8v12h14V8 M10 12h4"/></symbol>
   <symbol id="i-library" viewBox="0 0 24 24"><path d="M3 4h7v7H3z M14 4h7v7h-7z M3 15h7v6H3z M14 15h7v6h-7z"/></symbol>
   <symbol id="i-printer" viewBox="0 0 24 24"><path d="M6 8V3h12v5 M6 17H3V8h18v9h-3 M6 14h12v7H6z M17 11h1"/></symbol>
@@ -60,9 +67,10 @@
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4v16l13-8z"/></symbol>
   {# Older cached STL thumbnails have a solid navy matte. Avoid rewriting the library. #}
   <filter id="mesh-preview" color-interpolation-filters="sRGB">
-    <feColorMatrix type="matrix" values="1 0 0 0 0
+    <feColorMatrix type="matrix" result="matte" values="1 0 0 0 0
                                          0 1 0 0 0
                                          0 0 1 0 0
                                          0 5 0 1 -1.65"/>
+    <feComposite in="SourceGraphic" in2="matte" operator="in"/>
   </filter>
 </svg>

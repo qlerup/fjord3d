@@ -174,8 +174,10 @@ def claim(db, owner, serial, action, token):
     return json.loads(_cipher(owner).decrypt(row[0]))
 
 
-def pair(db, owner, serial, token):
+def pair(db, owner, serial, token, name=""):
     config = claim(db, owner, serial, "pair", token)
+    if name:
+        config["name"] = name
     db.execute("INSERT INTO lan_connections(owner,serial,config) VALUES(?,?,?) ON CONFLICT(owner,serial) "
                "DO UPDATE SET config=excluded.config", (owner, serial, seal(owner, config)))
     db.execute("DELETE FROM lan_tickets WHERE owner=? AND serial=?", (owner, serial))

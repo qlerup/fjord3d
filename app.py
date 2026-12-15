@@ -199,7 +199,7 @@ USER_LANGUAGE_CODES = {code for code, _label in USER_LANGUAGE_OPTIONS}
 DEFAULT_USER_LANGUAGE = "da"
 
 THREE_D_EXTENSIONS = {".glb", ".gltf", ".stl", ".obj", ".ply", ".3mf", ".fbx", ".step", ".stp", ".lys", ".lyt", ".pwscene"}
-THREE_D_VIEWER_EXTENSIONS = {".glb", ".gltf", ".stl", ".obj"}
+THREE_D_VIEWER_EXTENSIONS = {".glb", ".gltf", ".stl", ".obj", ".3mf"}
 THREE_D_THUMBNAIL_EXTENSIONS = {".glb", ".gltf"}
 THUMBABLE_3D_EXTENSIONS = {".3mf", ".glb", ".gltf", ".stl", ".obj", ".step", ".stp", ".lys", ".lyt", ".pwscene"}
 PRIMARY_3D_MODEL_UPLOAD_ALLOWED_EXTS = {".step", ".3mf", ".stl", ".obj", ".lys", ".lyt", ".pwscene"}
@@ -236,7 +236,7 @@ try:
 except Exception:
     THUMB_MESH_RENDER_MAX_BYTES = 512 * 1024 * 1024
 THUMB_MESH_RENDER_MAX_BYTES = max(0, min(50 * 1024 * 1024 * 1024, THUMB_MESH_RENDER_MAX_BYTES))
-THUMB_RENDER_STYLE_VERSION = "9"
+THUMB_RENDER_STYLE_VERSION = "10"
 FOLDER_PREVIEW_THUMB_LIMIT = 4
 THREEMF_THUMBNAIL_MAX_IMAGE_BYTES = 32 * 1024 * 1024
 LYS_MANIFEST_READ_BYTES = 2 * 1024 * 1024
@@ -8945,7 +8945,7 @@ def _score_pwscene_thumbnail_candidate(name: str) -> tuple[int, str]:
     return (200 + fallback_score + ext_score, normalized)
 
 
-def _write_embedded_image_thumbnail(image_data: bytes, output_png: Path, *, size_px: int) -> bool:
+def _write_embedded_image_thumbnail(image_data: bytes, output_png: Path, *, size_px: int, transparent: bool = False) -> bool:
     if Image is None or ImageOps is None:
         return False
     if not image_data:
@@ -8958,7 +8958,8 @@ def _write_embedded_image_thumbnail(image_data: bytes, output_png: Path, *, size
             img = ImageOps.exif_transpose(src_img)
             img = img.convert("RGBA")
             img = ImageOps.contain(img, (safe_size_px, safe_size_px), method=resampling)
-            canvas = Image.new("RGBA", (safe_size_px, safe_size_px), (15, 23, 33, 255))
+            background = (0, 0, 0, 0) if transparent else (15, 23, 33, 255)
+            canvas = Image.new("RGBA", (safe_size_px, safe_size_px), background)
             offset = ((safe_size_px - img.width) // 2, (safe_size_px - img.height) // 2)
             canvas.alpha_composite(img, offset)
             output_png.parent.mkdir(parents=True, exist_ok=True)
@@ -9001,7 +9002,7 @@ def _write_3mf_embedded_thumbnail(archive_path: Path, output_png: Path, *, size_
                         data = fp.read(THREEMF_THUMBNAIL_MAX_IMAGE_BYTES + 1)
                     if not data or len(data) > THREEMF_THUMBNAIL_MAX_IMAGE_BYTES:
                         continue
-                    if _write_embedded_image_thumbnail(data, output_png, size_px=safe_size_px):
+                    if _write_embedded_image_thumbnail(data, output_png, size_px=safe_size_px, transparent=True):
                         return True
                 except Exception:
                     try:
@@ -9270,6 +9271,13 @@ def _convert_step_to_obj(input_path: Path, temp_dir: Path) -> Tuple[Optional[Pat
     return None, last_error or "assimp could not convert STEP file"
 
 
+def _remove_model_preview(file_id: int) -> None:
+    try:
+        (PREVIEW_MODELS_DIR / f"preview-{int(file_id)}.glb").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _ensure_preview_glb_for_row(file_row: sqlite3.Row) -> Optional[Path]:
     ext = str(file_row["ext"] or "").lower()
     file_id = int(file_row["id"])
@@ -9285,14 +9293,14 @@ def _ensure_preview_glb_for_row(file_row: sqlite3.Row) -> Optional[Path]:
     preview_path = PREVIEW_MODELS_DIR / f"preview-{file_id}.glb"
 
     try:
-        src_mtime = int(source_path.stat().st_mtime)
+        src_mtime = source_path.stat().st_mtime_ns
     except Exception:
         src_mtime = 0
     # Regenerate if preview missing or older than source
-    if not preview_path.exists() or int(preview_path.stat().st_mtime) < src_mtime:
+    if not preview_path.exists() or preview_path.stat().st_mtime_ns < src_mtime:
         # Prepare a loadable mesh path
         render_source = source_path
-        with tempfile.TemporaryDirectory(prefix="preview-", dir=str(DATA_DIR)) as tmp:
+        with tempfile.TemporaryDirectory(prefix="preview-", dir=PREVIEW_MODELS_DIR) as tmp:
             tmp_dir = Path(tmp)
             _ensure_mesh_render_source_within_limit(source_path, context="3D preview")
             if ext in {".step", ".stp"}:
@@ -9315,8 +9323,10 @@ def _ensure_preview_glb_for_row(file_row: sqlite3.Row) -> Optional[Path]:
             # Export to GLB using trimesh (requires pygltflib)
             glb_bytes = loaded.export(file_type="glb")
             if isinstance(glb_bytes, (bytes, bytearray)):
-                with open(preview_path, "wb") as f:
-                    f.write(glb_bytes)
+                # A hover and a full preview can race. Only publish complete GLBs.
+                pending = tmp_dir / "model.glb"
+                pending.write_bytes(glb_bytes)
+                pending.replace(preview_path)
             else:
                 # Some versions may return a file path
                 temp_glb = Path(str(glb_bytes))
@@ -9390,7 +9400,7 @@ def _render_triangles_thumbnail(triangles: Any, output_png: Path, *, size_px: in
     mins = all_verts.min(axis=0)
     maxs = all_verts.max(axis=0)
     center = (mins + maxs) / 2.0
-    span = float(max((maxs - mins).max(), 1.0))
+    span = float(max((maxs - mins).max(), 1e-8))
     half = span * 0.58
     ax.set_xlim(center[0] - half, center[0] + half)
     ax.set_ylim(center[1] - half, center[1] + half)
@@ -9400,9 +9410,26 @@ def _render_triangles_thumbnail(triangles: Any, output_png: Path, *, size_px: in
     # second time squashed flat parts and exaggerated the height of tall ones.
     ax.set_box_aspect((1.0, 1.0, 1.0))
 
-    fig.tight_layout(pad=0.0)
-    fig.savefig(str(output_png), dpi=100)
-    plt.close(fig)
+    try:
+        fig.tight_layout(pad=0.0)
+        if Image is None or ImageOps is None:
+            fig.savefig(str(output_png), dpi=100)
+            return
+        # The projected footprint varies considerably for flat and round models.
+        # Fit the visible pixels to the same margin, keeping the transparent background.
+        fig.set_dpi(175)
+        fig.canvas.draw()
+        image = Image.fromarray(np.asarray(fig.canvas.buffer_rgba()))
+        area = image.getbbox()
+        if not area:
+            raise RuntimeError("Empty thumbnail")
+        side = round(safe_size_px * .78)
+        image = ImageOps.contain(image.crop(area), (side, side), method=Image.Resampling.LANCZOS)
+        canvas = Image.new("RGBA", (safe_size_px, safe_size_px))
+        canvas.alpha_composite(image, ((safe_size_px-image.width)//2, (safe_size_px-image.height)//2))
+        canvas.save(output_png, format="PNG")
+    finally:
+        plt.close(fig)
 
 
 def _binary_stl_triangle_count(stl_path: Path) -> Optional[int]:
@@ -9518,7 +9545,14 @@ def _generate_thumbnail_file(file_row: sqlite3.Row, *, detailed: bool = False) -
     render_face_limit = THUMB_RENDER_FACE_LIMIT if detailed else THUMB_FAST_RENDER_FACE_LIMIT
     with tempfile.TemporaryDirectory(prefix="thumb-", dir=str(DATA_DIR)) as tmp:
         tmp_dir = Path(tmp)
-        if ext == ".3mf" and _write_3mf_embedded_thumbnail(source_path, temp_output, size_px=render_size_px):
+        if ext == ".3mf":
+            # Use the same lighting, camera and transparent canvas as STL. Keep a
+            # vendor preview for sliced archives or projects without readable meshes.
+            try:
+                _render_mesh_thumbnail(source_path, temp_output, size_px=render_size_px, face_limit=render_face_limit)
+            except Exception:
+                if not _write_3mf_embedded_thumbnail(source_path, temp_output, size_px=render_size_px):
+                    raise
             temp_output.replace(thumb_path)
             return rel_name
         if ext in {".lys", ".lyt"}:
@@ -11876,6 +11910,14 @@ def migrate_thumbnail_render_style_if_needed() -> None:
     current = str(get_setting("thumb_render_style_version", "") or "").strip()
     if current == THUMB_RENDER_STYLE_VERSION:
         return
+    if current == "9":
+        # Only 3MF needs rebuilding. Serve the existing thumbnail until the worker replaces it.
+        with closing(get_conn()) as conn:
+            conn.execute("""UPDATE files SET thumb_status='queued'
+                            WHERE lower(ext)='.3mf' AND thumb_status='ready'""")
+            conn.commit()
+        set_setting("thumb_render_style_version", THUMB_RENDER_STYLE_VERSION)
+        return
 
     rels_to_remove: list[str] = []
     with closing(get_conn()) as conn:
@@ -12912,6 +12954,7 @@ def _delete_file_row_and_disk(file_id: int) -> None:
             path.unlink(missing_ok=True)
     except Exception:
         pass
+    _remove_model_preview(file_id_i)
     try:
         _safe_remove_thumbnail(str(row["thumb_rel"] or ""))
     except Exception:
@@ -13280,13 +13323,13 @@ def serialize_file_row(
 ) -> dict:
     ext = str(row["ext"] or "").lower()
     is_3d = ext in THREE_D_EXTENSIONS
-    is_3d_openable = ext in THREE_D_VIEWER_EXTENSIONS
+    is_3d_openable = ext in THREE_D_VIEWER_EXTENSIONS and not _is_slice_output_ext(ext, row["filename"])
     can_slice = (_supports_slicing_for_ext(_effective_file_ext(ext, str(row["filename"] or "")))
                  and not str(row["filename"]).lower().endswith(".gcode.3mf"))
     slice_status = str(row["slice_status"] or "none").strip().lower() or "none"
-    # Allow 3D preview via model-viewer for GLB/GLTF natively and for STL/OBJ/STEP via GLB preview.
+    # 3MF uses a cached GLB exported from the first populated plate.
     # .lys/.lyt/.pwscene thumbnails are extracted from embedded preview images, not rendered as 3D preview models.
-    preview_3d_thumbnail = ext in THUMBABLE_3D_EXTENSIONS and ext not in {".lys", ".lyt", ".pwscene"}
+    preview_3d_thumbnail = ext in THUMBABLE_3D_EXTENSIONS and ext not in {".lys", ".lyt", ".pwscene"} and not _is_slice_output_ext(ext, row["filename"])
     thumb_supported = _supports_thumbnail_for_ext(ext)
     thumb_status = str(row["thumb_status"] or "none").strip().lower() or "none"
     thumb_rel = str(row["thumb_rel"] or "").strip()
@@ -13358,7 +13401,7 @@ def serialize_file_row(
         "thumb_error": str(row["thumb_error"] or ""),
         "thumb_url": thumb_url,
         "is_3d": is_3d,
-        "is_3d_openable": is_3d_openable,
+        "is_3d_openable": is_3d_openable and not is_external_link,
         "preview_3d_thumbnail": preview_3d_thumbnail,
         "preview_model_url": preview_model_url,
         "thumb_supported": bool(thumb_supported),
@@ -14629,7 +14672,7 @@ def serialize_print_ready_project(
             external_url = _print_ready_external_url(row)
             is_external_link = bool(external_url)
             is_3d = ext in THREE_D_EXTENSIONS
-            is_3d_openable = ext in THREE_D_VIEWER_EXTENSIONS
+            is_3d_openable = ext in THREE_D_VIEWER_EXTENSIONS and not _is_slice_output_ext(ext, row["filename"])
             thumb_status = str(_row_value(row, "current_thumb_status", "none") or "none").strip().lower() or "none"
             thumb_rel = str(_row_value(row, "current_thumb_rel", "") or "").strip()
             has_thumb = bool(thumb_rel)
@@ -14659,8 +14702,10 @@ def serialize_print_ready_project(
                     "thumb_status": thumb_status,
                     "thumb_url": _thumb_url_for_row(row, "api_file_thumb", file_id=file_id) if has_thumb else "",
                     "is_3d": is_3d,
-                    "is_3d_openable": is_3d_openable,
+                    "is_3d_openable": is_3d_openable and not is_external_link,
                     "content_url": url_for("api_file_content", file_id=file_id),
+                    "preview_model_url": url_for("api_file_preview_model", file_id=file_id)
+                    if ext == ".3mf" and is_3d_openable and not is_external_link else "",
                     "download_url": url_for(
                         "api_print_ready_project_file_download",
                         project_id=project_id,
@@ -16567,12 +16612,15 @@ def robots_txt() -> Any:
 
 
 @app.get("/api/file/<int:file_id>/preview_model")
+@login_required
 def api_file_preview_model(file_id: int):
     with closing(get_conn()) as conn:
         row = conn.execute("SELECT * FROM files WHERE id=?", (int(file_id),)).fetchone()
     if row is None:
         return jsonify({"ok": False, "error": "File not found"}), 404
 
+    if not user_can_access_file(current_user, row, "view"):
+        return jsonify(ok=False, error="Ingen adgang"), 403
     try:
         path = _ensure_preview_glb_for_row(row)
     except Exception as exc:
@@ -20925,6 +20973,7 @@ def api_files_batch_delete():
                 path.unlink(missing_ok=True)
         except Exception:
             pass
+        _remove_model_preview(row["id"])
         try:
             _safe_remove_thumbnail(str(row["thumb_rel"] or ""))
         except Exception:
@@ -23733,6 +23782,7 @@ def api_share_file_delete(token: str, file_id: int):
             path.unlink(missing_ok=True)
     except Exception:
         pass
+    _remove_model_preview(file_id)
     try:
         _safe_remove_thumbnail(str(file_row["thumb_rel"] or ""))
     except Exception:

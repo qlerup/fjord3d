@@ -212,15 +212,20 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
       note(status,spools.length ? spools.length+" spoler · "+new Date().toLocaleTimeString("da-DK") :
         "Printeren rapporterer ingen spoler med kendt materiale.");
     }
-    picker.onchange=()=>{
-      const next=devices().find(p=>p.serial===picker.value);
-      if (!next) { manual=true;sync();return; }
+    function usePrinter(next) {
+      if (!ready || !active || !next || next.unavailable) return false;
       if (next.model!==mx.model() && !mx.changeModel(next.model)) {
         picker.value=printer?.serial||"";
-        return;
+        return false;
       }
       manual=false;
       select(next.serial);
+      return true;
+    }
+    picker.onchange=()=>{
+      const next=devices().find(p=>p.serial===picker.value);
+      if (next) usePrinter(next);
+      else { manual=true;sync(); }
     };
     async function read(review) {
       const request=++sequence, source=printer;
@@ -381,7 +386,7 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
     box.oncancel=e=>{e.preventDefault();finish(null);};
     el("spoolOffline").onclick=()=>finish({offline:true});
     action.onclick=()=>{if(!action.disabled && result && !busy) finish(result);};
-    return {begin,end,failed:unavailable,sync,targets,before,warn:value=>{warning=value;},
+    return {begin,end,failed:unavailable,sync,usePrinter,targets,before,warn:value=>{warning=value;},
       prefer(rows) {
         const serials=new Set(rows.map(r=>r.source?.serial).filter(Boolean));
         if (serials.size!==1 || manual) return;

@@ -211,6 +211,22 @@ def _tray_layout(uid, kind, model):
 
 def status(data, model=""):
     device = obj(data.get("device"))
+    reported_model = text(data.get("printer_model") or data.get("model"), 48)
+    reported_model = studio_models()[1].get(reported_model, reported_model)
+    if reported_model.startswith("Bambu Lab ") and model and reported_model != model:
+        raise ValueError("Den rapporterede printermodel passer ikke til forbindelsen.")
+    if not model and reported_model in MODELS:
+        model = reported_model
+    # The job name is unrelated to the printer's display name.
+    printer_name = ""
+    for source in (data, device):
+        for key in ("printer_name", "dev_name", "device_name"):
+            value = source.get(key)
+            if isinstance(value, str) and value.isprintable() and 0 < len(value.strip()) <= 60:
+                printer_name = value.strip()
+                break
+        if printer_name:
+            break
     tools = nozzles(device, model)
     if model in MODELS and model not in DUAL and model not in DIRECT:
         # Older single-nozzle printers report the diameter at the top level.
@@ -307,11 +323,8 @@ def status(data, model=""):
     task = [text(data.get(k), 200) for k in ("task_id", "subtask_id", "project_id", "gcode_start_time", "gcode_file")]
     identity = hashlib.sha256(json.dumps([name, *task]).encode()).hexdigest() if name or any(
         x not in ("", "0", "-1") for x in task) else ""
-    reported_model = text(data.get("printer_model") or data.get("model"), 48)
-    reported_model = studio_models()[1].get(reported_model, reported_model)
-    if reported_model.startswith("Bambu Lab ") and model and reported_model != model:
-        raise ValueError("Den rapporterede printermodel passer ikke til forbindelsen.")
-    return dict(state=text(data.get("gcode_state"), 24).upper(), name=name, job=identity,
+    return dict(printer_model=reported_model, printer_name=printer_name,
+                state=text(data.get("gcode_state"), 24).upper(), name=name, job=identity,
                 archive=archive.group(1) if archive else "",
                 progress=num(data.get("mc_percent"), high=100), minutes=index(data.get("mc_remaining_time"), 200000),
                 layer=index(data.get("layer_num"), 1000000), layers=index(data.get("total_layer_num"), 1000000),

@@ -150,6 +150,10 @@ def _plates(raw):
     plates, count = [], 0
     for item in raw:
         setup = _preset(item)
+        if item.get("name", "") != "":
+            name = _text(item["name"], 60).strip()
+            if name:
+                setup["name"] = name
         parts = item.get("models")
         if not isinstance(parts, list) or len(parts) > 32:
             raise ERROR("Der er plads til 32 modeller pr. plade.")
@@ -542,7 +546,7 @@ def export(plates, path, studio=None):
                 sheet = ET.Element("plate")
                 sheets.append(sheet)
                 _metadata(sheet, "plater_id", i+1)
-                _metadata(sheet, "plater_name", f"Plade {i+1}")
+                _metadata(sheet, "plater_name", clean[i].get("name", f"Plade {i+1}"))
                 _metadata(sheet, "locked", "false")
                 _metadata(sheet, "filament_map_mode", "Auto For Flush")
                 _metadata(sheet, "filament_maps", " ".join(profile["filament_map"]))

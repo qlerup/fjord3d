@@ -40,6 +40,16 @@ def write(tmp_path, plates):
     return path
 
 
+def test_plate_names_round_trip_in_manifest_and_studio_metadata(tmp_path):
+    name = "Låg & hængsler <2>"
+    path = write(tmp_path, [dict(PLATE, name="  "+name+"  "), dict(PLATE, models=[], name="Ekstra"), PLATE])
+    assert [plate.get("name") for plate in project.manifest(path)] == [name, "Ekstra", None]
+    assert [plate["name"] for plate in geometry.plates(path)] == [name, "Ekstra", "Plade 3"]
+    for invalid in ["a" * 61, "linje\nskift", [], 13]:
+        with pytest.raises(ValueError):
+            project.prepare([dict(PLATE, name=invalid)], CATALOG, BEDS, INFO)
+
+
 def test_reopen_without_originals(tmp_path):
     other = dict(FIRST, file_id=48, name="Anden", geometry=dict(x=-24), paint={"4": 2})
     path = write(tmp_path, [dict(PLATE, models=[FIRST, other]), dict(PLATE, models=[]),

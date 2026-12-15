@@ -85,7 +85,6 @@
     imagePreviewNames: [],
     imagePreviewIndex: 0,
     threeModules: null,
-    three: null,
     thumbPollTimer: null,
     currentTab: "files",
     currentSettingsTab: "shares",
@@ -161,8 +160,6 @@
     unseenUploadsNextOffset: 0,
     unseenUploadsPreserveScroll: false,
     newUploadsDwellTimer: null,
-    modelPreviewLoadToken: 0,
-    modelModalCloseGuardUntil: 0,
     uploadModelLinkSkipConfirming: false,
     uploadModelLinkSkipCountdown: 0,
     uploadModelLinkSkipTimer: null,
@@ -450,18 +447,6 @@
     imagePreviewNextBtn: document.getElementById("imagePreviewNextBtn"),
     imagePreviewCounter: document.getElementById("imagePreviewCounter"),
     closeImagePreviewBtn: document.getElementById("closeImagePreviewBtn"),
-    modelModal: document.getElementById("modelModal"),
-    modelTitle: document.getElementById("modelTitle"),
-    closeModelModalBtn: document.getElementById("closeModelModalBtn"),
-    modelViewerPane: document.getElementById("modelViewerPane"),
-    modelViewer: document.getElementById("modelViewer"),
-    threePane: document.getElementById("threePane"),
-    threeCanvas: document.getElementById("threeCanvas"),
-    modelInfoBar: document.getElementById("modelInfoBar"),
-    modelControlHint: document.getElementById("modelControlHint"),
-    modelHeightHint: document.getElementById("modelHeightHint"),
-    modelScaleHint: document.getElementById("modelScaleHint"),
-    modelHint: document.getElementById("modelHint"),
     shareModal: document.getElementById("shareModal"),
     shareModalCloseBtn: document.getElementById("shareModalCloseBtn"),
     shareModalCancelBtn: document.getElementById("shareModalCancelBtn"),
@@ -2256,9 +2241,6 @@
     if (unitEl) unitEl.disabled = !isEnabled;
   }
 
-  const SCALE_CAN_HEIGHT_MM = 122;
-  const SCALE_CAN_DIAMETER_MM = 66;
-  const PRESENTATION_TABLE_SIZE_MM = 600;
   const DEFAULT_SLICE_BED_SIZE_MM = Object.freeze({ width_mm: 256, depth_mm: 256 });
   const BED_MAP_CUSTOM_MODEL_KEY = "custom";
   const BED_MAP_MANUFACTURERS = Object.freeze([
@@ -2329,24 +2311,6 @@
   const FLOW_LABELS = {standard:"Standard", high_flow:"High Flow", e3d_high_flow:"E3D High Flow",
     tpu_high_flow:"TPU High Flow", tpu285:"TPU285"};
   const SLICE_NOZZLE_FLOW_VALUES = new Set(["", ...Object.keys(FLOW_LABELS)]);
-  const GLTF_UNIT_CONTEXT = Object.freeze({
-    unitKey: "m",
-    unitLabel: "m",
-    mmPerUnit: 1000,
-    confidence: "high",
-    source: "gltf-standard",
-    canHeightUnits: SCALE_CAN_HEIGHT_MM / 1000,
-    canDiameterUnits: SCALE_CAN_DIAMETER_MM / 1000,
-    alternatives: [],
-  });
-
-  function modelControlsText(mode = "orbit") {
-    if (mode === "fly") {
-      return "Venstre træk: kig rundt. Højre træk: roter omkring objekt. Scroll: zoom. W/A/S/D + piletaster + R/F bevæger. Shift = hurtigere.";
-    }
-    return "Mobil: 1 finger roter, 2 fingre zoom.";
-  }
-
   function formatNumberCompact(value) {
     const n = Number(value || 0);
     if (!Number.isFinite(n)) return "0";
@@ -2369,239 +2333,6 @@
     const n = Number(value);
     if (!Number.isFinite(n)) return "-";
     return `${n.toLocaleString("da-DK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kr.`;
-  }
-
-  function extractUnitHintFromFilename(filename = "") {
-    const name = String(filename || "").toLowerCase();
-    if (!name) return "";
-    const token = "(?:^|[ _\\-.])";
-    const tail = "(?:$|[ _\\-.])";
-    if (new RegExp(`${token}(mm|millimeter|millimeters|millimetre|millimetres)${tail}`).test(name)) return "mm";
-    if (new RegExp(`${token}(cm|centimeter|centimeters|centimetre|centimetres)${tail}`).test(name)) return "cm";
-    if (new RegExp(`${token}(in|inch|inches)${tail}`).test(name)) return "in";
-    if (new RegExp(`${token}(m|meter|meters|metre|metres)${tail}`).test(name)) return "m";
-    return "";
-  }
-
-  function buildModelUnitContext(rawHeightUnits = 0, filename = "") {
-    const raw = Number(rawHeightUnits || 0);
-    const candidates = [
-      { unitKey: "mm", unitLabel: "mm", mmPerUnit: 1, priorPenalty: 0 },
-      { unitKey: "cm", unitLabel: "cm", mmPerUnit: 10, priorPenalty: 0.45 },
-      { unitKey: "in", unitLabel: "inch", mmPerUnit: 25.4, priorPenalty: 0.7 },
-      { unitKey: "m", unitLabel: "m", mmPerUnit: 1000, priorPenalty: 1.2 },
-    ];
-    const defaultContext = {
-      unitKey: "mm",
-      unitLabel: "mm",
-      mmPerUnit: 1,
-      confidence: "low",
-      source: "fallback",
-      canHeightUnits: SCALE_CAN_HEIGHT_MM,
-      canDiameterUnits: SCALE_CAN_DIAMETER_MM,
-      alternatives: [],
-    };
-    if (!Number.isFinite(raw) || raw <= 0) return defaultContext;
-
-    const hint = extractUnitHintFromFilename(filename);
-
-    // Most STL/OBJ exports from slicer workflows are already in mm.
-    // Keep a conservative default in common model size ranges unless filename explicitly hints another unit.
-    if (!hint) {
-      const assumedMmHeight = raw;
-      if (assumedMmHeight >= 8 && assumedMmHeight <= 1200) {
-        return {
-          unitKey: "mm",
-          unitLabel: "mm",
-          suggestedUnitKey: "mm",
-          suggestedUnitLabel: "mm",
-          mmPerUnit: 1,
-          confidence: "medium",
-          source: "default-mm-range",
-          canHeightUnits: SCALE_CAN_HEIGHT_MM,
-          canDiameterUnits: SCALE_CAN_DIAMETER_MM,
-          alternatives: candidates.slice(0, 4).map((candidate) => ({
-            unitKey: candidate.unitKey,
-            unitLabel: candidate.unitLabel,
-            heightMm: raw * candidate.mmPerUnit,
-          })),
-        };
-      }
-    }
-
-    const scoreHeightMm = (heightMm, priorPenalty = 0) => {
-      const h = Number(heightMm || 0);
-      if (!Number.isFinite(h) || h <= 0) return 999;
-      const center = 220;
-      let score = Math.abs(Math.log(h / center)) + priorPenalty;
-      if (h < 20 || h > 5000) score += 1.25;
-      if (h < 5 || h > 20000) score += 2.4;
-      return score;
-    };
-
-    const scored = candidates
-      .map((candidate) => {
-        const heightMm = raw * candidate.mmPerUnit;
-        let score = scoreHeightMm(heightMm, candidate.priorPenalty);
-        if (hint && hint === candidate.unitKey) score -= 2.2;
-        return {
-          candidate,
-          heightMm,
-          score,
-        };
-      })
-      .sort((a, b) => a.score - b.score);
-
-    const best = scored[0];
-    const second = scored[1];
-    const margin = second ? (second.score - best.score) : 1;
-    const confidence = hint
-      ? "high"
-      : (margin >= 1.1 ? "high" : (margin >= 0.5 ? "medium" : "low"));
-
-    const mmCandidate = candidates[0];
-    const guessed = best.candidate;
-    const useConservativeMm = !hint && guessed.unitKey !== "mm" && confidence !== "high";
-    const selected = useConservativeMm ? mmCandidate : guessed;
-    const resolvedConfidence = useConservativeMm ? "low" : confidence;
-    const resolvedSource = hint
-      ? "filename"
-      : (useConservativeMm ? "auto-mm-fallback" : "auto");
-
-    const mmPerUnit = Number(selected.mmPerUnit || 1);
-    const canHeightUnits = SCALE_CAN_HEIGHT_MM / mmPerUnit;
-    const canDiameterUnits = SCALE_CAN_DIAMETER_MM / mmPerUnit;
-
-    return {
-      unitKey: selected.unitKey,
-      unitLabel: selected.unitLabel,
-      suggestedUnitKey: guessed.unitKey,
-      suggestedUnitLabel: guessed.unitLabel,
-      mmPerUnit,
-      confidence: resolvedConfidence,
-      source: resolvedSource,
-      canHeightUnits,
-      canDiameterUnits,
-      alternatives: scored.slice(0, 4).map((entry) => ({
-        unitKey: entry.candidate.unitKey,
-        unitLabel: entry.candidate.unitLabel,
-        heightMm: entry.heightMm,
-      })),
-    };
-  }
-
-  function formatModelHeight(value, unitContext = null) {
-    const n = Number(value || 0);
-    if (!Number.isFinite(n) || n <= 0) return "";
-    return `Højde: ${formatHeightDisplayValue(n, unitContext)}`;
-  }
-
-  function formatHeightDisplayValue(value, unitContext = null) {
-    const n = Number(value || 0);
-    if (!Number.isFinite(n) || n <= 0) return "Ukendt";
-    if (unitContext && Number.isFinite(Number(unitContext.mmPerUnit)) && Number(unitContext.mmPerUnit) > 0) {
-      const mmPerUnit = Number(unitContext.mmPerUnit);
-      const label = String(unitContext.unitLabel || "mm");
-      const confidence = String(unitContext.confidence || "low");
-      const mmValue = n * mmPerUnit;
-      const prettyMm = formatNumberCompact(mmValue);
-      if (label === "mm") {
-        if (confidence === "low") return `${prettyMm} mm (auto-usikker)`;
-        if (confidence === "medium") return `${prettyMm} mm (auto: mm)`;
-        return `${prettyMm} mm`;
-      }
-      const rawPretty = formatNumberCompact(n);
-      if (confidence === "low") return `${prettyMm} mm (auto-usikker: ${rawPretty} ${label}?)`;
-      if (confidence === "medium") return `${prettyMm} mm (auto: ${rawPretty} ${label})`;
-      return `${prettyMm} mm (fra ${rawPretty} ${label})`;
-    }
-    const pretty = n >= 100 ? n.toFixed(0) : n.toFixed(1);
-    return `${pretty} mm (forudsat mm-eksport)`;
-  }
-
-  function buildUnitHintText(unitContext = null) {
-    if (!unitContext) return "Enheder: forudsat mm.";
-    const label = String(unitContext.unitLabel || "mm");
-    const suggestedLabel = String(unitContext.suggestedUnitLabel || label);
-    const source = String(unitContext.source || "auto");
-    const confidence = String(unitContext.confidence || "low");
-
-    if (source === "gltf-standard") {
-      return "Enheder: glTF bruger meter, vises konverteret til mm.";
-    }
-    if (source === "filename") {
-      return `Enheder: læst som ${label} fra filnavn, konverteret til mm.`;
-    }
-    if (source === "default-mm-range") {
-      return "Enheder: standard STL/OBJ antaget som mm (konservativt default).";
-    }
-    if (source === "auto-mm-fallback") {
-      return `Enheder: auto-gæt var ${suggestedLabel}, men vises konservativt som mm.`;
-    }
-    if (confidence === "high") {
-      return `Enheder: auto-gættet som ${label}, konverteret til mm.`;
-    }
-    if (confidence === "medium") {
-      return `Enheder: auto-gæt ${label}, konverteret til mm.`;
-    }
-
-    if (Array.isArray(unitContext.alternatives) && unitContext.alternatives.length > 1) {
-      const alt = unitContext.alternatives
-        .slice(0, 3)
-        .map((item) => `${formatNumberCompact(item.heightMm)} mm (${item.unitLabel})`)
-        .join(" / ");
-      return `Enheder usikre. Mulige højder: ${alt}.`;
-    }
-    return `Enheder usikre (auto-gæt: ${label}).`;
-  }
-
-  function setModelHintMessage(message = "") {
-    if (!els.modelHint) return;
-    const text = String(message || "").trim();
-    els.modelHint.textContent = text;
-    els.modelHint.classList.toggle("hidden", !text);
-  }
-
-  function setModelPreviewLoading(loading = false, pane = "") {
-    const isLoading = !!loading;
-    const targetPane = String(pane || "").toLowerCase();
-    const viewerLoading = isLoading && targetPane === "viewer";
-    const threeLoading = isLoading && targetPane === "three";
-
-    if (els.modelViewerPane) {
-      els.modelViewerPane.classList.toggle("loading", viewerLoading);
-      els.modelViewerPane.setAttribute("aria-busy", viewerLoading ? "true" : "false");
-    }
-    if (els.threePane) {
-      els.threePane.classList.toggle("loading", threeLoading);
-      els.threePane.setAttribute("aria-busy", threeLoading ? "true" : "false");
-    }
-  }
-
-  function updateModelInfoBar({ controls = "", height = "", scale = "" } = {}) {
-    if (els.modelControlHint) {
-      els.modelControlHint.textContent = String(controls || modelControlsText());
-    }
-    if (els.modelHeightHint) {
-      els.modelHeightHint.textContent = String(height || "-");
-    }
-    if (els.modelScaleHint) {
-      els.modelScaleHint.textContent = String(scale || `Dåse ${SCALE_CAN_HEIGHT_MM}x${SCALE_CAN_DIAMETER_MM} mm`);
-    }
-  }
-
-  function buildModelHint(heightValue = 0, extras = [], controlsText = modelControlsText("orbit"), unitContext = null) {
-    const controls = String(controlsText || modelControlsText("orbit"));
-    const heightText = formatModelHeight(heightValue, unitContext);
-    const parts = [controls];
-    if (heightText) parts.push(heightText);
-    if (Array.isArray(extras) && extras.length) {
-      extras.forEach((part) => {
-        const text = String(part || "").trim();
-        if (text) parts.push(text);
-      });
-    }
-    return parts.join(" ");
   }
 
   function mobileActionForTab(tab) {
@@ -4582,7 +4313,8 @@
   }
 
   function meshThumbnailClass(file) {
-    return [".stl", ".obj"].includes(fileNormalizedExt(file)) ? "mesh-thumb" : "";
+    return [".stl", ".obj"].includes(fileNormalizedExt(file)) ? "mesh-thumb" :
+      fileNormalizedExt(file) === ".3mf" ? "mesh-thumb project-thumb" : "";
   }
 
   function filePreviewHtml(file, options = {}) {
@@ -4618,10 +4350,6 @@
     }
     if (file.external_cover_url && allowLinkPreview) {
       return `<img src="${esc(file.external_cover_url)}" alt="${esc(displayName || "Link")}" loading="lazy" decoding="async">`;
-    }
-    if (file.preview_3d_thumbnail) {
-      const src = String(file.preview_model_url || file.content_url || "");
-      return `<model-viewer src="${esc(src)}" camera-controls interaction-prompt="none" disable-pan></model-viewer>`;
     }
     if (String(file.mime_type || "").startsWith("image/")) {
       return `<img src="${esc(file.content_url)}" alt="${esc(file.filename)}" loading="lazy">`;
@@ -5143,11 +4871,12 @@
       refresh(map);
     };
   }
-  let printers;
+  let printers, pickSliceModels;
   function bindPrinter() {
     if (state.role !== "admin") return;
     printers = window.initPrinters({
       showSetup: () => showWorkspace("setup", true),
+      pickModels: SLICE_ACTIONS_DISABLED ? null : ()=>pickSliceModels(),
       uiIcon,
       materials:{
         model:()=>state.sliceProfiles?.machines[els.slicePrinterSelect.value]?.model,
@@ -5287,6 +5016,7 @@
   }
   function paintCount() {
     const n=Object.keys(painted).length;
+    plateEl("paintClear").disabled=!n;
     plateEl("paintCount").textContent=n+(n===1?" malet trekant":" malede trekanter");
   }
   function redrawPaint() {
@@ -5357,7 +5087,7 @@
       geometry:{x:0,y:0,z:0,sx:100,sy:100,sz:100}};
   }
   function newWorkPlate() {
-    const plate={id:++workId,parts:[],focus:null};
+    const plate={id:++workId,name:"",parts:[],focus:null};
     workPlates.push(plate);
     return plate;
   }
@@ -5607,7 +5337,7 @@
       const models=plate.parts.map(p=>({file_id:p.file.id,name:p.name,source_plate:p.source,
         source_model:p.sourceModel,rotation:p.rotation,geometry:p.geometry,lock:p.lock,
         paint:s.mode==="paint" && rows.length>1 ? p.paint || {} : {}}));
-      const data={printer:s.printer,process:s.process,mode:s.mode,settings:s.settings,rows,
+      const data={name:plate.name,printer:s.printer,process:s.process,mode:s.mode,settings:s.settings,rows,
         roles:s.effectiveRoles || s.choices,sizes:Object.fromEntries(Object.entries(s.sizes).filter(([,v])=>v)),models};
       if (!models.length && s.mode==="objects") data.mode="roles";
       if (models.length && (s.use || s.mode==="objects")) {
@@ -5654,6 +5384,7 @@
     const group=opening.focus.id;
     workspace.forEach((data,i)=>{
       const plate=i ? newWorkPlate() : opening;
+      plate.name=data.name || "";
       plate.setup=configs[i];
       const assembly=data.assembly;
       if (assembly) Object.assign(plate.setup,{
@@ -5691,7 +5422,7 @@
         showStatus(els.sliceModalStatus,"Projekt gemt · "+item.filename,"ok");
       }
     });
-    window.bindSlicePicker({
+    pickSliceModels=window.bindSlicePicker({
       api,uiIcon,children:listDirectChildren,canOpen:canUseSlicerForFile,
       ready:()=>!workPlate || canChangePlate(),
       initialFolder:()=>workPlate?.focus?.file.folder_path || currentFolder() || state.homeFolder,
@@ -5705,6 +5436,17 @@
         return item;
       },
       openModels:addWorkModels,
+    });
+    window.bindPlateName({
+      active:()=>canChangePlate() && workPlate,
+      rename:(plate,name)=>{
+        if (plate.name===name) return;
+        plate.name=name;
+        updateWorkTree();
+        state.slicePreview?.stage.layout();
+        state.slicePreview?.stage.resized();
+        renderSlicePreview();
+      }
     });
     plateEl("addWorkPlate").onclick=()=>{ if (canChangePlate()) selectWorkPlate(newWorkPlate()); };
     plateEl("movePartTo").onchange=e=>{
@@ -5765,7 +5507,7 @@
       problem:text=>showStatus(els.sliceModalStatus,text,"error"),finish:replaceWithCut,
       capacity:()=>33-workPlate.parts.length,
       refresh:()=>{
-        if (state.sliceActiveTool==="cut") { state.sliceActiveTool="view"; updateSliceToolUi(); }
+        if (state.sliceActiveTool==="cut") setSliceToolMode("view");
         if (state.currentSliceFileId && !state.sliceResultWatchSourceId) resetSliceModalStartButtonIdle();
       }
     });
@@ -5841,6 +5583,14 @@
         !els.sliceModal.classList.contains("hidden") && !document.querySelector("dialog[open]"),
       open:enterPaint, close:()=>setSliceToolMode("view"), limit:plateLimit, add:addPlateFilament,
       change:paintChange,clear:()=>{if (Object.keys(painted).length) replacePaint({});},
+      setColor(index,color) {
+        const input=index ? plateEl("plateRows").querySelectorAll('input[type="color"]')[index-1]
+          : plateEl("plateFirstColor").querySelector("input");
+        if (!input || input.disabled) return;
+        input.value=color;
+        input.dispatchEvent(new Event("input",{bubbles:true}));
+        if (index) printers?.spools.targets();
+      },
       undo() {
         if (!paintHistory.length) return;
         paintForward.push(painted);
@@ -6651,12 +6401,9 @@
         select(roles, label, options, plateChoices[key], v => { plateChoices[key] = Number(v); });
       }
     }
-    plateEl("paintTools").classList.toggle("hidden", !painting());
     redrawPaint();
-    if (painting()) {
-      plateEl("plateHelp").textContent = "Vælg en farve, og tryk på modellen. En lav vinkel stopper spanden ved små knæk. Brug F1 som viskelæder. Vælg en del under Objekter for at farve den på én gang.";
-      return;
-    }
+    plateEl("plateHelp").hidden=!!painting();
+    if (painting()) return;
     plateEl("plateHelp").textContent = (objects
       ? "F1 bruger den aktuelle model. De øvrige objekter placeres automatisk på samme plade. Rotation gælder F1."
       : "Vælg hvor hvert filament bruges. Support kræver aktiveret support.") +
@@ -10023,7 +9770,7 @@
   function alignSlicePreviewGroundToModel(preview = state.slicePreview) {
     if (!preview) return;
     // Single shared world plane for everything in preview:
-    // bed/grid/plate top are always locked to world Z=0.
+    // bed and plate top are always locked to world Z=0.
     const targetZ = 0;
 
     if (preview.plateGroup && preview.THREE) {
@@ -10044,8 +9791,6 @@
 
     preview.plateTopZ = targetZ;
     if (preview.bedMesh) preview.bedMesh.position.z = targetZ;
-    if (preview.bedOutline) preview.bedOutline.position.z = targetZ + 0.2;
-    if (preview.axisGrid) preview.axisGrid.position.z = targetZ + 0.14;
   }
 
   function getSliceModelBounds(preview = state.slicePreview) {
@@ -10297,7 +10042,7 @@
 
   function updateSlicePreviewBedSize(widthMm, depthMm) {
     const preview = state.slicePreview;
-    if (!preview || !preview.THREE || !preview.bedMesh || !preview.bedOutline) return;
+    if (!preview || !preview.THREE || !preview.bedMesh) return;
 
     const width = Math.max(40, Number(widthMm || DEFAULT_SLICE_BED_SIZE_MM.width_mm));
     const depth = Math.max(40, Number(depthMm || DEFAULT_SLICE_BED_SIZE_MM.depth_mm));
@@ -10305,13 +10050,6 @@
 
     preview.bedWidthMm = width;
     preview.bedDepthMm = depth;
-    // One world unit is a millimetre. Use a constant 10 mm pitch on non-square plates too.
-    const gridPoints = [];
-    for (let x = 0; x <= width; x += 10) gridPoints.push(x-width/2,-depth/2,0,x-width/2,depth/2,0);
-    for (let y = 0; y <= depth; y += 10) gridPoints.push(-width/2,y-depth/2,0,width/2,y-depth/2,0);
-    preview.axisGrid.geometry.dispose();
-    preview.axisGrid.geometry = new preview.THREE.BufferGeometry();
-    preview.axisGrid.geometry.setAttribute("position",new preview.THREE.Float32BufferAttribute(gridPoints,3));
     preview.halfBase = Math.max(width, depth) * 0.66;
 
     if (preview.bedMesh.geometry && typeof preview.bedMesh.geometry.dispose === "function") {
@@ -10319,23 +10057,11 @@
     }
     preview.bedMesh.geometry = new preview.THREE.PlaneGeometry(width, depth);
 
-    if (preview.bedOutline.geometry && typeof preview.bedOutline.geometry.dispose === "function") {
-      preview.bedOutline.geometry.dispose();
-    }
-    preview.bedOutline.geometry = new preview.THREE.EdgesGeometry(preview.bedMesh.geometry);
     alignSlicePreviewGroundToModel(preview);
     preview.stage?.layout();
     resizeSlicePreview(preview);
     updateSlicePreviewFootprint();
     renderSlicePreview();
-  }
-
-  function setSlicePreviewBedVisualMode(showDefaultBed = true) {
-    const preview = state.slicePreview;
-    if (!preview) return;
-    const visible = !!showDefaultBed;
-    if (preview.bedMesh) preview.bedMesh.visible = visible;
-    if (preview.bedOutline) preview.bedOutline.visible = visible;
   }
 
   function clearSlicePreviewPlate(preview = state.slicePreview) {
@@ -10361,7 +10087,7 @@
     const rawSize = rawBox.getSize(new THREE.Vector3());
 
     // The decorative plate mesh can include handles outside the printable area.
-    // Keep the rectangular grid and the printer dimensions aligned.
+    // Keep the plate aligned with the printer dimensions.
     if (rawSize.x > 0.001 && rawSize.y > 0.001) {
       const scaleX = bedWidth / rawSize.x, scaleY = bedDepth / rawSize.y;
       group.scale.set(scaleX, scaleY, Math.min(scaleX, scaleY));
@@ -10465,7 +10191,6 @@
     preview.scene.add(group);
     preview.plateGroup = group;
     preview.activePlateUrl = assetUrl;
-    setSlicePreviewBedVisualMode(false);
     alignSlicePreviewGroundToModel(preview);
     applySlicePreviewRotation();
     renderSlicePreview();
@@ -10479,7 +10204,6 @@
     if (!selectedModelKey) {
       state.slicePlateLoadToken += 1;
       clearSlicePreviewPlate(preview);
-      setSlicePreviewBedVisualMode(true);
       alignSlicePreviewGroundToModel(preview);
       applySlicePreviewRotation();
       renderSlicePreview();
@@ -10498,7 +10222,6 @@
     const asset = pickSlicerPlateAssetForModel(selectedModelKey, assets);
     if (!asset) {
       clearSlicePreviewPlate(state.slicePreview);
-      setSlicePreviewBedVisualMode(true);
       alignSlicePreviewGroundToModel(state.slicePreview);
       applySlicePreviewRotation();
       renderSlicePreview();
@@ -10509,7 +10232,6 @@
       const loaded = await loadSlicePreviewPlateAsset(asset, loadToken);
       if (!loaded && loadToken === state.slicePlateLoadToken) {
         clearSlicePreviewPlate(state.slicePreview);
-        setSlicePreviewBedVisualMode(true);
         alignSlicePreviewGroundToModel(state.slicePreview);
         applySlicePreviewRotation();
         renderSlicePreview();
@@ -10517,7 +10239,6 @@
     } catch (_err) {
       if (loadToken !== state.slicePlateLoadToken) return;
       clearSlicePreviewPlate(state.slicePreview);
-      setSlicePreviewBedVisualMode(true);
       alignSlicePreviewGroundToModel(state.slicePreview);
       applySlicePreviewRotation();
       renderSlicePreview();
@@ -10574,20 +10295,6 @@
     preview.stage?.destroy();
     clearSlicePreviewPlate(preview);
 
-    if (preview.axisGrid && preview.scene) {
-      preview.scene.remove(preview.axisGrid);
-      disposeSlicePreviewObject(preview.axisGrid);
-    }
-    if (preview.bedOutline && preview.scene) {
-      preview.scene.remove(preview.bedOutline);
-      if (preview.bedOutline.geometry && typeof preview.bedOutline.geometry.dispose === "function") {
-        preview.bedOutline.geometry.dispose();
-      }
-      if (preview.bedOutline.material && typeof preview.bedOutline.material.dispose === "function") {
-        preview.bedOutline.material.dispose();
-      }
-    }
-
     if (preview.bedMesh && preview.scene) {
       preview.scene.remove(preview.bedMesh);
       if (preview.bedMesh.geometry && typeof preview.bedMesh.geometry.dispose === "function") {
@@ -10632,13 +10339,6 @@
     const rimLight = new THREE.DirectionalLight(0xe4eeff, 1.1);
     rimLight.position.set(260, 350, 130);
     scene.add(rimLight);
-    const axisGrid = new THREE.LineSegments(
-      new THREE.BufferGeometry(),
-      new THREE.LineBasicMaterial({color:0xc2cbd8,opacity:.18,transparent:true,depthWrite:false})
-    );
-    axisGrid.renderOrder = 2;
-    scene.add(axisGrid);
-
     const bedMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(DEFAULT_SLICE_BED_SIZE_MM.width_mm, DEFAULT_SLICE_BED_SIZE_MM.depth_mm),
       new THREE.MeshStandardMaterial({
@@ -10651,13 +10351,6 @@
       })
     );
     scene.add(bedMesh);
-
-    const bedOutline = new THREE.LineSegments(
-      new THREE.EdgesGeometry(bedMesh.geometry),
-      new THREE.LineBasicMaterial({ color: 0xadb7c6, transparent: true, opacity: 0.68 })
-    );
-    bedOutline.position.z = 0.2;
-    scene.add(bedOutline);
 
     const controls = new OrbitControls(camera, canvas);
     controls.enableDamping = false;
@@ -10672,7 +10365,7 @@
     controls.addEventListener("change", onControlsChange);
 
     const preview = {
-      THREE, renderer, scene, camera, controls, onControlsChange, canvas, bedMesh, bedOutline, axisGrid,
+      THREE, renderer, scene, camera, controls, onControlsChange, canvas, bedMesh,
       modelGroup:null, plateGroup:null, activePlateUrl:"",
       bedWidthMm:Number(DEFAULT_SLICE_BED_SIZE_MM.width_mm),
       bedDepthMm:Number(DEFAULT_SLICE_BED_SIZE_MM.depth_mm),
@@ -10718,6 +10411,11 @@
 
   function updateSliceToolUi() {
     const mode = state.sliceActiveTool;
+    const fitButton = plateEl("sliceToolFitBtn");
+    const fitLabel = mode === "paint" || mode === "cut" ? "Vis model" : "Vis plade";
+    fitButton.title = fitLabel;
+    fitButton.setAttribute("aria-label", fitLabel);
+    fitButton.querySelector("span").textContent = fitLabel;
     for (const button of els.sliceModal.querySelectorAll(".slice-stage-tool-btn")) {
       const current = button.id.toLowerCase() === "slicetool"+mode+"btn";
       button.classList.toggle("active",current);
@@ -10738,14 +10436,15 @@
 
   function setSliceToolMode(mode = "view") {
     if (cutTool?.pending) return;
-    if (mode!=="cut") cutTool?.close();
     const previous=state.sliceActiveTool;
     state.sliceActiveTool = mode;
-    els.sliceModal.classList.toggle("paint-active",mode==="paint");
-    if (previous!==mode && (previous==="paint" || mode==="paint")) {
+    if (mode!=="cut") cutTool?.close();
+    const isolated=mode==="paint" || mode==="cut";
+    els.sliceModal.classList.toggle("model-isolated",isolated);
+    if (previous!==mode && (isolated || previous==="paint" || previous==="cut")) {
       requestAnimationFrame(()=>{
-        if (state.sliceActiveTool===mode && state.slicePreview?.modelGroup)
-          state.slicePreview.stage.fit(mode==="paint" ? "model" : "plate");
+        if (state.sliceActiveTool!==mode || !state.slicePreview?.modelGroup) return;
+        state.slicePreview.stage.fit(isolated ? "model" : workPlates.length>1 ? "all" : "plate");
       });
     }
     updateSliceToolUi();
@@ -11387,8 +11086,12 @@
       const [profiles] = await Promise.all([loadSliceProfiles(true),printerList]);
       if (workPlate!==openingPlate) return;
       const paired=printers?.spools.selected();
-      const preferred=(profiles.machines[state.lastSliceSelection.printer_profile] && state.lastSliceSelection.printer_profile) ||
-        (paired && profiles.printers.find(name=>profiles.machines[name]?.model===paired.model && profiles.machines[name].diameter==="0.4"));
+      const saved=state.lastSliceSelection.printer_profile;
+      const matching=paired ? profiles.printers.filter(name=>profiles.machines[name]?.model===paired.model) : [];
+      // A paired device takes precedence over a stale profile for a different model.
+      const preferred=matching.length && !matching.includes(saved)
+        ? matching.find(name=>profiles.machines[name].diameter==="0.4") || matching[0]
+        : saved;
       renderPrinterModels(preferred);
       renderSliceSelect(els.slicePrintProfileSelect, profiles.print_profiles, "Auto / fra config");
       renderSliceSelect(els.sliceProcessProfileSelect, profiles.print_profiles, "Auto / fra config");
@@ -11487,12 +11190,18 @@
         } catch(e) {showStatus(els.sliceModalStatus,e.message,"error");}
         if (!workPlate) return;
       }
+      const importedName=i=>{
+        const name=String(plates[i]?.name || "").trim();
+        return name==="Plade "+(i+1) ? "" : Array.from(name).slice(0,60).join("");
+      };
+      if (!restored) openingPlate.name=importedName(0);
       if (!restored && plates.length>1) {
         snapshotPlate();
         const original=openingPlate.focus;
         original.project=original.id;
         for (let i=1;i<plates.length;i++) {
           const extra=newWorkPlate();
+          extra.name=importedName(i);
           extra.setup={...openingPlate.setup,mode:"roles",objects:null};
           if (!plates[i].count) continue;
           extra.focus=modelPart(file);
@@ -15073,7 +14782,7 @@
         return;
       }
       showStatus(statusEl, "");
-      await open3DModal(file);
+      await open3DModal({...file,id:fileId});
       return;
     }
 
@@ -17310,1285 +17019,11 @@
   }
 
   async function ensureThreeModules() {
-    if (state.threeModules) return state.threeModules;
-    const sources = [
-      {
-        three: "/static/vendor/three/build/three.module.min.js",
-        orbit: "/static/vendor/three/examples/jsm/controls/OrbitControls.js",
-        fly: "/static/vendor/three/examples/jsm/controls/FlyControls.js",
-        stl: "/static/vendor/three/examples/jsm/loaders/STLLoader.js",
-        obj: "/static/vendor/three/examples/jsm/loaders/OBJLoader.js",
-      },
-      {
-        three: "https://esm.sh/three@0.166.1",
-        orbit: "https://esm.sh/three@0.166.1/examples/jsm/controls/OrbitControls.js",
-        fly: "https://esm.sh/three@0.166.1/examples/jsm/controls/FlyControls.js",
-        stl: "https://esm.sh/three@0.166.1/examples/jsm/loaders/STLLoader.js",
-        obj: "https://esm.sh/three@0.166.1/examples/jsm/loaders/OBJLoader.js",
-      },
-      {
-        three: "https://cdn.jsdelivr.net/npm/three@0.166.1/+esm",
-        orbit: "https://cdn.jsdelivr.net/npm/three@0.166.1/examples/jsm/controls/OrbitControls.js/+esm",
-        fly: "https://cdn.jsdelivr.net/npm/three@0.166.1/examples/jsm/controls/FlyControls.js/+esm",
-        stl: "https://cdn.jsdelivr.net/npm/three@0.166.1/examples/jsm/loaders/STLLoader.js/+esm",
-        obj: "https://cdn.jsdelivr.net/npm/three@0.166.1/examples/jsm/loaders/OBJLoader.js/+esm",
-      },
-    ];
-
-    let lastErr = null;
-    for (const src of sources) {
-      try {
-        const THREE = await import(src.three);
-        const [{ OrbitControls }, { FlyControls }, { STLLoader }, { OBJLoader }] = await Promise.all([
-          import(src.orbit),
-          import(src.fly),
-          import(src.stl),
-          import(src.obj),
-        ]);
-        state.threeModules = { THREE, OrbitControls, FlyControls, STLLoader, OBJLoader };
-        return state.threeModules;
-      } catch (err) {
-        lastErr = err;
-      }
-    }
-
-    const message = lastErr && lastErr.message ? lastErr.message : "Ukendt importfejl";
-    throw new Error(`Kunne ikke indlæse 3D biblioteker: ${message}`);
+    state.threeModules ||= await window.loadFjordThree();
+    return state.threeModules;
   }
 
-  function cleanupThree() {
-    if (!state.three) return;
-    const t = state.three;
-    if (t.frameId) cancelAnimationFrame(t.frameId);
-    if (t.controls && typeof t.controls.dispose === "function") t.controls.dispose();
-    if (t.renderer) t.renderer.dispose();
-    if (t.onResize) window.removeEventListener("resize", t.onResize);
-    if (t.onKeyDown) window.removeEventListener("keydown", t.onKeyDown);
-    if (t.onKeyUp) window.removeEventListener("keyup", t.onKeyUp);
-    if (t.onBlur) window.removeEventListener("blur", t.onBlur);
-    if (t.onMouseDown && t.canvas) t.canvas.removeEventListener("mousedown", t.onMouseDown);
-    if (t.onMouseMove) window.removeEventListener("mousemove", t.onMouseMove);
-    if (t.onMouseUp) window.removeEventListener("mouseup", t.onMouseUp);
-    if (t.onMouseLeave && t.canvas) t.canvas.removeEventListener("mouseleave", t.onMouseLeave);
-    if (t.onWheel && t.canvas) t.canvas.removeEventListener("wheel", t.onWheel);
-    if (t.onContextMenu && t.canvas) t.canvas.removeEventListener("contextmenu", t.onContextMenu);
-    state.three = null;
-  }
-
-  async function open3DModal(file) {
-    if (!file || !els.modelModal) return;
-    const loadToken = Number(state.modelPreviewLoadToken || 0) + 1;
-    state.modelPreviewLoadToken = loadToken;
-    const isActiveLoad = () => Number(state.modelPreviewLoadToken || 0) === loadToken;
-
-    state.modelModalCloseGuardUntil = 0;
-    cleanupThree();
-    if (els.modelViewer) els.modelViewer.removeAttribute("src");
-    setModelPreviewLoading(false);
-
-    if (els.modelTitle) els.modelTitle.textContent = `3D: ${file.filename || ""}`;
-    setModelHintMessage("");
-    updateModelInfoBar({
-      controls: modelControlsText(),
-      height: "Måler...",
-      scale: `Dåse ${SCALE_CAN_HEIGHT_MM}x${SCALE_CAN_DIAMETER_MM} mm`,
-    });
-    els.modelModal.classList.remove("hidden");
-
-    const ext = String(file.ext || "").toLowerCase();
-    if (ext === ".glb" || ext === ".gltf") {
-      if (els.modelViewerPane) els.modelViewerPane.classList.remove("hidden");
-      if (els.threePane) els.threePane.classList.add("hidden");
-      setModelPreviewLoading(true, "viewer");
-      if (els.modelViewer) {
-        const viewer = els.modelViewer;
-        viewer.setAttribute("environment-image", "neutral");
-        viewer.setAttribute("shadow-intensity", "1.25");
-        viewer.setAttribute("shadow-softness", "0.95");
-        viewer.style.background = "transparent";
-
-        const onLoad = () => {
-          viewer.removeEventListener("error", onError);
-          if (!isActiveLoad()) return;
-          setModelPreviewLoading(false);
-
-          let height = 0;
-          try {
-            if (typeof viewer.getDimensions === "function") {
-              const dims = viewer.getDimensions();
-              if (dims && Number.isFinite(Number(dims.y))) {
-                height = Number(dims.y);
-              }
-            }
-          } catch (_err) {
-            height = 0;
-          }
-          const unitContext = GLTF_UNIT_CONTEXT;
-          const heightLabel = formatHeightDisplayValue(height, unitContext);
-          updateModelInfoBar({
-            controls: modelControlsText(),
-            height: heightLabel,
-            scale: "Reference-dåse vises i STL/OBJ preview",
-          });
-          const extraHints = [buildUnitHintText(unitContext)];
-          if (els.modelHint) els.modelHint.textContent = buildModelHint(height, extraHints, modelControlsText(), unitContext);
-        };
-
-        const onError = () => {
-          viewer.removeEventListener("load", onLoad);
-          if (!isActiveLoad()) return;
-          setModelPreviewLoading(false);
-          updateModelInfoBar({
-            controls: "Kunne ikke åbne model",
-            height: "-",
-            scale: "-",
-          });
-          setModelHintMessage("Kunne ikke åbne 3D filen i preview.");
-        };
-
-        viewer.addEventListener("load", onLoad, { once: true });
-        viewer.addEventListener("error", onError, { once: true });
-        viewer.setAttribute("src", file.content_url || "");
-      } else {
-        setModelPreviewLoading(false);
-      }
-      updateModelInfoBar({
-        controls: modelControlsText(),
-        height: "Måler...",
-        scale: "Reference-dåse vises i STL/OBJ preview",
-      });
-      if (els.modelHint) els.modelHint.textContent = `${buildModelHint()} Måler model...`;
-      return;
-    }
-
-    if (!(ext === ".stl" || ext === ".obj")) {
-      setModelPreviewLoading(false);
-      if (els.modelViewerPane) els.modelViewerPane.classList.add("hidden");
-      if (els.threePane) els.threePane.classList.add("hidden");
-      updateModelInfoBar({
-        controls: "Preview ikke understøttet",
-        height: "-",
-        scale: "-",
-      });
-      setModelHintMessage("Denne 3D filtype er ikke understøttet i preview endnu.");
-      return;
-    }
-
-    if (els.modelViewerPane) els.modelViewerPane.classList.add("hidden");
-    if (els.threePane) els.threePane.classList.remove("hidden");
-    setModelPreviewLoading(true, "three");
-    if (els.modelViewer) els.modelViewer.removeAttribute("src");
-
-    let modules;
-    try {
-      modules = await ensureThreeModules();
-    } catch (err) {
-      if (!isActiveLoad()) return;
-      setModelPreviewLoading(false);
-      updateModelInfoBar({
-        controls: "Kunne ikke indlæse viewer",
-        height: "-",
-        scale: "-",
-      });
-      setModelHintMessage(`Kunne ikke indlæse 3D viewer: ${err.message || err}`);
-      return;
-    }
-    if (!isActiveLoad()) return;
-    const { THREE, OrbitControls, STLLoader, OBJLoader } = modules;
-
-    cleanupThree();
-
-    if (!els.threeCanvas || !els.threePane) {
-      setModelPreviewLoading(false);
-      return;
-    }
-    const canvas = els.threeCanvas;
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
-    renderer.setPixelRatio(window.devicePixelRatio || 1);
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 5000);
-    camera.position.set(2, 2, 2);
-    camera.up.set(0, 1, 0);
-
-    canvas.style.touchAction = "none";
-    let controls = null;
-    let controlsHintText = modelControlsText("fly");
-    let updateControls = () => {};
-    let handleControlsResize = () => {};
-    let applyControlTarget = (_center, _radius) => {};
-    let onFlyKeyDown = null;
-    let onFlyKeyUp = null;
-    let onFlyBlur = null;
-    let onFlyMouseDown = null;
-    let onFlyMouseMove = null;
-    let onFlyMouseUp = null;
-    let onFlyMouseLeave = null;
-    let onFlyWheel = null;
-    let onFlyContextMenu = null;
-    let baseMoveSpeed = 120;
-    let orbitPickObjects = [];
-    const orbitFallbackTarget = new THREE.Vector3();
-
-    const isTouchPrimary = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
-    if (isTouchPrimary) {
-      controls = new OrbitControls(camera, canvas);
-      controls.enableDamping = true;
-      controls.enablePan = false;
-      controls.rotateSpeed = 0.92;
-      controls.zoomSpeed = 0.95;
-      controls.touches.ONE = THREE.TOUCH.ROTATE;
-      controls.touches.TWO = THREE.TOUCH.DOLLY_ROTATE;
-      controlsHintText = modelControlsText("orbit");
-      updateControls = () => controls.update();
-      handleControlsResize = () => {};
-      applyControlTarget = (center) => {
-        if (controls && controls.target) {
-          controls.target.copy(center);
-          controls.update();
-        }
-      };
-    } else {
-      canvas.tabIndex = 0;
-      canvas.style.outline = "none";
-      const flyState = {
-        dragging: false,
-        dragMode: "",
-        dragMoved: false,
-        lastX: 0,
-        lastY: 0,
-        yaw: 0,
-        pitch: 0,
-        orbitTarget: new THREE.Vector3(),
-        orbitSpherical: new THREE.Spherical(1, Math.PI / 2, 0),
-        speedBoost: 1,
-        keys: {
-          forward: false,
-          back: false,
-          left: false,
-          right: false,
-          up: false,
-          down: false,
-        },
-      };
-
-      controls = {
-        dispose() {},
-      };
-
-      const euler = new THREE.Euler(0, 0, 0, "YXZ");
-      const forwardVec = new THREE.Vector3();
-      const rightVec = new THREE.Vector3();
-      const worldUp = new THREE.Vector3(0, 1, 0);
-      const orbitRaycaster = new THREE.Raycaster();
-      const orbitPointer = new THREE.Vector2();
-      const orbitOffset = new THREE.Vector3();
-
-      const syncYawPitchFromCamera = () => {
-        euler.setFromQuaternion(camera.quaternion, "YXZ");
-        flyState.yaw = euler.y;
-        flyState.pitch = euler.x;
-      };
-
-      const applyYawPitch = () => {
-        const maxPitch = (Math.PI / 2) - 0.01;
-        flyState.pitch = Math.max(-maxPitch, Math.min(maxPitch, flyState.pitch));
-        euler.set(flyState.pitch, flyState.yaw, 0, "YXZ");
-        camera.quaternion.setFromEuler(euler);
-      };
-
-      const movementFromKeys = () => {
-        const dir = new THREE.Vector3(
-          (flyState.keys.right ? 1 : 0) - (flyState.keys.left ? 1 : 0),
-          (flyState.keys.up ? 1 : 0) - (flyState.keys.down ? 1 : 0),
-          (flyState.keys.forward ? 1 : 0) - (flyState.keys.back ? 1 : 0)
-        );
-        if (dir.lengthSq() > 1) dir.normalize();
-        return dir;
-      };
-
-      const pickOrbitTargetFromEvent = (event) => {
-        const rect = canvas.getBoundingClientRect();
-        const width = Math.max(1, Number(rect.width || 1));
-        const height = Math.max(1, Number(rect.height || 1));
-        const x = ((Number(event.clientX || 0) - rect.left) / width) * 2 - 1;
-        const y = -(((Number(event.clientY || 0) - rect.top) / height) * 2 - 1);
-        orbitPointer.set(x, y);
-        orbitRaycaster.setFromCamera(orbitPointer, camera);
-        if (Array.isArray(orbitPickObjects) && orbitPickObjects.length) {
-          const hits = orbitRaycaster.intersectObjects(orbitPickObjects, true);
-          if (hits && hits.length && hits[0] && hits[0].point) {
-            return hits[0].point;
-          }
-        }
-        return orbitFallbackTarget;
-      };
-
-      const beginOrbitDrag = (event) => {
-        const target = pickOrbitTargetFromEvent(event);
-        flyState.orbitTarget.copy(target);
-        orbitOffset.copy(camera.position).sub(flyState.orbitTarget);
-        if (orbitOffset.lengthSq() < 1e-8) orbitOffset.set(0, 0, 1);
-        flyState.orbitSpherical.setFromVector3(orbitOffset);
-      };
-
-      syncYawPitchFromCamera();
-
-      onFlyKeyDown = (event) => {
-        if (!event) return;
-        const key = String(event.key || "");
-        if (key === "Shift") {
-          flyState.speedBoost = 2.7;
-          return;
-        }
-        if (key === "w" || key === "W" || key === "ArrowUp") {
-          flyState.keys.forward = true;
-          event.preventDefault();
-          return;
-        }
-        if (key === "s" || key === "S" || key === "ArrowDown") {
-          flyState.keys.back = true;
-          event.preventDefault();
-          return;
-        }
-        if (key === "a" || key === "A" || key === "ArrowLeft") {
-          flyState.keys.left = true;
-          event.preventDefault();
-          return;
-        }
-        if (key === "d" || key === "D" || key === "ArrowRight") {
-          flyState.keys.right = true;
-          event.preventDefault();
-          return;
-        }
-        if (key === "r" || key === "R") {
-          flyState.keys.up = true;
-          event.preventDefault();
-          return;
-        }
-        if (key === "f" || key === "F") {
-          flyState.keys.down = true;
-          event.preventDefault();
-        }
-      };
-
-      onFlyKeyUp = (event) => {
-        if (!event) return;
-        const key = String(event.key || "");
-        if (key === "Shift") {
-          flyState.speedBoost = 1;
-          return;
-        }
-        if (key === "w" || key === "W" || key === "ArrowUp") {
-          flyState.keys.forward = false;
-          event.preventDefault();
-          return;
-        }
-        if (key === "s" || key === "S" || key === "ArrowDown") {
-          flyState.keys.back = false;
-          event.preventDefault();
-          return;
-        }
-        if (key === "a" || key === "A" || key === "ArrowLeft") {
-          flyState.keys.left = false;
-          event.preventDefault();
-          return;
-        }
-        if (key === "d" || key === "D" || key === "ArrowRight") {
-          flyState.keys.right = false;
-          event.preventDefault();
-          return;
-        }
-        if (key === "r" || key === "R") {
-          flyState.keys.up = false;
-          event.preventDefault();
-          return;
-        }
-        if (key === "f" || key === "F") {
-          flyState.keys.down = false;
-          event.preventDefault();
-        }
-      };
-
-      onFlyMouseDown = (event) => {
-        if (!event) return;
-        const button = Number(event.button);
-        if (button !== 0 && button !== 2) return;
-        flyState.dragging = true;
-        flyState.dragMode = button === 2 ? "orbit" : "look";
-        flyState.dragMoved = false;
-        flyState.lastX = Number(event.clientX || 0);
-        flyState.lastY = Number(event.clientY || 0);
-        if (flyState.dragMode === "orbit") {
-          beginOrbitDrag(event);
-        }
-        canvas.focus({ preventScroll: true });
-        event.preventDefault();
-      };
-
-      onFlyMouseMove = (event) => {
-        if (!event || !flyState.dragging) return;
-        const currentX = Number(event.clientX || 0);
-        const currentY = Number(event.clientY || 0);
-        const dx = currentX - flyState.lastX;
-        const dy = currentY - flyState.lastY;
-        if (Math.abs(dx) + Math.abs(dy) >= 2) {
-          flyState.dragMoved = true;
-        }
-        flyState.lastX = currentX;
-        flyState.lastY = currentY;
-
-        if (flyState.dragMode === "orbit") {
-          const orbitSensitivity = 0.0046;
-          flyState.orbitSpherical.theta -= dx * orbitSensitivity;
-          flyState.orbitSpherical.phi -= dy * orbitSensitivity;
-          const minPhi = 0.03;
-          const maxPhi = Math.PI - 0.03;
-          flyState.orbitSpherical.phi = Math.max(minPhi, Math.min(maxPhi, flyState.orbitSpherical.phi));
-          orbitOffset.setFromSpherical(flyState.orbitSpherical);
-          camera.position.copy(flyState.orbitTarget).add(orbitOffset);
-          camera.lookAt(flyState.orbitTarget);
-          syncYawPitchFromCamera();
-          return;
-        }
-
-        const lookSensitivity = 0.0024;
-        flyState.yaw -= dx * lookSensitivity;
-        flyState.pitch -= dy * lookSensitivity;
-        applyYawPitch();
-      };
-
-      onFlyBlur = () => {
-        flyState.speedBoost = 1;
-        flyState.dragging = false;
-        flyState.dragMode = "";
-        flyState.keys.forward = false;
-        flyState.keys.back = false;
-        flyState.keys.left = false;
-        flyState.keys.right = false;
-        flyState.keys.up = false;
-        flyState.keys.down = false;
-      };
-
-      onFlyMouseUp = () => {
-        if (flyState.dragging && flyState.dragMoved) {
-          state.modelModalCloseGuardUntil = Date.now() + 280;
-        }
-        flyState.dragging = false;
-        flyState.dragMode = "";
-        flyState.dragMoved = false;
-      };
-
-      onFlyMouseLeave = () => {
-        flyState.dragging = false;
-        flyState.dragMode = "";
-        flyState.dragMoved = false;
-      };
-
-      onFlyWheel = (event) => {
-        if (!event) return;
-        const delta = Number(event.deltaY || 0);
-        if (!Number.isFinite(delta) || delta === 0) return;
-
-        event.preventDefault();
-
-        const wheelFactor = Math.max(0.35, Math.min(2.4, Math.abs(delta) / 100));
-        const direction = delta < 0 ? 1 : -1;
-
-        const orbitAnchor = flyState.dragMode === "orbit"
-          ? flyState.orbitTarget
-          : orbitFallbackTarget;
-        const distanceToAnchor = Math.max(0.001, camera.position.distanceTo(orbitAnchor));
-        const baseStep = Math.max(distanceToAnchor * 0.12, 1.0);
-        const signedStep = direction * baseStep * wheelFactor;
-
-        if (flyState.dragMode === "orbit") {
-          orbitOffset.copy(camera.position).sub(flyState.orbitTarget);
-          let currentDistance = orbitOffset.length();
-          if (!Number.isFinite(currentDistance) || currentDistance <= 0) {
-            currentDistance = distanceToAnchor;
-          }
-          const minDistance = Math.max((camera.near || 0.01) * 4, 0.04);
-          const maxDistance = Math.max(minDistance * 2, (camera.far || 100) * 0.45);
-          const nextDistance = Math.max(minDistance, Math.min(maxDistance, currentDistance - signedStep));
-          if (orbitOffset.lengthSq() < 1e-8) {
-            orbitOffset.set(0, 0, nextDistance);
-          } else {
-            orbitOffset.setLength(nextDistance);
-          }
-          camera.position.copy(flyState.orbitTarget).add(orbitOffset);
-          camera.lookAt(flyState.orbitTarget);
-          syncYawPitchFromCamera();
-          return;
-        }
-
-        camera.getWorldDirection(forwardVec);
-        forwardVec.normalize();
-        camera.position.addScaledVector(forwardVec, signedStep);
-      };
-
-      onFlyContextMenu = (event) => {
-        if (event) event.preventDefault();
-      };
-
-      window.addEventListener("keydown", onFlyKeyDown);
-      window.addEventListener("keyup", onFlyKeyUp);
-      window.addEventListener("blur", onFlyBlur);
-      canvas.addEventListener("mousedown", onFlyMouseDown);
-      window.addEventListener("mousemove", onFlyMouseMove);
-      window.addEventListener("mouseup", onFlyMouseUp);
-      canvas.addEventListener("mouseleave", onFlyMouseLeave);
-      canvas.addEventListener("wheel", onFlyWheel, { passive: false });
-      canvas.addEventListener("contextmenu", onFlyContextMenu);
-
-      const clock = new THREE.Clock();
-      updateControls = () => {
-        const delta = clock.getDelta();
-        const dir = movementFromKeys();
-        if (dir.lengthSq() <= 0) return;
-
-        const speed = baseMoveSpeed * flyState.speedBoost;
-        const step = speed * delta;
-        camera.getWorldDirection(forwardVec);
-        forwardVec.normalize();
-        rightVec.crossVectors(forwardVec, worldUp).normalize();
-
-        if (dir.z !== 0) camera.position.addScaledVector(forwardVec, dir.z * step);
-        if (dir.x !== 0) camera.position.addScaledVector(rightVec, dir.x * step);
-        if (dir.y !== 0) camera.position.y += dir.y * step;
-      };
-
-      applyControlTarget = (center, radius) => {
-        camera.lookAt(center);
-        syncYawPitchFromCamera();
-        baseMoveSpeed = Math.max(radius * 1.65, 40);
-      };
-      controlsHintText = modelControlsText("fly");
-    }
-
-    const hemi = new THREE.HemisphereLight(0xffffff, 0x223344, 0.9);
-    scene.add(hemi);
-    const dir = new THREE.DirectionalLight(0xffffff, 0.9);
-    dir.position.set(5, 8, 6);
-    dir.castShadow = true;
-    dir.shadow.bias = -0.00025;
-    dir.shadow.mapSize.set(1024, 1024);
-    scene.add(dir.target);
-    scene.add(dir);
-
-    function createWalnutTexture() {
-      const sizePx = 512;
-      const canvasTexture = document.createElement("canvas");
-      canvasTexture.width = sizePx;
-      canvasTexture.height = sizePx;
-      const ctx = canvasTexture.getContext("2d");
-      if (!ctx) return null;
-
-      const base = ctx.createLinearGradient(0, 0, sizePx, sizePx);
-      base.addColorStop(0, "#6a422a");
-      base.addColorStop(0.5, "#4f311f");
-      base.addColorStop(1, "#3b2519");
-      ctx.fillStyle = base;
-      ctx.fillRect(0, 0, sizePx, sizePx);
-
-      for (let y = 0; y < sizePx; y += 2) {
-        const wobble = Math.sin(y * 0.06) * 7 + Math.sin(y * 0.013) * 5;
-        const alpha = 0.06 + (Math.sin(y * 0.091) + 1) * 0.03;
-        ctx.fillStyle = `rgba(219, 171, 124, ${alpha.toFixed(3)})`;
-        ctx.fillRect(0, y, sizePx, 1);
-        ctx.fillStyle = `rgba(40, 23, 15, ${(alpha * 0.85).toFixed(3)})`;
-        ctx.fillRect(Math.max(0, wobble), y + 1, sizePx, 1);
-      }
-
-      for (let i = 0; i < 10; i += 1) {
-        const cx = 40 + Math.random() * (sizePx - 80);
-        const cy = 40 + Math.random() * (sizePx - 80);
-        const r = 12 + Math.random() * 24;
-        const knot = ctx.createRadialGradient(cx, cy, r * 0.2, cx, cy, r);
-        knot.addColorStop(0, "rgba(130, 84, 56, 0.45)");
-        knot.addColorStop(0.7, "rgba(82, 50, 33, 0.22)");
-        knot.addColorStop(1, "rgba(0, 0, 0, 0)");
-        ctx.fillStyle = knot;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      const texture = new THREE.CanvasTexture(canvasTexture);
-      texture.wrapS = THREE.RepeatWrapping;
-      texture.wrapT = THREE.RepeatWrapping;
-      texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy() || 1, 8);
-      if ("colorSpace" in texture && "SRGBColorSpace" in THREE) {
-        texture.colorSpace = THREE.SRGBColorSpace;
-      }
-      return texture;
-    }
-
-    function createCanLabelTexture() {
-      const width = 1024;
-      const height = 512;
-      const canvasTexture = document.createElement("canvas");
-      canvasTexture.width = width;
-      canvasTexture.height = height;
-      const ctx = canvasTexture.getContext("2d");
-      if (!ctx) return null;
-
-      const base = ctx.createLinearGradient(0, 0, width, 0);
-      base.addColorStop(0, "#991d19");
-      base.addColorStop(0.35, "#c43029");
-      base.addColorStop(0.65, "#b62620");
-      base.addColorStop(1, "#861712");
-      ctx.fillStyle = base;
-      ctx.fillRect(0, 0, width, height);
-
-      ctx.fillStyle = "#eceff3";
-      ctx.fillRect(0, Math.floor(height * 0.42), width, Math.floor(height * 0.16));
-
-      ctx.fillStyle = "rgba(255,255,255,0.22)";
-      for (let x = 0; x < width; x += 6) {
-        const alpha = 0.02 + ((Math.sin(x * 0.023) + 1) * 0.03);
-        ctx.fillStyle = `rgba(255,255,255,${alpha.toFixed(3)})`;
-        ctx.fillRect(x, 0, 2, height);
-      }
-
-      ctx.fillStyle = "rgba(255,255,255,0.92)";
-      ctx.font = "700 96px system-ui";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText("SODA", width * 0.5, height * 0.31);
-
-      ctx.fillStyle = "rgba(255,255,255,0.84)";
-      ctx.font = "600 44px system-ui";
-      ctx.fillText("33 cl", width * 0.5, height * 0.73);
-
-      const texture = new THREE.CanvasTexture(canvasTexture);
-      texture.wrapS = THREE.RepeatWrapping;
-      texture.wrapT = THREE.ClampToEdgeWrapping;
-      texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy() || 1, 8);
-      if ("colorSpace" in texture && "SRGBColorSpace" in THREE) {
-        texture.colorSpace = THREE.SRGBColorSpace;
-      }
-      return texture;
-    }
-
-    function chooseCanPosition(tableInfo, canRadius) {
-      const { modelBox, modelCenter, topWidth, topDepth } = tableInfo;
-      const safety = canRadius * 1.35;
-      const tableMinX = modelCenter.x - topWidth / 2 + canRadius * 1.1;
-      const tableMaxX = modelCenter.x + topWidth / 2 - canRadius * 1.1;
-      const tableMinZ = modelCenter.z - topDepth / 2 + canRadius * 1.1;
-      const tableMaxZ = modelCenter.z + topDepth / 2 - canRadius * 1.1;
-
-      const pad = canRadius * 1.35;
-      const minX = modelBox.min.x - pad;
-      const maxX = modelBox.max.x + pad;
-      const minZ = modelBox.min.z - pad;
-      const maxZ = modelBox.max.z + pad;
-
-      const insideExpandedModel = (x, z) => x >= minX && x <= maxX && z >= minZ && z <= maxZ;
-      const insideTable = (x, z) => x >= tableMinX && x <= tableMaxX && z >= tableMinZ && z <= tableMaxZ;
-
-      const candidates = [
-        { x: modelBox.max.x + safety + canRadius, z: modelCenter.z },
-        { x: modelBox.min.x - safety - canRadius, z: modelCenter.z },
-        { x: modelCenter.x, z: modelBox.max.z + safety + canRadius },
-        { x: modelCenter.x, z: modelBox.min.z - safety - canRadius },
-      ];
-
-      for (const cand of candidates) {
-        if (insideTable(cand.x, cand.z) && !insideExpandedModel(cand.x, cand.z)) {
-          return cand;
-        }
-      }
-
-      const fallback = candidates[0];
-      const clamped = {
-        x: Math.min(tableMaxX, Math.max(tableMinX, fallback.x)),
-        z: Math.min(tableMaxZ, Math.max(tableMinZ, fallback.z)),
-      };
-      if (!insideExpandedModel(clamped.x, clamped.z)) {
-        return clamped;
-      }
-
-      return {
-        x: Math.min(tableMaxX, Math.max(tableMinX, maxX + canRadius * 1.1)),
-        z: Math.min(tableMaxZ, Math.max(tableMinZ, modelCenter.z)),
-      };
-    }
-
-    function collectModelSamplePoints(object, maxPoints = 6500) {
-      const meshes = [];
-      object.traverse((node) => {
-        if (!node || !node.isMesh || !node.geometry || typeof node.geometry.getAttribute !== "function") return;
-        const pos = node.geometry.getAttribute("position");
-        if (!pos || !pos.count) return;
-        meshes.push(node);
-      });
-      if (!meshes.length) return [];
-
-      object.updateMatrixWorld(true);
-      const invRoot = object.matrixWorld.clone().invert();
-      const perMeshTarget = Math.max(120, Math.floor(maxPoints / meshes.length));
-      const points = [];
-      const localVertex = new THREE.Vector3();
-      const normalized = new THREE.Vector3();
-
-      for (const mesh of meshes) {
-        const pos = mesh.geometry.getAttribute("position");
-        const step = Math.max(1, Math.floor(pos.count / perMeshTarget));
-        for (let i = 0; i < pos.count; i += step) {
-          localVertex.fromBufferAttribute(pos, i);
-          normalized.copy(localVertex).applyMatrix4(mesh.matrixWorld).applyMatrix4(invRoot);
-          points.push(normalized.clone());
-          if (points.length >= maxPoints) return points;
-        }
-      }
-      return points;
-    }
-
-    function applyBestStandingOrientation(object) {
-      const baseQuaternion = object.quaternion.clone();
-      const samplePoints = collectModelSamplePoints(object, 6500);
-      const bestQuaternion = new THREE.Quaternion();
-      const tempPoint = new THREE.Vector3();
-      let bestScore = -Infinity;
-
-      if (!samplePoints.length) {
-        object.quaternion.copy(baseQuaternion);
-        object.updateMatrixWorld(true);
-        return;
-      }
-
-      const yUp = new THREE.Vector3(0, 1, 0);
-      const upAxes = [
-        new THREE.Vector3(0, 1, 0),
-        new THREE.Vector3(0, -1, 0),
-        new THREE.Vector3(1, 0, 0),
-        new THREE.Vector3(-1, 0, 0),
-        new THREE.Vector3(0, 0, 1),
-        new THREE.Vector3(0, 0, -1),
-      ];
-
-      const candidates = [];
-      const seen = new Set();
-      upAxes.forEach((axis) => {
-        const align = new THREE.Quaternion().setFromUnitVectors(axis, yUp);
-        for (let i = 0; i < 4; i += 1) {
-          const spin = new THREE.Quaternion().setFromAxisAngle(yUp, i * (Math.PI / 2));
-          const localQ = align.clone().multiply(spin);
-          const key = `${localQ.x.toFixed(4)}|${localQ.y.toFixed(4)}|${localQ.z.toFixed(4)}|${localQ.w.toFixed(4)}`;
-          if (!seen.has(key)) {
-            seen.add(key);
-            candidates.push(localQ);
-          }
-        }
-      });
-
-      const evaluateOrientation = (quat) => {
-        let minX = Infinity;
-        let maxX = -Infinity;
-        let minY = Infinity;
-        let maxY = -Infinity;
-        let minZ = Infinity;
-        let maxZ = -Infinity;
-
-        for (let i = 0; i < samplePoints.length; i += 1) {
-          tempPoint.copy(samplePoints[i]).applyQuaternion(quat);
-          if (tempPoint.x < minX) minX = tempPoint.x;
-          if (tempPoint.x > maxX) maxX = tempPoint.x;
-          if (tempPoint.y < minY) minY = tempPoint.y;
-          if (tempPoint.y > maxY) maxY = tempPoint.y;
-          if (tempPoint.z < minZ) minZ = tempPoint.z;
-          if (tempPoint.z > maxZ) maxZ = tempPoint.z;
-        }
-
-        const width = Math.max(maxX - minX, 1e-6);
-        const depth = Math.max(maxZ - minZ, 1e-6);
-        const height = Math.max(maxY - minY, 1e-6);
-        const footprintArea = width * depth;
-        const contactTolerance = Math.max(height * 0.014, 0.4);
-
-        let contactCount = 0;
-        let cMinX = Infinity;
-        let cMaxX = -Infinity;
-        let cMinZ = Infinity;
-        let cMaxZ = -Infinity;
-
-        for (let i = 0; i < samplePoints.length; i += 1) {
-          tempPoint.copy(samplePoints[i]).applyQuaternion(quat);
-          if (tempPoint.y > minY + contactTolerance) continue;
-          contactCount += 1;
-          if (tempPoint.x < cMinX) cMinX = tempPoint.x;
-          if (tempPoint.x > cMaxX) cMaxX = tempPoint.x;
-          if (tempPoint.z < cMinZ) cMinZ = tempPoint.z;
-          if (tempPoint.z > cMaxZ) cMaxZ = tempPoint.z;
-        }
-
-        if (contactCount < 8) return -Infinity;
-
-        const contactWidth = Math.max(cMaxX - cMinX, 1e-6);
-        const contactDepth = Math.max(cMaxZ - cMinZ, 1e-6);
-        const contactArea = contactWidth * contactDepth;
-        const contactRatio = contactArea / footprintArea;
-        const contactAspect = Math.min(contactWidth, contactDepth) / Math.max(contactWidth, contactDepth);
-        const density = contactCount / Math.max(samplePoints.length, 1);
-        const uprightness = height / Math.max(width, depth, 1e-6);
-
-        return (contactRatio * 7.0) + (contactAspect * 2.8) + (density * 2.6) + (Math.min(uprightness, 4) * 0.55);
-      };
-
-      candidates.forEach((localQ) => {
-        const fullQ = baseQuaternion.clone().multiply(localQ);
-        const score = evaluateOrientation(fullQ);
-        if (score > bestScore) {
-          bestScore = score;
-          bestQuaternion.copy(fullQ);
-        }
-      });
-
-      if (bestScore > -Infinity) {
-        object.quaternion.copy(bestQuaternion);
-      } else {
-        object.quaternion.copy(baseQuaternion);
-      }
-      object.updateMatrixWorld(true);
-    }
-
-    function addPresentationTable(object, unitContext = null) {
-      const box = new THREE.Box3().setFromObject(object);
-      const size = box.getSize(new THREE.Vector3());
-      const center = box.getCenter(new THREE.Vector3());
-      const mmPerUnitRaw = Number(unitContext && unitContext.mmPerUnit);
-      const mmPerUnit = Number.isFinite(mmPerUnitRaw) && mmPerUnitRaw > 0 ? mmPerUnitRaw : 1;
-      const mmToUnits = (mm) => Number(mm || 0) / mmPerUnit;
-      const canHeightUnits = Number(unitContext && unitContext.canHeightUnits);
-      const canDiameterUnits = Number(unitContext && unitContext.canDiameterUnits);
-      const referenceCanHeight = Number.isFinite(canHeightUnits) && canHeightUnits > 0
-        ? canHeightUnits
-        : SCALE_CAN_HEIGHT_MM;
-      const referenceCanDiameter = Number.isFinite(canDiameterUnits) && canDiameterUnits > 0
-        ? canDiameterUnits
-        : SCALE_CAN_DIAMETER_MM;
-
-      const targetTableSize = mmToUnits(PRESENTATION_TABLE_SIZE_MM);
-      const edgeMargin = Math.max(referenceCanDiameter * 1.25, mmToUnits(45));
-      const topWidth = Math.max(targetTableSize, size.x + edgeMargin * 2);
-      const topDepth = Math.max(targetTableSize, size.z + edgeMargin * 2);
-      const modelSpan = Math.max(size.x, size.z, referenceCanDiameter);
-      const topThickness = Math.max(mmToUnits(24), modelSpan * 0.055);
-      const legHeight = Math.max(mmToUnits(340), modelSpan * 0.9, size.y * 0.8, referenceCanHeight * 0.45);
-      const legThickness = Math.max(mmToUnits(38), Math.min(topWidth, topDepth) * 0.06);
-      const clearance = Math.max(mmToUnits(2), topThickness * 0.14);
-
-      const topCenterY = box.min.y - clearance - topThickness / 2;
-      const topSurfaceY = topCenterY + topThickness / 2;
-      const legCenterY = topCenterY - topThickness / 2 - legHeight / 2;
-      const insetX = Math.max(topWidth / 2 - legThickness * 1.1, legThickness);
-      const insetZ = Math.max(topDepth / 2 - legThickness * 1.1, legThickness);
-
-      const table = new THREE.Group();
-      table.name = "presentationTable";
-
-      const walnutTopTexture = createWalnutTexture();
-      if (walnutTopTexture) {
-        const topWidthMm = topWidth * mmPerUnit;
-        const topDepthMm = topDepth * mmPerUnit;
-        walnutTopTexture.repeat.set(Math.max(topWidthMm / 120, 1), Math.max(topDepthMm / 120, 1));
-      }
-
-      const topMaterialConfig = {
-        color: 0x6f4a32,
-        roughness: 0.78,
-        metalness: 0.04,
-      };
-      if (walnutTopTexture) topMaterialConfig.map = walnutTopTexture;
-
-      const top = new THREE.Mesh(
-        new THREE.BoxGeometry(topWidth, topThickness, topDepth),
-        new THREE.MeshStandardMaterial(topMaterialConfig)
-      );
-      top.position.set(center.x, topCenterY, center.z);
-      top.castShadow = true;
-      top.receiveShadow = true;
-      table.add(top);
-
-      const legGeometry = new THREE.BoxGeometry(legThickness, legHeight, legThickness);
-      const walnutLegTexture = walnutTopTexture ? walnutTopTexture.clone() : null;
-      if (walnutLegTexture) {
-        const legHeightMm = legHeight * mmPerUnit;
-        walnutLegTexture.repeat.set(1, Math.max(legHeightMm / 70, 1));
-      }
-      const legMaterialConfig = {
-        color: 0x3f2a1d,
-        roughness: 0.86,
-        metalness: 0.03,
-      };
-      if (walnutLegTexture) legMaterialConfig.map = walnutLegTexture;
-      const legMaterial = new THREE.MeshStandardMaterial(legMaterialConfig);
-      [
-        [-insetX, -insetZ],
-        [insetX, -insetZ],
-        [-insetX, insetZ],
-        [insetX, insetZ],
-      ].forEach(([x, z]) => {
-        const leg = new THREE.Mesh(legGeometry, legMaterial);
-        leg.position.set(center.x + x, legCenterY, center.z + z);
-        leg.castShadow = true;
-        leg.receiveShadow = true;
-        table.add(leg);
-      });
-
-      const tableMaterials = [];
-      const seenMaterials = new Set();
-      table.traverse((node) => {
-        if (!node || !node.isMesh || !node.material) return;
-        const materials = Array.isArray(node.material) ? node.material : [node.material];
-        materials.forEach((material) => {
-          if (!material || seenMaterials.has(material)) return;
-          seenMaterials.add(material);
-          const baseOpacity = Number.isFinite(Number(material.opacity)) ? Number(material.opacity) : 1;
-          tableMaterials.push({
-            material,
-            baseOpacity,
-            baseDepthWrite: material.depthWrite !== false,
-          });
-          material.transparent = true;
-          material.opacity = baseOpacity;
-        });
-      });
-
-      scene.add(table);
-      return {
-        modelBox: box.clone(),
-        modelSize: size.clone(),
-        modelCenter: center.clone(),
-        topSurfaceY,
-        topWidth,
-        topDepth,
-        topWidthMm: topWidth * mmPerUnit,
-        topDepthMm: topDepth * mmPerUnit,
-        mmPerUnit,
-        tableMaterials,
-      };
-    }
-
-    function addScaleCan(tableInfo, unitContext = null) {
-      if (!tableInfo) return null;
-      const mmPerUnitRaw = Number(unitContext && unitContext.mmPerUnit);
-      const mmPerUnit = Number.isFinite(mmPerUnitRaw) && mmPerUnitRaw > 0 ? mmPerUnitRaw : 1;
-      const canHeightUnits = Number(unitContext && unitContext.canHeightUnits);
-      const canDiameterUnits = Number(unitContext && unitContext.canDiameterUnits);
-      const canHeight = Number.isFinite(canHeightUnits) && canHeightUnits > 0
-        ? canHeightUnits
-        : SCALE_CAN_HEIGHT_MM;
-      const canDiameter = Number.isFinite(canDiameterUnits) && canDiameterUnits > 0
-        ? canDiameterUnits
-        : SCALE_CAN_DIAMETER_MM;
-      const canRadius = canDiameter / 2;
-
-      const { topSurfaceY } = tableInfo;
-      const { x: canX, z: canZ } = chooseCanPosition(tableInfo, canRadius);
-
-      const canBaseY = topSurfaceY + (0.25 / mmPerUnit);
-      const canGroup = new THREE.Group();
-      canGroup.name = "scaleCan";
-
-      const labelTexture = createCanLabelTexture();
-      const body = new THREE.Mesh(
-        new THREE.CylinderGeometry(canRadius, canRadius, canHeight, 64, 1, true),
-        new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          map: labelTexture || null,
-          roughness: 0.34,
-          metalness: 0.44,
-        })
-      );
-      body.position.set(canX, canBaseY + canHeight / 2, canZ);
-      body.castShadow = true;
-      body.receiveShadow = true;
-      canGroup.add(body);
-
-      const capMaterial = new THREE.MeshStandardMaterial({ color: 0xb3b9c2, roughness: 0.25, metalness: 0.9 });
-      const capTop = new THREE.Mesh(
-        new THREE.CylinderGeometry(canRadius * 0.982, canRadius * 0.982, 1.6, 64),
-        capMaterial
-      );
-      capTop.position.set(canX, canBaseY + canHeight - 0.8, canZ);
-      capTop.castShadow = true;
-      capTop.receiveShadow = true;
-      canGroup.add(capTop);
-
-      const topInset = new THREE.Mesh(
-        new THREE.CylinderGeometry(canRadius * 0.86, canRadius * 0.86, 0.7, 64),
-        new THREE.MeshStandardMaterial({ color: 0x868d97, roughness: 0.34, metalness: 0.82 })
-      );
-      topInset.position.set(canX, canBaseY + canHeight - 0.15, canZ);
-      topInset.castShadow = true;
-      topInset.receiveShadow = true;
-      canGroup.add(topInset);
-
-      const rim = new THREE.Mesh(
-        new THREE.TorusGeometry(canRadius * 0.85, canRadius * 0.05, 18, 64),
-        capMaterial
-      );
-      rim.rotation.x = Math.PI / 2;
-      rim.position.set(canX, canBaseY + canHeight - 0.2, canZ);
-      rim.castShadow = true;
-      rim.receiveShadow = true;
-      canGroup.add(rim);
-
-      const tabRing = new THREE.Mesh(
-        new THREE.TorusGeometry(canRadius * 0.24, canRadius * 0.045, 12, 40),
-        capMaterial
-      );
-      tabRing.rotation.x = Math.PI / 2;
-      tabRing.position.set(canX + canRadius * 0.08, canBaseY + canHeight + 0.55, canZ - canRadius * 0.08);
-      tabRing.castShadow = true;
-      tabRing.receiveShadow = true;
-      canGroup.add(tabRing);
-
-      const tabBridge = new THREE.Mesh(
-        new THREE.BoxGeometry(canRadius * 0.4, 0.8, canRadius * 0.12),
-        capMaterial
-      );
-      tabBridge.position.set(canX + canRadius * 0.05, canBaseY + canHeight + 0.45, canZ + canRadius * 0.16);
-      tabBridge.castShadow = true;
-      tabBridge.receiveShadow = true;
-      canGroup.add(tabBridge);
-
-      const capBottom = new THREE.Mesh(
-        new THREE.CylinderGeometry(canRadius * 0.985, canRadius * 0.985, 1.4, 64),
-        capMaterial
-      );
-      capBottom.position.set(canX, canBaseY + 0.7, canZ);
-      capBottom.castShadow = true;
-      capBottom.receiveShadow = true;
-      canGroup.add(capBottom);
-
-      scene.add(canGroup);
-      return {
-        canHeight,
-        canDiameter,
-        canHeightMm: SCALE_CAN_HEIGHT_MM,
-        canDiameterMm: SCALE_CAN_DIAMETER_MM,
-        group: canGroup,
-      };
-    }
-
-    function fit(object, extraObjects = []) {
-      const box = new THREE.Box3().setFromObject(object);
-      (Array.isArray(extraObjects) ? extraObjects : []).forEach((extra) => {
-        if (extra) box.expandByObject(extra);
-      });
-      const size = box.getSize(new THREE.Vector3());
-      const center = box.getCenter(new THREE.Vector3());
-      const radius = Math.max(size.x, size.y, size.z) || 1;
-      camera.near = radius / 100;
-      camera.far = radius * 100;
-      camera.position.set(center.x + radius * 1.6, center.y + radius * 1.3, center.z + radius * 1.6);
-      camera.lookAt(center);
-      camera.updateProjectionMatrix();
-      applyControlTarget(center, radius);
-
-      const shadowSpan = radius * 2.2;
-      dir.position.set(center.x + radius * 2.1, center.y + radius * 2.9, center.z + radius * 1.6);
-      dir.target.position.copy(center);
-      dir.shadow.camera.left = -shadowSpan;
-      dir.shadow.camera.right = shadowSpan;
-      dir.shadow.camera.top = shadowSpan;
-      dir.shadow.camera.bottom = -shadowSpan;
-      dir.shadow.camera.near = Math.max(radius / 20, 0.1);
-      dir.shadow.camera.far = radius * 12;
-      dir.shadow.camera.updateProjectionMatrix();
-      return size;
-    }
-
-    const modelUrl = file.content_url;
-    const loadObjPromise = new Promise((resolve, reject) => {
-      if (ext === ".stl") {
-        const loader = new STLLoader();
-        loader.load(
-          modelUrl,
-          (geometry) => {
-            geometry.computeVertexNormals();
-            const material = new THREE.MeshStandardMaterial({ color: 0xff6832, metalness: 0.15, roughness: 0.75 });
-            const mesh = new THREE.Mesh(geometry, material);
-            resolve(mesh);
-          },
-          undefined,
-          reject
-        );
-        return;
-      }
-      const loader = new OBJLoader();
-      loader.load(modelUrl, resolve, undefined, reject);
-    });
-
-    let fittedSize = null;
-    let modelOnlySize = null;
-    let tableInfo = null;
-    let canInfo = null;
-    let unitContext = null;
-    try {
-      const obj = await loadObjPromise;
-      if (!isActiveLoad()) {
-        renderer.dispose();
-        return;
-      }
-      applyBestStandingOrientation(obj);
-      obj.traverse((node) => {
-        if (node && node.isMesh) {
-          node.castShadow = true;
-          node.receiveShadow = true;
-        }
-      });
-      scene.add(obj);
-      const modelOnlyBox = new THREE.Box3().setFromObject(obj);
-      modelOnlySize = modelOnlyBox.getSize(new THREE.Vector3());
-      unitContext = buildModelUnitContext(modelOnlySize && modelOnlySize.y, file.filename || "");
-      orbitFallbackTarget.copy(modelOnlyBox.getCenter(new THREE.Vector3()));
-      orbitPickObjects = [obj];
-      tableInfo = addPresentationTable(obj, unitContext);
-      canInfo = addScaleCan(tableInfo, unitContext);
-      if (canInfo && canInfo.group) orbitPickObjects.push(canInfo.group);
-      fittedSize = fit(obj, [canInfo && canInfo.group ? canInfo.group : null]);
-    } catch (err) {
-      if (!isActiveLoad()) {
-        renderer.dispose();
-        return;
-      }
-      setModelPreviewLoading(false);
-      updateModelInfoBar({
-        controls: "Kunne ikke åbne model",
-        height: "-",
-        scale: "-",
-      });
-      setModelHintMessage(`Kunne ikke åbne 3D filen: ${err.message || err}`);
-      return;
-    }
-
-    function resize() {
-      if (!els.threePane) return;
-      const rect = els.threePane.getBoundingClientRect();
-      const width = Math.max(1, Math.floor(rect.width));
-      const height = Math.max(1, Math.floor(rect.height));
-      renderer.setSize(width, height, false);
-      camera.aspect = width / height;
-      camera.updateProjectionMatrix();
-      handleControlsResize();
-    }
-    resize();
-
-    function updatePresentationTableFade() {
-      if (!tableInfo || !Array.isArray(tableInfo.tableMaterials) || !tableInfo.tableMaterials.length) return;
-      const topSurfaceY = Number(tableInfo.topSurfaceY);
-      if (!Number.isFinite(topSurfaceY)) return;
-
-      const mmPerUnit = Number(tableInfo.mmPerUnit);
-      const unitScale = Number.isFinite(mmPerUnit) && mmPerUnit > 0 ? mmPerUnit : 1;
-      const fadeStart = 18 / unitScale;
-      const fadeEnd = -130 / unitScale;
-      const yDelta = Number(camera.position.y || 0) - topSurfaceY;
-      const ratio = Math.max(0, Math.min(1, (yDelta - fadeEnd) / Math.max(fadeStart - fadeEnd, 1e-6)));
-      const minOpacity = 0.04;
-      const blendOpacity = minOpacity + ((1 - minOpacity) * ratio);
-      const useDepthWrite = blendOpacity >= 0.35;
-
-      tableInfo.tableMaterials.forEach((entry) => {
-        if (!entry || !entry.material) return;
-        const mat = entry.material;
-        const baseOpacity = Number.isFinite(Number(entry.baseOpacity)) ? Number(entry.baseOpacity) : 1;
-        mat.opacity = Math.max(0.001, Math.min(1, baseOpacity * blendOpacity));
-        mat.depthWrite = useDepthWrite && !!entry.baseDepthWrite;
-      });
-    }
-
-    function animate() {
-      if (!state.three) return;
-      updateControls();
-      updatePresentationTableFade();
-      renderer.render(scene, camera);
-      state.three.frameId = requestAnimationFrame(animate);
-    }
-
-    const onResize = () => resize();
-    window.addEventListener("resize", onResize);
-    state.three = {
-      renderer,
-      scene,
-      camera,
-      controls,
-      frameId: 0,
-      onResize,
-      onKeyDown: onFlyKeyDown,
-      onKeyUp: onFlyKeyUp,
-      onBlur: onFlyBlur,
-      onMouseDown: onFlyMouseDown,
-      onMouseMove: onFlyMouseMove,
-      onMouseUp: onFlyMouseUp,
-      onMouseLeave: onFlyMouseLeave,
-      onWheel: onFlyWheel,
-      onContextMenu: onFlyContextMenu,
-      canvas,
-    };
-    animate();
-    if (!isActiveLoad()) {
-      cleanupThree();
-      return;
-    }
-    setModelPreviewLoading(false);
-
-    const heightValue = modelOnlySize && Number.isFinite(Number(modelOnlySize.y))
-      ? Number(modelOnlySize.y)
-      : (fittedSize && Number.isFinite(Number(fittedSize.y)) ? Number(fittedSize.y) : 0);
-    if (!unitContext) {
-      unitContext = buildModelUnitContext(heightValue, file.filename || "");
-    }
-    const heightLabel = formatHeightDisplayValue(heightValue, unitContext);
-    const scaleLabel = canInfo
-      ? `Dåse ${canInfo.canHeightMm}x${canInfo.canDiameterMm} mm`
-      : `Dåse ${SCALE_CAN_HEIGHT_MM}x${SCALE_CAN_DIAMETER_MM} mm`;
-
-    updateModelInfoBar({
-      controls: controlsHintText,
-      height: heightLabel,
-      scale: scaleLabel,
-    });
-
-    const extraHints = [];
-    if (tableInfo && Number.isFinite(Number(tableInfo.topWidthMm)) && Number.isFinite(Number(tableInfo.topDepthMm))) {
-      extraHints.push(
-        `Bord: ${formatNumberCompact(Number(tableInfo.topWidthMm) / 10)}x${formatNumberCompact(Number(tableInfo.topDepthMm) / 10)} cm.`
-      );
-    } else {
-      extraHints.push(`Bord: ${formatNumberCompact(PRESENTATION_TABLE_SIZE_MM / 10)}x${formatNumberCompact(PRESENTATION_TABLE_SIZE_MM / 10)} cm.`);
-    }
-    if (canInfo) {
-      const unitLabel = unitContext && unitContext.unitLabel ? unitContext.unitLabel : "model-enheder";
-      extraHints.push(
-        `Skala-reference: sodavandsdåse ${canInfo.canHeightMm}x${canInfo.canDiameterMm} mm (tegnet som ${formatNumberCompact(canInfo.canHeight)}x${formatNumberCompact(canInfo.canDiameter)} ${unitLabel}).`
-      );
-    }
-    extraHints.push(buildUnitHintText(unitContext));
-    if (els.modelHint) els.modelHint.textContent = buildModelHint(heightValue, extraHints, controlsHintText, unitContext);
-  }
-
-  function close3DModal() {
-    state.modelPreviewLoadToken = Number(state.modelPreviewLoadToken || 0) + 1;
-    state.modelModalCloseGuardUntil = 0;
-    cleanupThree();
-    if (els.modelViewer) els.modelViewer.removeAttribute("src");
-    setModelPreviewLoading(false);
-    setModelHintMessage("");
-    updateModelInfoBar({
-      controls: modelControlsText(),
-      height: "-",
-      scale: `Dåse ${SCALE_CAN_HEIGHT_MM}x${SCALE_CAN_DIAMETER_MM} mm`,
-    });
-    if (els.modelModal) els.modelModal.classList.add("hidden");
-  }
+  let open3DModal;
 
   async function onFileGridClick(event) {
     const target = event && event.target
@@ -18648,7 +17083,7 @@
       const id = Number(fileCard.dataset.fileId || 0);
       const file = fileById(id);
       if (!file) return;
-      if (file.is_3d) {
+      if (file.is_3d_openable) {
         showStatus(els.uploadStatus, "");
         await open3DModal(file);
         return;
@@ -19299,6 +17734,13 @@
     }
 
     if (els.fileGrid) {
+      open3DModal = window.initModelPreview({
+        modules: ensureThreeModules, grid: els.fileGrid, fileById, formatSize,
+        selecting: () => state.selectMode,
+        canSlice: file => !SLICE_ACTIONS_DISABLED && state.role === "admin" &&
+          !!fileById(file.id) && canUseSlicerForFile(file) && !isSlicePending(file),
+        slice: id => openSliceModal(id).catch(err => showStatus(els.uploadStatus, err.message, "error")),
+      });
       els.fileGrid.addEventListener("click", (event) => {
         onFileGridClick(event).catch((err) => {
           showStatus(els.uploadStatus, err.message || "Ukendt fejl", "error");
@@ -19804,6 +18246,7 @@
       resetSliceModalStartButtonIdle();
       els.sliceModalStartBtn.addEventListener("click", async () => {
         if (SLICE_ACTIONS_DISABLED || printers?.spools.busy()) return;
+        if (state.sliceActiveTool==="paint") setSliceToolMode("view");
         const id = Number(state.currentSliceFileId || state.currentInfoFileId || 0);
         if (!id) return;
         let keepWatching = false;
@@ -20210,23 +18653,6 @@
       });
     }
 
-    if (els.closeModelModalBtn) {
-      els.closeModelModalBtn.addEventListener("click", close3DModal);
-    }
-    if (els.modelModal) {
-      els.modelModal.addEventListener("click", (event) => {
-        if (event.target === els.modelModal || event.target.classList.contains("modal-backdrop")) {
-          const guardUntil = Number(state.modelModalCloseGuardUntil || 0);
-          if (Date.now() < guardUntil) {
-            event.preventDefault();
-            event.stopPropagation();
-            return;
-          }
-          close3DModal();
-        }
-      });
-    }
-
     if (els.shareUsePasswordChk) {
       els.shareUsePasswordChk.addEventListener("change", () => {
         if (!els.sharePasswordWrap) return;
@@ -20466,7 +18892,8 @@
     }
 
     if (els.createShareBtn) {
-      els.createShareBtn.addEventListener("click", () => {
+      els.createShareBtn.form.addEventListener("submit", event => {
+        event.preventDefault();
         createShare().catch((err) => {
           showStatus(els.shareCreateStatus, err.message || "Kunne ikke oprette deling", "error");
         });
@@ -20579,7 +19006,8 @@
       });
     }
     if (els.smsSaveBtn) {
-      els.smsSaveBtn.addEventListener("click", () => {
+      els.smsSaveBtn.form.addEventListener("submit", event => {
+        event.preventDefault();
         saveSmsSettings().catch((err) => {
           showStatus(els.smsStatus, err.message || "Kunne ikke gemme SMS indstillinger", "error");
         });
