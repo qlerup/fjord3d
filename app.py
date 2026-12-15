@@ -2347,6 +2347,7 @@ def _collect_printer_profile_bed_sizes(profile_root: str = "") -> dict[str, dict
 
             effective = slice_materials.machine_settings(profile_path, _read_profile_json_payload)
             bed_size = _extract_printer_bed_size_mm(effective)
+            height = _extract_float_numbers(effective.get("printable_height"), max_items=1)
             if not bed_size:
                 continue
 
@@ -2369,6 +2370,8 @@ def _collect_printer_profile_bed_sizes(profile_root: str = "") -> dict[str, dict
                     "width_mm": float(bed_size[0]),
                     "depth_mm": float(bed_size[1]),
                 }
+                if height and 1 <= height[0] <= 2000:
+                    beds[name]["height_mm"] = height[0]
 
     return beds
 
@@ -18212,7 +18215,13 @@ def _store_cut_parts(source, directory, keys):
                     or not user_can_access_file(current_user, current, "upload")):
                 raise ValueError("Originalen er flyttet eller ændret. Åbn modellen igen.")
             for key in keys:
-                name = _allocate_unique_move_filename(conn, folder, f"{stem} - {labels[key]}.stl", 0)
+                label = labels.get(key)
+                if label is None:
+                    match = re.fullmatch(r"(part|pack)([0-9]{3})", key)
+                    if not match:
+                        raise ValueError("Ukendt del fra snitværktøjet.")
+                    label = ("Del " if match[1] == "part" else "Plugs ") + match[2]
+                name = _allocate_unique_move_filename(conn, folder, f"{stem} - {label}.stl", 0)
                 path = destination / name
                 with (directory / (key + ".stl")).open("rb") as src, path.open("xb") as dst:
                     created.append(path)
@@ -18262,8 +18271,10 @@ def api_cut_model(file_id):
             result = json.loads(worker.stdout)
             if result.get("error"):
                 return jsonify(ok=False, error=result["error"]), 400
+            if body.get("action") in ("preview", "auto"):
+                return jsonify(ok=True, **result)
             items = _store_cut_parts(row, Path(workdir), result["parts"])
-            return jsonify(ok=True, items=items, parts=result["parts"])
+            return jsonify(ok=True, items=items, **result)
     except subprocess.TimeoutExpired:
         return jsonify(ok=False, error="Snittet tog for lang tid. Prøv en enklere model."), 408
     except ValueError as exc:

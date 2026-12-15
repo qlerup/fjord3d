@@ -1,0 +1,317 @@
+/* Display the server's binary partition directly on the selected mesh. A
+   temporary regular grid responds to every keystroke while the exact cuts
+   are being computed. Only a confirmed server plan can create files. */
+"use strict";
+window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,problem,divide,splitContext,refresh}) => {
+  const $=id=>document.getElementById(id);
+  const card=$("splitCard"), canvas=$("slicePreviewCanvas");
+  const fields=["splitX","splitY","splitZ"].map($);
+  const mode=$("splitMode"), apply=$("splitApply");
+  const format=n=>Number(n.toFixed(2));
+  const dimensions=size=>size.map(format).join(" × ")+" mm";
+  let view,mesh,original,box,context,texture,uniforms,connectors,plan;
+  let marked=-1, hoverFrame=0, down;
+  let revision=0, timer, queued, reading=false, pending=false;
+
+  function surface() {
+    const {THREE:T}=view;
+    texture=new T.DataTexture(new Float32Array(512*4),512,1,T.RGBAFormat,T.FloatType);
+    texture.needsUpdate=true;
+    uniforms={
+      splitTree:{value:texture}, splitOrigin:{value:box.min}, splitSpan:{value:box.getSize(new T.Vector3())},
+      splitCells:{value:new T.Vector3(1,1,1)}, splitReady:{value:false}, splitMark:{value:-1}
+    };
+    original=mesh.material;
+    mesh.material=new T.MeshStandardMaterial({roughness:.72,metalness:.03});
+    mesh.material.customProgramCacheKey=()=>"fjord-split-v1";
+    mesh.material.onBeforeCompile=shader=>{
+      Object.assign(shader.uniforms,uniforms);
+      shader.vertexShader="varying vec3 splitPoint;\nuniform vec3 splitOrigin;\n"+shader.vertexShader.replace(
+        "#include <project_vertex>",`#include <project_vertex>
+        splitPoint=(modelMatrix*vec4(transformed,1.)).xyz-splitOrigin;`);
+      shader.fragmentShader=`varying vec3 splitPoint;
+        uniform highp sampler2D splitTree;
+        uniform vec3 splitSpan, splitCells;
+        uniform bool splitReady;
+        uniform float splitMark;
+      `+shader.fragmentShader.replace("#include <color_fragment>",`
+        vec3 span=max(splitSpan,vec3(.00001));
+        vec3 p=clamp(splitPoint,vec3(0.),span);
+        vec3 pixel=max(fwidth(splitPoint),vec3(.00001));
+        float part=0., edge=1.e6;
+        if (splitReady) {
+          int node=0;
+          for (int stepNo=0;stepNo<26;++stepNo) {
+            vec4 row=texelFetch(splitTree,ivec2(node,0),0);
+            if (row.x<0.) {part=row.y; break;}
+            int axis=int(row.x);
+            float distanceToCut=p[axis]-row.y;
+            edge=min(edge,abs(distanceToCut)/pixel[axis]);
+            node=int(distanceToCut<0. ? row.z : row.w);
+          }
+        } else {
+          vec3 q=min(p/span*splitCells,splitCells-.00001);
+          part=dot(floor(q),vec3(1.,3.,5.));
+          vec3 line=clamp(floor(q+.5),vec3(1.),max(vec3(1.),splitCells-1.));
+          vec3 gap=abs(q-line)*span/(splitCells*pixel);
+          for(int k=0;k<3;++k) if (splitCells[k]>1.) edge=min(edge,gap[k]);
+        }
+        vec3 tint=.47+.37*cos(vec3(.25,2.4,4.35)+part*2.399963);
+        if (splitMark>=0.) tint=part==splitMark ? mix(tint,vec3(1.),.38) : tint*.65;
+        vec3 seam=mix(vec3(.025,.034,.05),vec3(.98),smoothstep(.42,.95,edge));
+        diffuseColor.rgb=mix(seam,tint,smoothstep(1.,1.7,edge));
+      `);
+    };
+  }
+  function clearConnectors() {
+    if (!connectors) return;
+    view.scene.remove(connectors);
+    dispose(connectors);
+    connectors.dispose();
+    connectors=null;
+  }
+  function showConnectors() {
+    const all=plan?.joints || [];
+    const joints=marked<0 ? (all.length<=24 ? all : []) : all.filter(j=>j.parts.includes(marked+1));
+    if (connectors) connectors.visible=false;
+    if (joints.length && $("splitShow").checked) {
+      const {THREE:T}=view;
+      if (!connectors) {
+        connectors=new T.InstancedMesh(new T.CylinderGeometry(.5,.5,1,24),
+          new T.MeshBasicMaterial({depthTest:false,depthWrite:false,transparent:true,opacity:.88}),all.length);
+        connectors.renderOrder=8;
+        connectors.frustumCulled=false;
+        view.scene.add(connectors);
+      }
+      const base=new T.Vector3(0,1,0), axis=new T.Vector3(), obj=new T.Object3D();
+      joints.forEach(({xyz,axis:k,loose,diameter,depth},i)=>{
+        axis.set(0,0,0).setComponent(k,1);
+        obj.position.fromArray(xyz).add(box.min);
+        if (!loose) obj.position.addScaledVector(axis,depth/2);
+        obj.quaternion.setFromUnitVectors(base,axis);
+        obj.scale.set(diameter,loose ? depth*2 : depth,diameter);
+        obj.updateMatrix();
+        connectors.setMatrixAt(i,obj.matrix);
+        connectors.setColorAt(i,new T.Color(loose ? 0x173468 : 0xffdd52));
+      });
+      connectors.count=joints.length;
+      connectors.instanceMatrix.needsUpdate=connectors.instanceColor.needsUpdate=true;
+      connectors.visible=true;
+    }
+    render();
+  }
+  function mark(index) {
+    if (!plan || marked===index) return;
+    marked=uniforms.splitMark.value=index;
+    $("splitHint").hidden=index<0;
+    if (index>=0) {
+      const plate=plan.layout[index][0];
+      const number=plate===0 ? context.activePlate : context.otherPlates+1+plate;
+      $("splitHint").textContent="Del "+String(index+1).padStart(3,"0")+" · "+dimensions(plan.sizes[index])+" · Plade "+number;
+    }
+    showConnectors();
+  }
+  function inspect(e) {
+    if (!plan || plan.count<2 || pending) return;
+    cancelAnimationFrame(hoverFrame);
+    hoverFrame=requestAnimationFrame(()=>{
+      if (!plan || pending) return;
+      const {THREE:T}=view, rect=canvas.getBoundingClientRect(), ray=new T.Raycaster();
+      ray.setFromCamera({x:(e.clientX-rect.left)/rect.width*2-1,y:1-(e.clientY-rect.top)/rect.height*2},view.camera);
+      const hit=ray.intersectObject(mesh,false)[0];
+      if (!hit) return mark(-1);
+      const xyz=hit.point.sub(box.min).toArray();
+      let node=plan.nodes[0];
+      while (node[0]!==-1) node=plan.nodes[xyz[node[0]]<node[1] ? node[2] : node[3]];
+      mark(node[1]);
+    });
+  }
+  function unmark() {
+    cancelAnimationFrame(hoverFrame);
+    mark(-1);
+    $("splitHint").hidden=true;
+    marked=-1;
+  }
+  canvas.addEventListener("pointermove",e=>{ if (!e.buttons && e.pointerType!=="touch") inspect(e); });
+  canvas.addEventListener("pointerleave",e=>{ if (e.pointerType!=="touch") unmark(); });
+  canvas.addEventListener("pointerdown",e=>{ if (view) {unmark(); down=[e.clientX,e.clientY];} },true);
+  canvas.addEventListener("click",e=>{
+    if (view && down && Math.hypot(e.clientX-down[0],e.clientY-down[1])<4) inspect(e);
+    down=null;
+  });
+  function status(text,detail="",error=false) {
+    $("splitStatus").textContent=text;
+    $("splitStatus").classList.toggle("error",error);
+    $("splitStats").textContent=detail;
+  }
+  function updateApply() {
+    apply.disabled=pending || !plan || plan.count<2 || (!!plan.missing.length && !$("splitAccept").checked);
+  }
+  function display(result) {
+    plan=result;
+    result.nodes.forEach((row,i)=>texture.image.data.set(row,4*i));
+    texture.needsUpdate=true;
+    uniforms.splitReady.value=true;
+    showConnectors();
+    const loose=plan.joints.filter(j=>j.loose).length;
+    const plates=new Set(plan.layout.map(row=>row[0])).size;
+    const summary=plan.count+" dele · "+plates+(plates===1 ? " plade" : " plader");
+    if (plan.count===1) status("Modellen passer allerede inden for målene.","Vælg mindre mål for at opdele modellen.");
+    else {
+      status(summary);
+      $("splitTip").hidden=false;
+      for (const [qty,kind,label] of [[plan.joints.length-loose,"fixed","faste tapper"],[loose,"loose","løse plugs"]]) {
+        if (!qty) continue;
+        const span=document.createElement("span");
+        span.className=kind;
+        span.textContent=qty+" "+(qty===1 ? (kind==="fixed" ? "fast tap" : "løs plug") : label);
+        $("splitStats").append(span);
+      }
+    }
+    if (plan.missing.length) {
+      $("splitWarning").hidden=false;
+      $("splitMissing").textContent="For lidt plads til plugs · "+plan.missing.length+(plan.missing.length===1 ? " snitflade" : " snitflader");
+      $("splitPairs").textContent=plan.missing.map(([a,b])=>a+" ↔ "+b).join(" · ");
+    }
+    updateApply();
+  }
+  const send=body=>api("/api/files/"+selected().file.id+"/cut",{method:"POST",body});
+  async function analyze() {
+    // At most one preview per editor in flight. Drop outdated responses,
+    // including ones from a different model or a previously closed panel.
+    if (reading || !queued || !view) return;
+    const {id,body}=queued;
+    queued=null;
+    reading=true;
+    try {
+      const result=await send({...body,action:"preview"});
+      if (view && revision===id) display(result.plan);
+    } catch (error) {
+      if (view && revision===id) {
+        status(error.message,"",true);
+        $("splitRetry").hidden=false;
+      }
+    } finally {
+      reading=false;
+      if (queued) analyze();
+    }
+  }
+  function params() {
+    return {...input(),...context,size:fields.map(el=>el.valueAsNumber),mode:mode.value,
+      wall:$("splitWall").valueAsNumber,clearance:$("splitClearance").valueAsNumber,extra:$("splitExtra").valueAsNumber};
+  }
+  function change() {
+    if (!view || pending) return;
+    clearTimeout(timer);
+    const id=++revision, body=params();
+    unmark();
+    $("splitTip").hidden=true;
+    plan=queued=null;
+    clearConnectors();
+    $("splitRetry").hidden=$("splitWarning").hidden=true;
+    $("splitAccept").checked=false;
+    $("splitConnectors").hidden=body.mode==="none";
+    $("splitExplain").hidden=body.mode!=="plug";
+    uniforms.splitReady.value=false;
+    uniforms.splitCells.value.set(1,1,1);
+    updateApply();
+    const span=uniforms.splitSpan.value.toArray();
+    const limit=body.size.map((n,i)=>Math.min(n,context.bed[i]));
+    $("splitDimensions").textContent="Model · "+dimensions(span);
+    if (!body.size.every(n=>n>=1 && n<=2000)) {
+      status("Angiv mål mellem 1 og 2000 mm.","",true);
+      render();
+      return;
+    }
+    if (limit.some((n,i)=>n!==body.size[i])) {
+      $("splitDimensions").textContent+=" · Begrænset af printeren til "+dimensions(limit);
+    }
+    uniforms.splitCells.value.fromArray(span.map((n,i)=>Math.max(1,Math.ceil((n-.00001)/limit[i]))));
+    render();
+    if (body.mode!=="none" && !(body.wall>=1 && body.wall<=10 && body.clearance>=0 && body.clearance<=5 &&
+        body.extra>=0 && body.extra<=5)) {
+      status("Kontrollér samlingens mål. Væggen skal være mindst 1 mm.","",true);
+      return;
+    }
+    status("Beregner opdeling…","Foreløbig visning");
+    timer=setTimeout(()=>{queued={id,body}; analyze();},260);
+  }
+  function close() {
+    if (!view || pending) return;
+    revision++;
+    clearTimeout(timer);
+    unmark();
+    queued=plan=down=null;
+    clearConnectors();
+    texture.dispose();
+    mesh.material.dispose();
+    mesh.material=original;
+    view=mesh=texture=uniforms=original=box=context=null;
+    card.classList.add("hidden");
+    refresh();
+    render();
+  }
+  function start() {
+    if (view) return close();
+    const p=preview();
+    const active=p?.modelGroup?.children.find(n=>n.isMesh);
+    if (!active || canvas.hasAttribute("aria-busy") || !selected()) return problem("Indlæs en model før snittet.");
+    if ($("sliceModalStartBtn").disabled) return problem("Vent til slicing er færdig.");
+    if (open("split")===false) return;
+    view=p;
+    mesh=active;
+    box=bounds(view);
+    context=splitContext();
+    surface();
+    card.classList.remove("hidden","minimized");
+    card.scrollTop=0;
+    $("splitCollapse").textContent="Skjul felter";
+    $("splitCollapse").setAttribute("aria-expanded","true");
+    $("sliceModalStartBtn").disabled=true;
+    change();
+    if (!matchMedia("(pointer:coarse)").matches) {
+      fields[0].focus({preventScroll:true});
+      fields[0].select();
+    }
+  }
+  $("splitSettings").oninput=e=>{
+    if (e.target===$("splitShow")) return showConnectors();
+    if (e.target===$("splitAccept")) return updateApply();
+    change();
+  };
+  $("splitCollapse").onclick=()=>{
+    const hide=card.classList.toggle("minimized");
+    $("splitCollapse").textContent=hide ? "Vis felter" : "Skjul felter";
+    $("splitCollapse").setAttribute("aria-expanded",String(!hide));
+    view?.stage.fit("model");
+  };
+  $("splitRetry").onclick=change;
+  $("splitClose").onclick=$("splitCancel").onclick=close;
+  function busy(value) {
+    pending=value;
+    $("splitSettings").disabled=$("splitCancel").disabled=$("splitClose").disabled=value;
+    $("sliceModal").classList.toggle("cut-pending",value);
+    updateApply();
+  }
+  apply.onclick=async()=>{
+    if (!view || pending || !plan || apply.disabled) return;
+    const part=selected();
+    unmark();
+    busy(true);
+    status("Opdeler model og fordeler dele…");
+    let result;
+    try {
+      result=await send({...params(),action:"divide",signature:plan.signature,allowMissing:$("splitAccept").checked});
+    } catch (error) {
+      status(error.message,"",true);
+      plan=null;
+      $("splitRetry").hidden=false;
+      $("splitRetry").scrollIntoView({block:"nearest"});
+    } finally {busy(false);}
+    if (result && selected()===part) {
+      close();
+      divide(result);
+    }
+  };
+  return {start,close,get active(){return !!view;},get pending(){return pending;}};
+};

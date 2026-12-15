@@ -61,7 +61,7 @@
 .picker-row[aria-pressed=true] {border-color:#f5beaa; background:#fff1ea; color:var(--accent-2)}
 #pickerStatus.error,#cutStatus {color:var(--danger)}
 #plateOverview[open] {width:min(1250px,96vw); height:min(850px,93dvh)}
-#plateTreeBox .slice-studio-card-title button,#cutTitle button {margin-left:auto}
+#plateTreeBox .slice-studio-card-title button {margin-left:auto}
 #plateTree {display:grid; gap:6px; font-size:13px; overflow-wrap:anywhere}
 #plateTree details {min-width:0; padding:4px 0}
 #plateTree details>details {margin-left:14px; border-left:1px solid #dfe4eb; padding:0 0 0 5px}

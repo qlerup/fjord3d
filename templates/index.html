@@ -1256,6 +1256,8 @@
     </div>
     <div class="slice-studio-layout">
       <aside class="slice-studio-sidebar">
+        {% include 'slice-cut.html' %}
+        {% include 'slice-split.html' %}
         <nav class="workspace-tabs" role="tablist" aria-label="Slicer">
           {% for key, glyph, tab in [('setup','settings','Opsætning'),('objects','box','Objekter'),('process','layers','Proces'),('printer','printer3d','Printer')] %}
           <button type="button" role="tab" id="tab-{{ key }}-workspace" data-workspace="{{ key }}" aria-controls="{{ key }}-workspace" aria-selected="{{ 'true' if key == 'setup' else 'false' }}">
@@ -1472,7 +1474,7 @@
       <section class="slice-studio-stage">
         <div class="slice-stage-toolbar" role="toolbar" aria-label="Slicer værktøjer">
           <div class="slice-stage-tool-strip">
-            {% for tool, glyph, label in [('View','orbit','Kamera'),('Rotate','rotate','Rotér'),('Move','move','Flyt'),('Scale','scale','Skalér'),('Mirror','mirror','Spejl'),('Cut','cut','Skær'),('Paint','paint','Farvelæg'),('Fit','fit','Vis plade')] %}
+            {% for tool, glyph, label in [('View','orbit','Kamera'),('Rotate','rotate','Rotér'),('Move','move','Flyt'),('Scale','scale','Skalér'),('Mirror','mirror','Spejl'),('Cut','cut','Skær'),('Split','split','Opdel'),('Paint','paint','Farvelæg'),('Fit','fit','Vis plade')] %}
             <button id="sliceTool{{ tool }}Btn" type="button" class="slice-stage-tool-btn" title="{{ label }}" aria-label="{{ label }}">
               {{ icon(glyph) }}<span>{{ label }}</span>
             </button>
@@ -1491,6 +1493,8 @@
             <button id="emptyPlateLoad" type="button" hidden>{{ icon("upload") }} Indlæs model</button>
             <div id="sliceDropOverlay" class="hidden">{{ icon("upload") }}<strong>Slip modeller her</strong><small id="sliceDropDest"></small></div>
             <div class="stage-machine"><span class="stage-plate" id="stagePlate">01</span><span id="stageMachine"></span></div>
+            <div id="cutHint" hidden></div>
+            <div id="splitHint" hidden></div>
             <canvas id="slicePreviewCanvas" class="slice-preview-canvas" aria-label="Printplade preview"></canvas>
             <div id="plateLabels" data-i18n-ignore aria-hidden="true"></div>
             <svg id="stageGizmo" aria-hidden="true"></svg>
@@ -1847,6 +1851,8 @@
 <script src="{{ url_for('static', filename='slice-project.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-stage.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-layer-view.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='slice-fit.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='slice-split.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-cut.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='printer-setup.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='printer-calibrations.js', v=app_build) }}"></script>

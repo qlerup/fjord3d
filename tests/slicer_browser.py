@@ -630,7 +630,8 @@ def check_stage(page, touch=False, run_slice=True):
             return [objects.length, objects.some(n=>n.parent===modelGroup),
                 !!(bedMesh.visible || plateGroup?.visible)];
         }""")
-    for start, finish in [("#sliceToolCutBtn", "#cutClose"), ("#sliceToolPaintBtn", "#paintFinish")]:
+    for start, finish in [("#sliceToolCutBtn", "#cutClose"), ("#sliceToolSplitBtn", "#splitClose"),
+                          ("#sliceToolPaintBtn", "#paintFinish")]:
         page.click(start)
         expect(page.locator("#plateLabels span:visible")).to_have_count(0)
         expect(page.locator(".plate-navigator")).to_be_hidden()
@@ -798,6 +799,77 @@ def check_stage(page, touch=False, run_slice=True):
         assert {edit["part"] for edit in payload["geometry"]["edits"]}=={0,1}
         expect(page.locator("#sliceModalStatus")).to_contain_text("Slicing færdig", timeout=60000)
     print("Three plates, independent part, camera, tool priority, six handles and manual fields OK",flush=True)
+
+
+def check_partition(page):
+    """Use a real mesh, renderer, native solid worker and STL library writes."""
+    page.set_viewport_size(dict(width=1420,height=950))
+    page.click('.quick-slice[data-file-id="1"]')
+    page.wait_for_selector("#sliceModalStartBtn:enabled")
+    ready = "#slicePreviewCanvas:not([aria-busy])"
+    page.wait_for_selector(ready, timeout=25000)
+    if page.is_visible("#lanLater"):
+        page.click("#lanLater")
+    original = page.request.get(urljoin(page.url,"/api/files/1/download")).body()
+    page.click("#sliceToolCutBtn")
+    page.select_option("#cutMode","plug")
+    page.fill("#cutDepth","2")
+    page.click("#sliceToolFitBtn")
+
+    def hover(x, y, valid):
+        point = page.evaluate("""([x,y])=>{
+            const {stage,THREE:T,canvas,camera}=stageProbe, r=canvas.getBoundingClientRect();
+            const p=stage.bounds().getCenter(new T.Vector3()).add(new T.Vector3(x,y,0)).project(camera);
+            return [r.left+(p.x+1)*r.width/2,r.top+(1-p.y)*r.height/2];
+        }""", [x,y])
+        page.mouse.move(*point)
+        expect(page.locator("#cutHint")).to_be_visible()
+        expect(page.locator("#slicePreviewCanvas.cut-invalid")).to_have_count(0 if valid else 1)
+        assert page.evaluate("""()=>stageProbe.modelGroup.children[0].material.emissive.r>0""") != valid
+        return point
+
+    page.mouse.click(*hover(11,0,False))
+    expect(page.locator(".cut-pin")).to_have_count(0)
+    page.mouse.click(*hover(0,0,True))
+    expect(page.locator(".cut-pin")).to_have_count(1)
+    hover(2,1,False)
+    expect(page.locator("#cutHint")).to_contain_text("For tæt")
+    hover(7,0,True)
+    page.fill("#cutWall","2")
+    expect(page.locator("#cutApply")).to_be_disabled()
+    page.fill("#cutWall","1")
+    with page.expect_response(lambda r:r.url.endswith("/cut")) as suggested:
+        page.click("#cutAuto")
+    suggestion = suggested.value.json()["suggestion"]
+    assert suggested.value.ok and len(suggestion["pins"]) == 2
+    expect(page.locator(".cut-pin")).to_have_count(2)
+    expect(page.locator("#cutApply")).to_be_enabled()
+    page.click("#sliceToolSplitBtn")
+    page.fill("#splitX","12")
+    page.fill("#splitY","12")
+    expect(page.locator("#splitStatus")).to_have_text("4 dele · 1 plade",timeout=25000)
+    page.locator("#slicePreviewCanvas").hover()
+    expect(page.locator("#splitHint")).to_contain_text("Plade 1")
+    page.click("#splitConnectors summary")
+    page.fill("#splitWall","10")
+    expect(page.locator("#splitApply")).to_be_disabled()
+    expect(page.locator("#splitWarning")).to_be_visible(timeout=25000)
+    page.check("#splitAccept")
+    expect(page.locator("#splitApply")).to_be_enabled()
+    page.fill("#splitWall","1")
+    expect(page.locator("#splitStats")).to_contain_text("løse plugs",timeout=25000)
+    expect(page.locator("#splitAccept")).not_to_be_checked()
+    with page.expect_response(lambda r:r.url.endswith("/cut")) as output:
+        page.click("#splitApply")
+    assert output.value.ok,output.value.text()
+    plan = output.value.json()["plan"]
+    assert plan["count"] == 4 and len(plan["packs"]) == 1
+    assert output.value.request.post_data_json["signature"] == plan["signature"]
+    expect(page.locator("#plateTree .tree-part")).to_have_count(5)
+    expect(page.locator("#plateTree")).to_contain_text("Plugs 001")
+    page.wait_for_selector(ready)
+    assert page.request.get(urljoin(page.url,"/api/files/1/download")).body() == original
+    print("Ghost, wall check, auto-plug, adaptive split and STL output OK")
 
 
 def check_workspace(page):
@@ -1561,6 +1633,8 @@ def verify(url, login):
             page.click("#sliceModalCloseBtn")
             page.set_viewport_size(dict(width=width,height=844))
             check_stage(page,touch,run_slice=touch)
+        page.click("#sliceModalCloseBtn")
+        check_partition(page)
         page.click("#sliceModalCloseBtn")
         check_ring(page)
         page.click("#sliceModalCloseBtn")

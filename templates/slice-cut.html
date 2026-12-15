@@ -20,6 +20,7 @@
         <option value="none">Ingen</option><option value="plug">Fast tap (plug)</option><option value="dowel">Løs dyvel</option>
       </select></label>
     </div>
+    <button type="button" class="btn small" id="cutAuto" title="Find størrelse, antal og placering på snitfladen">{{ icon("auto-pin") }} Auto-plug</button>
     <div id="cutConnections" hidden>
       <div class="cut-grid">
         <label>Form<select id="cutShape" class="select"><option value="round">Rund</option><option value="hex">Sekskantet</option><option value="square">Firkantet</option></select></label>
@@ -28,9 +29,10 @@
         <label>Dybde pr. side (mm)<input id="cutDepth" type="number" min="0.25" max="100" step="0.1" value="3"></label>
         <label>Tolerance pr. side (mm)<input id="cutClearance" type="number" min="0" max="5" step="0.01" value="0.15"></label>
         <label>Ekstra huldybde (mm)<input id="cutExtra" type="number" min="0" max="5" step="0.01" value="0.2"></label>
+        <label>Min. væg (mm)<input id="cutWall" type="number" min="1" max="10" step="0.1" value="1"></label>
+        <p class="hint" id="cutFit"></p>
       </div>
-      <p class="hint" id="cutFit"></p>
-      <p class="hint">Klik på snitplanet for at placere samlinger. Målene er fra midten i mm.</p>
+      <p class="hint">Flyt musen over snitfladen, og klik for at placere. Rød betyder for lidt plads. Målene er fra midten i mm.</p>
       <div id="cutPins"></div>
       <button type="button" class="btn small" id="cutAdd">{{ icon("plus") }} Tilføj samling</button>
     </div>

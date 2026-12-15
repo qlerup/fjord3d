@@ -1,6 +1,6 @@
 """Bounded solid-model cutting worker. All dimensions are in printable mm."""
+
 import json
-import math
 import sys
 from pathlib import Path
 
@@ -9,30 +9,37 @@ import numpy as np
 import trimesh
 
 import slice_geometry as geometry
-
-
-class CutError(ValueError):
-    """An actionable message that may be shown in the slicer."""
-
-
-AXES = {"x": (0, 1, 2), "y": (1, 0, 2), "z": (2, 0, 1)}
-MAX_PINS = 24
-
-
-def number(value, low, high, label):
-    if type(value) not in (int, float) or not low <= value <= high:
-        raise CutError(f"{label} skal være mellem {low:g} og {high:g}.")
-    return float(value)
+import slice_partition as partition
+from slice_connectors import (
+    AXES,
+    MAX_PINS,
+    CutError,
+    Joint,
+    bounds,
+    contains,
+    envelope,
+    feature,
+    horizontal,
+    number,
+    pin,
+    propose,
+)
 
 
 def solid_of(mesh):
-    if (not isinstance(mesh, trimesh.Trimesh) or not 1 <= len(mesh.faces) <= geometry.MAX_FACES
-            or not np.isfinite(mesh.vertices).all() or np.max(np.abs(mesh.vertices)) > 1e6):
+    if (
+        not isinstance(mesh, trimesh.Trimesh)
+        or not 1 <= len(mesh.faces) <= geometry.MAX_FACES
+        or not np.isfinite(mesh.vertices).all()
+        or np.max(np.abs(mesh.vertices)) > 1e6
+    ):
         raise CutError("Vælg en gyldig model med højst 1.000.000 trekanter.")
 
     def convert():
-        data = md.Mesh(np.ascontiguousarray(mesh.vertices, dtype=np.float32),
-                       np.ascontiguousarray(mesh.faces, dtype=np.uint32))
+        data = md.Mesh(
+            np.ascontiguousarray(mesh.vertices, dtype=np.float32),
+            np.ascontiguousarray(mesh.faces, dtype=np.uint32),
+        )
         data.merge()  # STL has independent vertices for each triangle.
         return md.Manifold(data)
 
@@ -56,85 +63,40 @@ def mesh_of(body):
     return trimesh.Trimesh(vertices=data.vert_properties[:, :3], faces=data.tri_verts, process=False)
 
 
-def pin(shape, radius, length):
-    # Dimensions for polygons are measured across flats. Clearance is per side.
-    if shape == "square":
-        return md.Manifold.cube((2*radius, 2*radius, length)).translate((-radius, -radius, 0))
-    if shape == "hex":
-        return md.Manifold.cylinder(length, radius / math.cos(math.pi/6), circular_segments=6)
-    return md.Manifold.cylinder(length, radius, circular_segments=64)
-
-
 def join(parts, body, options, axes, plane):
-    mode = options.get("mode", "none")
-    if mode == "none":
+    if options.get("mode", "none") == "none":
         return None
-    shape = options.get("shape", "round")
+    spec = Joint.read(options)
     pins = options.get("pins")
-    side = options.get("side", "a")
-    if mode not in ("plug", "dowel") or shape not in ("round", "hex", "square") or side not in ("a", "b"):
-        raise CutError("Vælg en gyldig samling, form og side.")
     if not isinstance(pins, list) or not 1 <= len(pins) <= MAX_PINS:
         raise CutError(f"Placér mellem 1 og {MAX_PINS} samlinger på snitfladen.")
-    radius = number(options.get("diameter"), .5, 100, "Diameter") / 2
-    depth = number(options.get("depth"), .25, 100, "Dybde")
-    gap = number(options.get("clearance"), 0, 5, "Tolerancen pr. side")
-    extra = number(options.get("extra"), 0, 5, "Ekstra huldybde")
-    bore = depth + extra
     axis, u, v = axes
-    low, high = np.array(body.bounding_box()).reshape((2, 3))
-    center = (low + high) / 2
+    center = bounds(body).mean(axis=0)
     center[axis] = plane
-    transform = np.eye(3)[:, [u, v, axis]]
-    # Avoid a reflection on Y. A symmetric cross-section is unchanged.
-    if axis == 1:
-        transform[:, 0] *= -1
     envelopes = []
     for i, point in enumerate(pins, 1):
         if not isinstance(point, list) or len(point) != 2:
             raise CutError("Ugyldig placering af samlingen.")
         position = center.copy()
-        for index, value in zip((u, v), point):
+        for index, value in zip((u, v), point, strict=True):
             position[index] += number(value, -10000, 10000, "Placering")
-
-        def placed(rad, start, end):
-            origin = position.copy()
-            origin[axis] += start
-            return pin(shape, rad, end-start).transform(np.column_stack((transform, origin)))
-
-        # Check the whole socket, including the bottom and a thin wall. A pin
-        # can fit the 2D section but still emerge through a sloping outer face.
-        a = bore if mode == "dowel" or side == "b" else .1
-        b = bore if mode == "dowel" or side == "a" else .1
-        envelope = placed(radius + gap + .15, -a-.15, b+.15)
-        if (envelope - body).volume() > 1e-5:
-            raise CutError(f"Samling {i} går uden for modellen. Flyt den, eller reducér diameter eller dybde.")
-        if any((envelope ^ other).volume() > 1e-5 for other in envelopes):
+        volume = envelope(axes, position, spec)
+        if not contains(body, volume):
+            raise CutError(
+                f"Samling {i} går uden for modellen eller har under {spec.wall:g} mm væg. Flyt den, eller reducér diameter eller dybde."
+            )
+        if any((volume ^ other).volume() > 1e-7 for other in envelopes):
             raise CutError(f"Samling {i} ligger for tæt på en anden samling.")
-        envelopes.append(envelope)
-        if mode == "dowel" or side == "b":
-            parts["a"] -= placed(radius + gap, -bore, .1)
-        else:
-            parts["a"] += placed(radius, -.1, depth)
-        if mode == "dowel" or side == "a":
-            parts["b"] -= placed(radius + gap, -.1, bore)
-        else:
-            parts["b"] += placed(radius, -depth, .1)
-    if mode == "dowel":
-        # All dowels have the same size. The workspace creates one instance
-        # per socket pair using this reusable, independently printable STL.
-        parts["pins"] = pin(shape, radius, 2*depth)
-    return side if mode == "plug" else None
+        envelopes.append(volume)
+        for side in ("a", "b"):
+            tool = feature(axes, position, spec, side)
+            parts[side] = parts[side] - tool if spec.socket(side) else parts[side] + tool
+    if spec.mode == "dowel":
+        parts["pins"] = pin(spec.shape, spec.diameter / 2, 2 * spec.depth)
+    return spec.side if spec.mode == "plug" else None
 
 
-def cut(mesh, options):
-    axis_name = options.get("axis", "z")
-    keep = options.get("keep", "both")
-    flat = options.get("flat", False)
-    if (axis_name not in tuple(AXES) or keep not in ("a", "b", "both") or type(flat) is not bool):
-        raise CutError("Vælg en akse og mindst én del.")
-    axes = AXES[axis_name]
-    axis = axes[0]
+def prepared(mesh, options):
     rotation = options.get("rotation", {})
     if not isinstance(rotation, dict):
         raise CutError("Ugyldig rotation.")
@@ -147,11 +109,54 @@ def cut(mesh, options):
         geometry.arrange(mesh, params, angles, None)
     except ValueError as exc:
         raise CutError("Kontrollér modellens skalering og dimensioner.") from exc
-    body = solid_of(mesh)
-    low, high = np.array(body.bounding_box()).reshape((2, 3))
-    offset = number(options.get("offset"), .01, high[axis] - low[axis] - .01, "Snitposition")
+    return solid_of(mesh)
+
+
+def section(mesh, options):
+    axis_name = options.get("axis", "z")
+    if axis_name not in tuple(AXES):
+        raise CutError("Vælg en gyldig snitakse.")
+    axes = AXES[axis_name]
+    axis = axes[0]
+    body = prepared(mesh, options)
+    low, high = bounds(body)
+    offset = number(options.get("offset"), 0.01, high[axis] - low[axis] - 0.01, "Snitposition")
     normal = np.eye(3)[axis]
     plane = low[axis] + offset
+    return body, axes, plane, normal
+
+
+def auto_pins(mesh, options):
+    body, axes, plane, _ = section(mesh, options)
+    axis, u, v = axes
+    spec = Joint.read(options, auto=True)
+    local = horizontal(body, axes)
+    center = bounds(body).mean(axis=0)
+    center[axis] = plane
+
+    def valid(choice, xy):
+        point = center.copy()
+        point[[u, v]] = xy
+        return contains(body, envelope(axes, point, choice))
+
+    chosen, points, _ = propose(local, local, plane, spec, valid)
+    if not points:
+        raise CutError(
+            f"Ingen plads til en sikker samling med {spec.wall:g} mm væg. Flyt snittet, eller skift side."
+        )
+    return dict(
+        pins=[(xy - center[[u, v]]).round(5).tolist() for xy in points],
+        diameter=chosen.diameter,
+        depth=chosen.depth,
+    )
+
+
+def cut(mesh, options):
+    keep = options.get("keep", "both")
+    flat = options.get("flat", False)
+    if keep not in ("a", "b", "both") or type(flat) is not bool:
+        raise CutError("Vælg mindst én del.")
+    body, axes, plane, normal = section(mesh, options)
     upper, lower = body.split_by_plane(normal, plane)
     parts = {"a": lower, "b": upper}
     if lower.is_empty() or upper.is_empty():
@@ -170,11 +175,52 @@ def cut(mesh, options):
     return result
 
 
+def process(mesh, options, output):
+    """Report a preview without writing, or materialise exactly the reviewed plan."""
+    action = options.get("action", "cut")
+    if action == "auto":
+        return {"suggestion": auto_pins(mesh, options)}
+    if action in ("preview", "divide"):
+        plan, pieces = partition.plan(prepared(mesh, options), options)
+        if action == "preview":
+            return {"plan": plan}
+        if plan["count"] < 2:
+            raise CutError("Modellen passer allerede inden for målene.")
+        if options.get("signature") != plan["signature"]:
+            raise CutError("Opdelingen er ændret. Tjek den nye forhåndsvisning.")
+        if plan["missing"] and options.get("allowMissing") is not True:
+            raise CutError("Bekræft de snitflader, hvor der mangler plads til en plug.")
+        keys = []
+        total = 0
+        for (key, solid), size in zip(partition.build(plan, pieces), plan["sizes"], strict=True):
+            model = mesh_of(solid)
+            total += len(model.faces)
+            if total > geometry.MAX_FACES:
+                raise CutError("Delene har tilsammen flere end 1.000.000 trekanter. Vælg større dele.")
+            model.apply_translation([*-model.bounds.mean(axis=0)[:2], -model.bounds[0, 2]])
+            # Verify the same float32 vertices the printer will receive.
+            extents = np.ptp(np.asarray(model.vertices, dtype=np.float32), axis=0)
+            if np.any(extents > np.asarray(plan["limit"]) + partition.EPS) or not np.allclose(
+                extents, size, rtol=1e-6, atol=partition.EPS
+            ):
+                raise CutError("En færdig del overskrider målene. Justér delstørrelsen.")
+            model.export(output / (key + ".stl"))
+            keys.append(key)
+        return {"parts": keys, "plan": plan}
+    if action != "cut":
+        raise CutError("Ukendt snitværktøj.")
+    parts = cut(mesh, options)
+    for key, model in parts.items():
+        model.export(output / (key + ".stl"))
+    return {"parts": list(parts)}
+
+
 def run():
     # Keep native geometry work out of the web worker, with a separate
     # deadline in the parent and a memory limit where the OS supports it.
     if sys.platform == "linux":
         import resource
+
         limit = 3 * 1024**3
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
     source, output = map(Path, sys.argv[1:])
@@ -182,13 +228,12 @@ def run():
     if not isinstance(options, dict) or source.stat().st_size > 128 * 1024**2:
         raise CutError("Snit understøtter modeller på op til 128 MB.")
     if source.suffix.lower() == ".3mf":
-        mesh = geometry.project_mesh(source, plate=options.get("source_plate", 1), source_model=options.get("source_model"))
+        mesh = geometry.project_mesh(
+            source, plate=options.get("source_plate", 1), source_model=options.get("source_model")
+        )
     else:
         mesh = geometry.load(source)
-    parts = cut(mesh, options)
-    for key, model in parts.items():
-        model.export(output / (key + ".stl"))
-    print(json.dumps({"parts": list(parts)}))
+    print(json.dumps(process(mesh, options, output), allow_nan=False))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,51 @@
+<section class="slice-studio-card hidden" id="splitCard" aria-labelledby="splitTitle">
+  <div class="slice-studio-card-title" id="splitTitle">{{ icon("split") }} Opdel model
+    <button id="splitCollapse" type="button" class="btn small" aria-expanded="true">Skjul felter</button>
+    <button id="splitClose" type="button" class="icon-btn" aria-label="Annuller opdeling">{{ icon("x") }}</button>
+  </div>
+  <fieldset id="splitSettings">
+    <div>
+      <strong>Maks. størrelse pr. del (mm)</strong>
+      <div id="splitSize" class="cut-grid">
+        {% for axis in ['X','Y','Z'] %}
+        <label>{{ axis }}<input type="number" id="split{{ axis }}" min="1" max="2000" step="0.1" value="100" required></label>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="hint" id="splitDimensions"></div>
+    <label class="split-mode">Samlinger
+      <select id="splitMode" class="select">
+        <option value="plug">Auto-plug</option>
+        <option value="dowel">Løse plugs</option>
+        <option value="none">Ingen</option>
+      </select>
+    </label>
+    <div id="splitConnectors">
+      <div class="hint" id="splitExplain">Faste tapper, hvor der er plads. Ellers løse plugs med huller i begge dele.</div>
+      <details>
+        <summary>Væg og tolerance</summary>
+        <div class="cut-grid">
+          <label>Min. væg (mm)<input id="splitWall" type="number" min="1" max="10" step="0.1" value="1"></label>
+          <label>Tolerance pr. side (mm)<input id="splitClearance" type="number" min="0" max="5" step="0.01" value="0.15"></label>
+          <label>Ekstra huldybde (mm)<input id="splitExtra" type="number" min="0" max="5" step="0.01" value="0.2"></label>
+        </div>
+      </details>
+      <label class="cut-check"><input id="splitShow" type="checkbox" checked>Vis samlinger</label>
+    </div>
+    <div id="splitSummary" role="status">
+      <strong id="splitStatus"></strong>
+      <div class="hint" id="splitStats"></div>
+      <button id="splitRetry" type="button" class="btn small" hidden>Prøv igen</button>
+    </div>
+    <div class="hint" id="splitTip" hidden>Peg eller tryk på en del for at se mål, plade og samlinger.</div>
+    <div id="splitWarning" hidden>
+      <details><summary id="splitMissing"></summary><div id="splitPairs"></div></details>
+      <label class="cut-check"><input id="splitAccept" type="checkbox">Fortsæt uden plugs på disse flader</label>
+    </div>
+  </fieldset>
+  <div class="hint">Originalfilen bevares. Delene gemmes som STL i samme mappe og fordeles på plader.</div>
+  <div class="cut-buttons">
+    <button class="btn" type="button" id="splitCancel">Annuller</button>
+    <button class="btn primary" type="button" id="splitApply">Opdel</button>
+  </div>
+</section>

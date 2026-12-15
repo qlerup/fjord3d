@@ -5296,6 +5296,46 @@
     showWorkspace("objects");
     plateEl("objects-workspace").scrollTop=0;
   }
+  function splitContext() {
+    const {width_mm,depth_mm,height_mm}=resolveSelectedSliceBedSize();
+    const neighbors=state.slicePreview.stage.arrangement(workPlate).filter(({part})=>part!==workPlate.focus);
+    return {
+      bed:[width_mm,depth_mm,height_mm || 2000],
+      occupied:neighbors.map(({part,size})=>[part.geometry.x,part.geometry.y,size.x,size.y]),
+      otherModels:workPlates.reduce((count,plate)=>count+plate.parts.length,0)-1,
+      otherPlates:workPlates.length-1,activePlate:workPlates.indexOf(workPlate)+1
+    };
+  }
+  function replaceWithDivision({items,parts,plan}) {
+    const source=workPlate.focus;
+    snapshotPlate();
+    const index=workPlate.parts.indexOf(source);
+    workPlate.parts.splice(index,1);
+    workPlate.result=null;
+    workPlate.arrange=false;
+    const plates=[workPlate];
+    while (plates.length<plan.plates) {
+      const next=newWorkPlate();
+      next.setup={...workPlate.setup,objects:[],manual:false,use:false,
+        mode:workPlate.setup.mode==="objects" ? "roles" : workPlate.setup.mode};
+      plates.push(next);
+    }
+    const added=items.map((file,i)=>{
+      const [plate,x,y]=plan.layout[i];
+      const key=parts[i], batch=key.startsWith("pack");
+      const name=(batch ? "Plugs " : "Del ")+key.slice(-3);
+      const part=modelPart(file,source,name);
+      Object.assign(part.geometry,{x,y});
+      plates[plate].parts.push(part);
+      return part;
+    });
+    const target=plates[plan.layout[0][0]];
+    if (target!==workPlate) workPlate.focus=workPlate.parts[0] || null;
+    workspaceChanged=true;
+    selectWorkPlate(target,added[0],false);
+    showWorkspace("objects");
+    plateEl("objects-workspace").scrollTop=0;
+  }
   async function addWorkModels(files,separate) {
     if (!files.length) return;
     if (!separate && (workPlate?.parts.length || 0)+files.length>32) throw Error("Der er plads til 32 dele pr. plade.");
@@ -5494,12 +5534,12 @@
     bindWorkPlates();
     cutTool=window.initSliceCut({
       api,uiIcon,preview:()=>state.slicePreview,bounds:getSliceModelBounds,render:renderSlicePreview,
-      dispose:disposeSlicePreviewObject,open:()=>{
+      dispose:disposeSlicePreviewObject,splitContext,divide:replaceWithDivision,open:mode=>{
         if (state.slicePreview?.stage?.fragment) {
           showStatus(els.sliceModalStatus,"Vælg hele filen i objektlisten for at skære modellen.","error");
           return false;
         }
-        setSliceToolMode("cut");
+        setSliceToolMode(mode);
         return true;
       },
       selected:()=>workPlate?.focus,
@@ -5507,7 +5547,7 @@
       problem:text=>showStatus(els.sliceModalStatus,text,"error"),finish:replaceWithCut,
       capacity:()=>33-workPlate.parts.length,
       refresh:()=>{
-        if (state.sliceActiveTool==="cut") setSliceToolMode("view");
+        if (["cut","split"].includes(state.sliceActiveTool)) setSliceToolMode("view");
         if (state.currentSliceFileId && !state.sliceResultWatchSourceId) resetSliceModalStartButtonIdle();
       }
     });
@@ -6574,6 +6614,7 @@
     return {
       width_mm: Math.max(40, Math.min(2000, width)),
       depth_mm: Math.max(40, Math.min(2000, depth)),
+      height_mm: Number(candidate.height_mm) || undefined,
     };
   }
 
@@ -6620,12 +6661,12 @@
       ? state.sliceProfiles.printer_bed_map
       : {};
     const fromMapped = pickSliceBedByProfileName(mappedBeds, selected);
-    if (fromMapped) return fromMapped;
 
     const detectedBeds = state.sliceProfiles && typeof state.sliceProfiles === "object" && state.sliceProfiles.printer_beds
       ? state.sliceProfiles.printer_beds
       : {};
     const fromDetected = pickSliceBedByProfileName(detectedBeds, selected);
+    if (fromMapped) return {...fromMapped,height_mm:fromDetected?.height_mm || fromMapped.height_mm};
     if (fromDetected) return fromDetected;
 
     return bedMapPresetByKey(guessBedMapModelKeyFromPrinterName(selected)) || parsedDefault;
@@ -10417,7 +10458,7 @@
   function updateSliceToolUi() {
     const mode = state.sliceActiveTool;
     const fitButton = plateEl("sliceToolFitBtn");
-    const fitLabel = mode === "paint" || mode === "cut" ? "Vis model" : "Vis plade";
+    const fitLabel = ["paint","cut","split"].includes(mode) ? "Vis model" : "Vis plade";
     fitButton.title = fitLabel;
     fitButton.setAttribute("aria-label", fitLabel);
     fitButton.querySelector("span").textContent = fitLabel;
@@ -10443,10 +10484,11 @@
     if (cutTool?.pending) return;
     const previous=state.sliceActiveTool;
     state.sliceActiveTool = mode;
-    if (mode!=="cut") cutTool?.close();
-    const isolated=mode==="paint" || mode==="cut";
+    if (!["cut","split"].includes(mode)) cutTool?.close();
+    const isolated=["paint","cut","split"].includes(mode);
     els.sliceModal.classList.toggle("model-isolated",isolated);
-    if (previous!==mode && (isolated || previous==="paint" || previous==="cut")) {
+    els.sliceModal.classList.toggle("model-editing",mode==="cut" || mode==="split");
+    if (previous!==mode && (isolated || ["paint","cut","split"].includes(previous))) {
       requestAnimationFrame(()=>{
         if (state.sliceActiveTool!==mode || !state.slicePreview?.modelGroup) return;
         state.slicePreview.stage.fit(isolated ? "model" : workPlates.length>1 ? "all" : "plate");

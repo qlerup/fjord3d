@@ -223,7 +223,7 @@ window.createSliceStage = function ({
   function fit(which = "all", direction = "angled") {
     const {active,tool} = project();
     if (!active || !mats.has(active)) return;
-    if (tool==="cut" || tool==="paint") which="model";
+    if (["cut","split","paint"].includes(tool)) which="model";
     const width = canvas.clientWidth, height = canvas.clientHeight;
     if (width < 2 || height < 2) return;
     follow = which;
@@ -462,7 +462,7 @@ window.createSliceStage = function ({
     const {tool,active} = project(), w = canvas.clientWidth, h = canvas.clientHeight;
     camera.updateMatrixWorld();
     // Resolve visibility at draw time so late model/bed loads follow the current tool too.
-    const isolate = tool==="cut" || tool==="paint";
+    const isolate = ["cut","split","paint"].includes(tool);
     p.bedMesh.visible = !isolate && !p.plateGroup;
     if (p.plateGroup) p.plateGroup.visible = !isolate;
     for (const {group} of models.values()) {
@@ -476,7 +476,7 @@ window.createSliceStage = function ({
       mat.label.hidden = hidden;
       if (!hidden) mat.label.style.transform = `translate(${Math.round(v.x)}px,${Math.round(v.y)}px) translate(-50%,-50%)`;
     }
-    const visible = !!selectionBox && !!active?.focus && !!p.modelGroup && !["view","paint","cut"].includes(tool);
+    const visible = !!selectionBox && !!active?.focus && !!p.modelGroup && !["view","paint","cut","split"].includes(tool);
     selectBox.visible = visible;
     const mode = visible ? tool : "";
     if (mode !== svg.dataset.tool) makeHandles(mode);
@@ -575,7 +575,7 @@ window.createSliceStage = function ({
   function down(e) {
     const {tool,editable,active} = project();
     if (!e.isPrimary) { if (gesture?.pick) gesture = null; return; }
-    if (gesture || e.button !== 0 || !editable || ["paint","cut"].includes(tool)) return;
+    if (gesture || e.button !== 0 || !editable || ["paint","cut","split"].includes(tool)) return;
     pointer(e);
     const candidates = [...models.values()].filter(r=>r.mesh);
     const match = ray.intersectObjects(candidates.map(r=>r.mesh),false)[0];
