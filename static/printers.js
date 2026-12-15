@@ -1,8 +1,12 @@
 /* One panel and one status loop per account-owned device, shared by both views. */
-window.initPrinters = function ({file, open, materials}) {
+window.initPrinters = function ({file, open, materials, showSetup, uiIcon}) {
   const el = id => document.getElementById(id);
   const panel = el("printerPanel"), page = el("tab-printers"), dock = el("printerDock");
   const picker = el("lanSerial"), grid = el("lanCards"), message = el("lanMessage");
+  const start = el("lanStart"), tools = el("lanTools"), wide = matchMedia("(min-width:1001px)");
+  const allOption = new Option("", "");
+  let allPrinters = false;
+  const compact = matchMedia("(max-width:880px)"), resultActions = el("openLayers").parentElement;
   const cards = new Map(), pending = new Map();
   let selected = "", printers = [], dashboard = false, workspace = false, slicer = false;
   let generation = 0, offer = false, fileId = null, listRequest;
@@ -13,10 +17,19 @@ window.initPrinters = function ({file, open, materials}) {
     current:() => selected, loaded:() => listRequest || Promise.resolve(true)});
   function showCard(serial) {
     requestAnimationFrame(() => {
-      if (visible() && selected === serial) cards.get(serial)?.node.scrollIntoView({block:"nearest"});
+      if (visible() && selected === serial) cards.get(serial)?.node.scrollIntoView({block:"start"});
     });
   }
   const tr = t => window.Fjord3DI18n?.translateText(t) || t;
+  const overview=window.initPrinterOverview({
+    el, uiIcon, tr, inSlicer:()=>slicer, canUse:p=>spools.uses(p.serial),
+    showSetup(slot) {
+      showSetup();
+      const row=[...el("spoolList").querySelectorAll("[data-spool]")].find(b=>b.dataset.spool===slot);
+      (row || el("spoolRefresh")).focus({preventScroll:true});
+      (row || el("spoolPanel")).scrollIntoView({block:"center"});
+    }
+  });
   const headers = {"Content-Type":"application/json","X-Fjord3D-LAN":"1"};
   function note(target, text = "", error = false) {
     target.textContent = text;
@@ -78,6 +91,7 @@ window.initPrinters = function ({file, open, materials}) {
   const setup = window.initPrinterSetup({el, call, note, paired(p) {
     offer = false;
     invalidateList();
+    allPrinters = false;
     selected = p.serial;
     calibration.forget(p.serial);
     cards.get(p.serial)?.destroy();
@@ -100,14 +114,24 @@ window.initPrinters = function ({file, open, materials}) {
       showCard(p.serial);
       cards.get(p.serial)?.poll();
     }});
-  function select(serial) {
+  function select(serial, keepView=false) {
+    if (!keepView) allPrinters = false;
     selected = serial;
     picker.value = selected;
     spools.sync();
     sync();
   }
-  picker.onchange = () => { select(picker.value); showCard(selected); };
-  el("lanConnect").onclick = el("lanNow").onclick = () => {
+  picker.onchange = () => {
+    if (!picker.value && allOption.parentElement===picker) {
+      allPrinters=true;
+      sync();
+      panel.scrollIntoView({block:"start"});
+      return;
+    }
+    select(picker.value);
+    showCard(selected);
+  };
+  el("lanAddFirst").onclick = el("lanConnect").onclick = el("lanNow").onclick = () => {
     offer = false;
     el("lanAsk").close();
     setup();
@@ -118,18 +142,50 @@ window.initPrinters = function ({file, open, materials}) {
   el("resultLan").onclick = () => review(file(), selected);
   el("lanPlan").onclick = () => review(fileId, selected);
 
+  function syncResultActions() {
+    // On a phone the dashboard covers the stage. Move its actual actions,
+    // preserving layer preview, download and the single print confirmation.
+    const show = slicer && workspace && fileId;
+    const host = show && compact.matches ? el("lanNotices") : el("sliceResultBox");
+    if (resultActions.parentElement !== host) host.append(resultActions);
+    el("lanPlan").hidden = !show || compact.matches;
+  }
+  compact.addEventListener("change", syncResultActions);
   function sync() {
-    el("lanPlan").hidden = !slicer || !workspace || !fileId;
+    syncResultActions();
+    // Keep a single printer in the slicer. A phone can also monitor all
+    // paired devices at once without changing the printer used for slicing.
+    const stackable = !slicer && !wide.matches && printers.length>1;
+    if (!stackable) {
+      allOption.remove();
+      allPrinters=false;
+    } else if (allOption.parentElement!==picker) {
+      allOption.textContent=tr("Alle printere");
+      picker.add(allOption);
+    }
+    picker.hidden = !printers.length || allPrinters;
+    picker.value = selected;
+    const single = slicer || (!wide.matches && !allPrinters) || printers.length===1;
+    grid.classList.toggle("single", single);
+    const active=cards.get(selected)?.node;
+    const toolbar=allPrinters ? start : active?.querySelector(".lan-head") || start;
+    const choice=active?.querySelector(".lan-identity") || start;
+    if (tools.parentElement!==toolbar) toolbar.append(tools);
+    if (picker.parentElement!==choice) choice.append(picker);
+    start.hidden=!!active && !allPrinters;
+    panel.classList.toggle("has-choice", printers.length>1 && !allPrinters);
     for (const [serial,c] of cards) {
-      c.node.hidden = slicer && serial !== selected;
+      c.node.hidden = single && serial !== selected;
+      c.action("choose").hidden=!allPrinters && serial===selected;
       c.sync();
     }
   }
+  wide.addEventListener("change",sync);
   function loading(active) {
-    picker.hidden = active || !printers.length;
+    picker.disabled = printers.length<2;
     for (const id of ["lanLoading","printerLoad"]) {
       const label = el(id);
-      label.hidden = !active;
+      label.hidden = !active || (id==="lanLoading" && printers.length>0);
       label.classList.toggle("lan-busy", active);
       label.textContent = active ? "Henter printere…" : "";
     }
@@ -167,7 +223,7 @@ window.initPrinters = function ({file, open, materials}) {
         if (!cards.has(p.serial)) cards.set(p.serial, makeCard(p));
       }
       if (!cards.has(selected)) selected = printers[0]?.serial || "";
-      select(selected);
+      select(selected, true);
       for (const c of cards.values()) if (visible() && !c.node.hidden) c.poll();
       if (offer && slicer && !printers.length && !document.querySelector("dialog[open]")) el("lanAsk").showModal();
       return true;
@@ -194,13 +250,22 @@ window.initPrinters = function ({file, open, materials}) {
   function showCamera(card) {
     const {node, field, action, printer} = card, view = node.querySelector(".lan-view");
     const image = view.querySelector("img"), text = field("video");
+    const hero=node.querySelector(".lan-hero"), product=node.querySelector(".lan-product");
+    const live=action("camera"), still=action("product");
+    function scene(streaming) {
+      product.hidden=streaming;
+      view.hidden=!streaming;
+      live.setAttribute("aria-pressed",String(streaming));
+      still.setAttribute("aria-pressed",String(!streaming));
+    }
     let requested = false, token = 0, controller, url, retry, full, failures = 0;
     function leave() {
       if (!full) return;
-      node.querySelector(".lan-live").before(view);
+      full.close();
+      hero.append(view);
       full.remove();
       full = null;
-      action("full").textContent = tr("Fuld skærm");
+      action("full").querySelector("span").textContent = tr("Fuld skærm");
     }
     function stop(close = false) {
       token++;
@@ -210,16 +275,16 @@ window.initPrinters = function ({file, open, materials}) {
       controller?.abort();
       controller = null;
       leave();
-      view.hidden = image.hidden = true;
+      scene(false);
+      image.hidden = true;
       image.removeAttribute("src");
       if (url) URL.revokeObjectURL(url);
       url = null;
-      action("camera").hidden = false;
+      text.textContent="";
     }
     async function stream() {
       const id = ++token;
-      view.hidden = false;
-      action("camera").hidden = true;
+      scene(true);
       if (!url) text.textContent = "Åbner kamera…";
       controller = new AbortController();
       let frames = 0;
@@ -266,8 +331,29 @@ window.initPrinters = function ({file, open, materials}) {
       if (node.hidden || !visible()) { if (controller || retry || url) stop(); return; }
       if (requested && !controller && !retry) stream();
     }
-    action("camera").onclick = () => { requested = true; syncVideo(); };
-    action("hide").onclick = () => stop(true);
+    live.onclick = () => { requested = true; syncVideo(); };
+    still.onclick = () => stop(true);
+    action("hide").onclick = () => { stop(true); still.focus({preventScroll:true}); };
+    let touch;
+    hero.addEventListener("pointerdown",e=>{
+      touch=e.isPrimary && e.button===0 && !e.target.closest("button") ?
+        {id:e.pointerId,x:e.clientX,y:e.clientY} : null;
+      if (touch && e.isTrusted) hero.setPointerCapture(e.pointerId);
+    });
+    hero.addEventListener("pointercancel",()=>{ touch=null; });
+    hero.addEventListener("pointerup",e=>{
+      if (touch?.id!==e.pointerId) return;
+      const dx=e.clientX-touch.x, dy=e.clientY-touch.y;
+      touch=null;
+      if (Math.abs(dx)<42 || Math.abs(dx)<1.5*Math.abs(dy)) return;
+      (dx<0 ? live : still).click();
+    });
+    node.querySelector(".lan-live").onkeydown=e=>{
+      if (!["ArrowLeft","ArrowRight"].includes(e.key)) return;
+      e.preventDefault();
+      const target=e.key==="ArrowLeft" ? still : live;
+      if (!target.disabled) {target.focus();target.click();}
+    };
     action("full").onclick = () => {
       if (full) return leave();
       full = document.createElement("dialog");
@@ -275,79 +361,13 @@ window.initPrinters = function ({file, open, materials}) {
       full.setAttribute("aria-label", printer.name);
       document.body.append(full);
       full.append(view);
-      action("full").textContent = tr("Tilbage");
+      action("full").querySelector("span").textContent = tr("Tilbage");
       full.oncancel = e => { e.preventDefault(); leave(); };
       full.showModal();
     };
     return {syncVideo, stop};
   }
 
-  function telemetry(card, r) {
-    const {action, field, node} = card;
-    const state = {IDLE:"Klar", RUNNING:"Printer", PREPARE:"Forbereder", FINISH:"Færdig",
-      FAILED:"Fejl", PAUSE:"På pause", PAUSED:"På pause"};
-    const active = ["RUNNING","PAUSE","PAUSED","PREPARE"].includes(r.state) && !!r.job;
-    node.querySelector(".lan-job").hidden = false;
-    field("state").textContent = state[r.state] || r.state || "Ukendt";
-    field("job").textContent = r.state === "IDLE" ? "" : r.name || (active ? "Unavngivet job" : "");
-    const bar = node.querySelector("progress");
-    bar.hidden = r.progress == null || r.state === "IDLE";
-    bar.value = r.progress ?? 0;
-    field("percent").textContent = bar.hidden ? "" : r.progress+" %";
-    field("layer").textContent = r.layer == null || r.state === "IDLE" ? "" : `${tr("Lag")} ${r.layer} / ${r.layers ?? "—"}`;
-    field("eta").textContent = !active || r.minutes == null ? "" :
-      (r.minutes >= 60 ? Math.floor(r.minutes/60)+" t " : "")+(r.minutes%60)+" min tilbage";
-    field("errors").textContent = [r.error && "Printfejl "+r.error, ...(r.hms || []).map(code => "HMS "+code)].filter(Boolean).join(" · ");
-    action("pause").hidden = !active || r.state !== "RUNNING";
-    action("resume").hidden = !active || !["PAUSE","PAUSED"].includes(r.state);
-    action("stop").hidden = !active;
-    const lights = Object.values(r.lights || {});
-    action("light").hidden = !lights.length;
-    const lit = lights.includes("on");
-    field("light").textContent = lit ? "Sluk lys" : "Tænd lys";
-    action("light").setAttribute("aria-pressed", String(lit));
-
-    const temps = [];
-    function temp(name, value) {
-      if (value == null) return;
-      const parent = document.createElement("div"), reading = document.createElement("b");
-      reading.textContent = Math.round(value)+" °C";
-      parent.append(name, reading);
-      temps.push(parent);
-    }
-    for (const t of r.nozzles || []) temp(t.label || "Dyse", t.temperature);
-    if (!temps.length) temp("Dyse", r.nozzle);
-    temp("Plade", r.bed);
-    temp("Kammer", r.chamber);
-    field("temperatures").replaceChildren(...temps);
-    const units = [];
-    for (const unit of r.units || []) {
-      const row = document.createElement("div"), title = document.createElement("b");
-      const humidity = u => u.humidity != null ? u.humidity+" %" : u.level ? "Niveau "+u.level+"/5" : "";
-      const levels = (unit.zones || []).map(humidity).filter(Boolean);
-      if (!levels.length && humidity(unit)) levels.push(humidity(unit));
-      title.textContent = "AMS "+unit.id+(levels.length ? " · Fugt "+levels.join(" / ") : "");
-      row.append(title);
-      for (const s of r.slots.filter(t => t.unit === unit.id)) {
-        const tag = document.createElement("span"), dot = document.createElement("i");
-        dot.className = "lan-color";
-        if (s.color) dot.style.backgroundColor = s.color;
-        tag.append(dot, window.spoolName(s)+" · "+s.material);
-        tag.title = [s.tool, s.variant, s.color, s.code, s.remaining!=null ? s.remaining+" %" : ""].filter(Boolean).join(" · ");
-        row.append(tag);
-      }
-      units.push(row);
-    }
-    for (const spool of r.external || []) if (spool.material) {
-      const row = document.createElement("div"), tag = document.createElement("span"), dot = document.createElement("i");
-      dot.className = "lan-color";
-      if (spool.color) dot.style.backgroundColor = spool.color;
-      tag.append(dot, "Ekstern "+spool.id+" · "+spool.material);
-      row.append(tag);
-      units.push(row);
-    }
-    field("ams").replaceChildren(...units);
-  }
   function makeCard(printer) {
     const {serial} = printer, node = el("lanCard").content.firstElementChild.cloneNode(true);
     const field = name => node.querySelector(`[data-field="${name}"]`);
@@ -356,11 +376,14 @@ window.initPrinters = function ({file, open, materials}) {
     let timer, loading = false, operating = false, removed = false, report, ticket, previous;
     const card = {printer, node, field, action, poll, sync:syncCard, destroy};
     const camera = showCamera(card);
+    overview.init(card);
     field("name").textContent = printer.name;
-    field("model").textContent = [printer.model, serial].filter(Boolean).join(" · ");
+    field("model").textContent = printer.model || "";
+    field("identity").textContent = [printer.model, serial].filter(Boolean).join(" · ");
+    action("choose").onclick=()=>{select(serial);showCard(serial);};
     field("notify").checked = printer.notify;
     action("camera").disabled = !printer.camera;
-    if (!printer.camera) action("camera").title = "Slå LAN Only Liveview til, og vælg Redigér for at teste igen.";
+    node.querySelector(".lan-camera-help").hidden = printer.camera || printer.unavailable;
     if (printer.unavailable) {
       field("online").textContent = "Kræver parring";
       note(field("offline"), "Forbindelsen kan ikke åbnes. Fjern den og forbind printeren igen.", true);
@@ -414,6 +437,7 @@ window.initPrinters = function ({file, open, materials}) {
     }
     function syncCard() {
       node.classList.toggle("selected", serial === selected);
+      overview.sync(card, !node.hidden && (slicer ? workspace : dashboard));
       camera.syncVideo();
       if (pending.has(serial)) {
         note(field("feedback"), pending.get(serial));
@@ -435,11 +459,11 @@ window.initPrinters = function ({file, open, materials}) {
         if (removed) return;
         report = response.status;
         ticket = response.token;
-        field("time").textContent = "Opdateret "+new Date().toLocaleTimeString();
+        field("time").textContent = tr("Opdateret")+" "+new Date().toLocaleTimeString("da-DK");
         field("online").textContent = "Online";
         field("online").className = "lan-indicator online";
         note(field("offline"));
-        telemetry(card, report);
+        overview.update(card, report);
         notify(report);
         controls(operating);
         calibration.changed(serial, report.cali_version);
@@ -450,6 +474,7 @@ window.initPrinters = function ({file, open, materials}) {
         field("online").textContent = "Offline";
         field("online").className = "lan-indicator offline";
         note(field("offline"), e.message+(report ? " Viser seneste kendte status." : ""), true);
+        overview.sync(card, true);
       } finally {
         loading = false;
         if (needed() && !operating) timer = setTimeout(poll, ticket && visible() && !node.hidden ? 6000 : 20000);
@@ -457,7 +482,9 @@ window.initPrinters = function ({file, open, materials}) {
     }
     function destroy() {
       removed = true;
+      overview.sync(card, false);
       camera.stop(true);
+      if (node.contains(picker)) start.append(picker,tools);
       clearTimeout(timer);
       node.remove();
     }
@@ -536,7 +563,7 @@ window.initPrinters = function ({file, open, materials}) {
       sync();
       if (dashboard) refresh();
     },
-    artifact(id) { fileId = Number(id) || null; el("lanPlan").hidden = !fileId || !workspace; },
+    artifact(id) { fileId = Number(id) || null; syncResultActions(); },
     review:id => review(id, selected)
   };
 };

@@ -1,5 +1,17 @@
 <div id="printerAlerts" role="status" aria-live="polite"></div>
 
+<dialog id="lanDetail" aria-labelledby="lanDetailTitle">
+  <header>
+    <div><small id="lanDetailPrinter" data-i18n-ignore></small><h2 id="lanDetailTitle"></h2></div>
+    <button type="button" id="lanDetailClose" aria-label="Luk">{{ icon("x") }}</button>
+  </header>
+  <div id="lanDetailBody" tabindex="0"></div>
+  <footer>
+    <button type="button" id="lanDetailSetup">{{ icon("spool") }} Vis i opsætning {{ icon("next") }}</button>
+    <button type="button" id="lanDetailDone">Færdig</button>
+  </footer>
+</dialog>
+
 <dialog id="spoolMatch" class="lan-modal lan-wide" aria-labelledby="spoolTitle">
   <header>
     <div><h2 id="spoolTitle">Automatisk match</h2><small id="spoolMachine" data-i18n-ignore></small></div>

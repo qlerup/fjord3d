@@ -42,6 +42,13 @@ def init(db):
             token TEXT NOT NULL, expires INTEGER NOT NULL, sent INTEGER NOT NULL, total INTEGER NOT NULL,
             PRIMARY KEY(owner, token)
         );
+        CREATE TABLE IF NOT EXISTS lan_job_preview (
+            owner INTEGER NOT NULL, serial TEXT NOT NULL, archive TEXT NOT NULL,
+            file_id INTEGER NOT NULL REFERENCES slice_artifacts(file_id) ON DELETE CASCADE,
+            digest TEXT NOT NULL,
+            PRIMARY KEY(owner, serial),
+            FOREIGN KEY(owner,serial) REFERENCES lan_connections(owner,serial) ON DELETE CASCADE
+        );
         CREATE TABLE IF NOT EXISTS lan_slice_assignments (
             file_id INTEGER PRIMARY KEY REFERENCES slice_artifacts(file_id) ON DELETE CASCADE,
             owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

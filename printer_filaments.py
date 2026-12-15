@@ -45,6 +45,17 @@ def feeds(model, tool, spool, *, external=False):
     return model in MODELS and pos == 0
 
 
+def describe_routes(model, report):
+    """For the dashboard only, label unambiguous feeds using the slicer's rules."""
+    for external, slots in ((False, report["slots"]), (True, report["external"])):
+        for slot in slots:
+            if not slot.get("material") or slot.get("position") is not None:
+                continue
+            paths = [t for t in report["nozzles"] if feeds(model, t, slot, external=external)]
+            if len(paths) == 1:
+                slot.update(position=paths[0]["position"], tool=paths[0]["label"])
+
+
 def _fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 

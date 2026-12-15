@@ -79,6 +79,7 @@
       remove.hidden = !entry?.revision;
       remove.disabled = !editable;
       importer.disabled = pending;
+      $("materialClose").disabled = pending;
       use.hidden = !inSlice;
       use.disabled = !editable || Boolean(dirty()) || !entry?.profile.printers.includes(selected().machine);
     }

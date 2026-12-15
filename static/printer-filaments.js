@@ -389,6 +389,7 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
         if (match && match.serial!==current()) select(match.serial);
       },
       selected:()=>devices().find(p=>p.serial===current() && !p.unavailable),
+      uses:serial=>active && printer?.serial===serial,
       has:model=>devices().some(p=>p.model===model && !p.unavailable),
       linked:()=>!!printer && active, busy:()=>box.open};
   };

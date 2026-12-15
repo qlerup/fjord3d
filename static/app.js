@@ -5147,6 +5147,8 @@
   function bindPrinter() {
     if (state.role !== "admin") return;
     printers = window.initPrinters({
+      showSetup: () => showWorkspace("setup", true),
+      uiIcon,
       materials:{
         model:()=>state.sliceProfiles?.machines[els.slicePrinterSelect.value]?.model,
         changeModel(model) {

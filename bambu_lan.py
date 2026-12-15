@@ -471,7 +471,7 @@ def upload(printer, file, name, progress=None):
             raise ValueError(f"Printeren modtog ikke hele filen ({received} af {file.tell()} byte).")
 
 
-def send(printer, file, plate, choices, expected_slots=None, progress=None):
+def send(printer, file, plate, choices, expected_slots=None, progress=None, *, receipt=None):
     if printer["model"] != plate["model"]:
         raise ValueError("Printeren matcher ikke printfilen.")
     original_tools = json.dumps(plate["materials"], sort_keys=True)
@@ -531,4 +531,7 @@ def send(printer, file, plate, choices, expected_slots=None, progress=None):
                                for m in plate["materials"]]
     if plate.get("nozzle_mapping"):
         job["nozzle_mapping"] = plate["nozzle_mapping"]
-    return exchange(printer, job)
+    result = exchange(printer, job)
+    if receipt is not None and result.get("accepted"):
+        receipt["archive"] = name
+    return result

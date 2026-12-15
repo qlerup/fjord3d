@@ -159,6 +159,32 @@ def test_only_authenticated_same_origin_admin(service):
     assert not service.calls
 
 
+def test_art_uses_only_bundled_printer_models(service, monkeypatch, tmp_path):
+    root = tmp_path / "resources"
+    monkeypatch.setattr(report, "PRINTERS", root / "printers")
+    cover = root / "profiles" / "BBL" / (report.H3C + "_cover.png")
+    tool = root / "web/device_page_html/assets/rack_hotend_job_preview.png"
+    for path in (cover, tool):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"synthetic png")
+    route = PREFIX + "art/"
+    c = client(service)
+    for name in (report.H3C, "hotend"):
+        url = route + name + ".png"
+        assert client(service, 0).get(url).status_code == 401
+        assert client(service, 3).get(url).status_code == 403
+        response = c.get(url)
+        assert response.status_code == 200 and response.mimetype == "image/png"
+        assert response.cache_control.private and response.data == b"synthetic png"
+    (cover.parent / "Test_cover.png").write_bytes(b"custom file")
+    assert c.get(route + "Test.png").status_code == 404
+    assert c.get(route + report.H2C + ".png").status_code == 404
+    cover.unlink()
+    cover.symlink_to(tool)
+    assert c.get(route + report.H3C + ".png").status_code == 404
+    assert not service.calls
+
+
 def test_wizard_discard_expiry_login_and_certificate_change(service):
     c = client(service)
     for host in ("127.0.0.1", "printer.local", "http://192.168.0.2", "8.8.8.8", "169.254.1.1", "192.168.1.1:8000"):
@@ -226,7 +252,8 @@ def test_both_heads_and_nonsequential_hotends():
             assert [t["position"] for t in tools] == [16, 19] and tools[1]["loaded"] == [32, 7]
             assert s["slots"][0]["position"] == 16
             assert s["slots"][0]["tray"] == 36
-        assert next(t for t in tools if t["physical"] == 0)["temperature"] == 215
+        head = next(t for t in tools if t["physical"] == 0)
+        assert (head["temperature"], head["target"]) == (215, 230)
         raw = dict(filaments=[dict(nozzle_pos=0, nozzle_id="HH00-0.6", k_value=0.024),
                               dict(extruder_id=1, nozzle_id="HS00-0.4", k_value=0)])
         entries = report.calibration_table(raw, model, tools)
@@ -337,6 +364,47 @@ def test_one_shot_print_permissions_integrity_and_progress(service, model):
     assert not call(c, "plan", file_id=1)["ok"]
 
 
+def test_preview_is_bound_to_owner_printer_archive_and_slice(service, monkeypatch):
+    c, other = client(service), client(service, 2)
+    pair(c)
+    pair(c, serial=OTHER)
+    pair(other)
+    artifact(service, report.H2D)
+    with closing(service.get_conn()) as db:
+        db.execute("ALTER TABLE files ADD COLUMN thumb_rel TEXT DEFAULT 'test.png'")
+        db.commit()
+    plan = call(c, "plan", file_id=1)
+    assert call(c, "print", file_id=1, md5=plan["plate"]["md5"], token=plan["token"],
+                bed=plan["plate"]["bed"], empty=True, confirmed=True, choices=plan["choices"])["accepted"]
+    command = next(cmd for cmd in service.calls if cmd and cmd["command"] == "project_file")
+    job = dict(gcode_file=command["url"], subtask_name="Test", gcode_state="RUNNING")
+    monkeypatch.setattr(lan, "exchange", lambda cfg: report.status(job, cfg["model"]))
+    service._thumb_url_for_row = lambda row, endpoint, file_id: "/api/files/1/thumb"
+
+    def preview(user=c, serial=SERIAL):
+        status = call(user, "status", serial)["status"]
+        assert "archive" not in status
+        return status["thumbnail"]
+
+    assert not preview()  # Current file access is checked again.
+    service.user_can_access_file = lambda user, row, perm: perm == "view"
+    assert preview() == "/api/files/1/thumb"
+    assert not preview(other) and not preview(c, OTHER)
+    for state, path in (("IDLE", command["url"]), ("RUNNING", "Test.3mf"),
+                        ("FINISH", "fjord-0123456789abcdef.gcode.3mf")):
+        job.update(gcode_state=state, gcode_file=path)
+        assert not preview()
+    job.update(gcode_file=command["url"])
+    assert preview()
+    with closing(service.get_conn()) as db:
+        db.execute("UPDATE slice_artifacts SET sha256='new version'")
+        db.commit()
+    assert not preview()
+    assert call(c, "forget", confirmed=True)["ok"]
+    with closing(service.get_conn()) as db:
+        assert not db.execute("SELECT * FROM lan_job_preview").fetchone()
+
+
 def test_tool_changes_and_wrong_material_fail_closed():
     r = report.status(simulated(report.H2D), report.H2D)
     plate = dict(model=report.H2D, bed="Smooth", materials=[
@@ -381,7 +449,56 @@ def test_presence_overrides_stale_tray_details(unit, kind, slot, bit, tray):
         dict(id=slot, tray_color="010203FF", tray_type="PLA")])], tray_exist_bits="0"))
     assert not report.status(data, report.H3C)["slots"]
     data["ams"]["tray_exist_bits"] = f"{1 << bit:x}"
-    assert report.status(data, report.H3C)["slots"][0]["tray"] == tray
+    status = report.status(data, report.H3C)
+    assert status["slots"][0]["tray"] == tray
+    unit = status["units"][0]
+    assert unit["kind"] == kind
+    assert [i for i, value in enumerate(unit["presence"]) if value] == [slot]
+    assert None not in unit["presence"]
+
+
+def test_dashboard_distinguishes_empty_unknown_and_unidentified():
+    ams = dict(ams=[dict(id=0, info="3", tray=[dict(id=1, tray_type="PLA")]),
+                    dict(id=129, info="4"), dict(id=33, info="7")])
+    r = report.status(dict(ams=ams), report.P3C)
+    assert [u["presence"] for u in r["units"]] == [[None, True, None, None], [None]*7, [None]]
+    ams["tray_exist_bits"] = f"{(1 << 43) | (1 << 17) | 6:x}"
+    r = report.status(dict(ams=ams), report.P3C)
+    assert [u["presence"] for u in r["units"]] == [
+        [False, True, True, False], [False]*6 + [True], [True]]
+    # Present but unidentified spools must not become selectable print routes.
+    assert [(s["unit"], s["slot"]) for s in r["slots"]] == [(0, 1)]
+
+
+def test_dashboard_measured_and_target_temperatures():
+    r = report.status(dict(bed_temp=(60 << 16) | 54, device=dict(
+        ctc=dict(info=dict(temp=(45 << 16) | 32)),
+        nozzle=dict(info=[dict(id=0, temp=(215 << 16) | 210), dict(id=1, temp=27)]))), report.H2D)
+    assert (r["bed"], r["bed_target"], r["chamber"], r["chamber_target"]) == (54, 60, 32, 45)
+    assert [(t["temperature"], t["target"]) for t in r["nozzles"]] == [(210, 215), (27, 0)]
+    r = report.status(dict(bed_temper=45.4, bed_target_temper=55, ctt=0, chamber_temper=28,
+                           nozzle_temper=201, nozzle_target_temper=209, nozzle_diameter="0.4"), "Bambu Lab A1")
+    assert (r["bed"], r["bed_target"], r["chamber"], r["chamber_target"]) == (45.4, 55, 28, 0)
+    assert (r["nozzles"][0]["temperature"], r["nozzles"][0]["target"]) == (201, 209)
+    empty = report.status(dict(bed_temp=0xffffffff, ctt=1000))
+    for name in ("bed", "chamber", "nozzle"):
+        assert empty[name] is None and empty[name+"_target"] is None
+
+
+def test_dashboard_external_spool_follows_real_nozzle():
+    data = simulated(report.H2D)
+    data["vir_slot"] = [dict(id=254, tray_type="TPU"), dict(id=255, tray_type="PLA")]
+    r = report.status(data, report.H2D)
+    spools.describe_routes(report.H2D, r)
+    assert [s["tool"] for s in r["external"]] == ["Venstre", "Højre"]
+    data = simulated(report.H3C)
+    data["vir_slot"] = [dict(id=255, tray_type="TPU")]
+    r = report.status(data, report.H3C)
+    spools.describe_routes(report.H3C, r)
+    assert not r["external"][0].get("tool")  # The first nozzle is feeding from AMS.
+    r["nozzles"][0]["loaded"] = None
+    spools.describe_routes(report.H3C, r)
+    assert r["external"][0]["tool"] == "Hotend 1"
 
 
 def test_dynamic_h3c_mapping_uses_real_tools_before_and_after_upload(monkeypatch):

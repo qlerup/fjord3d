@@ -115,9 +115,10 @@ def bitmask(value):
         return None
 
 
-def packed(value):
+def packed(value, *, target=False):
+    """Studio V2 reports the measured temperature below the 16-bit setpoint."""
     n = index(value, 0xffffffff)
-    return num(n & 0xffff, high=600) if n is not None else None
+    return num(n >> 16 if target else n & 0xffff, high=600) if n is not None else None
 
 
 def dimensions(record):
@@ -166,11 +167,12 @@ def nozzles(device, model):
         diameter, flow = dimensions(row)
         binding = row.get("bind_ams")
         bound = current_slot(row.get("snow", extruders.get(ext, {}).get("snow")))
-        temp = packed(row.get("temp"))
-        if temp is None and ext is not None:
-            temp = packed(extruders.get(ext, {}).get("temp"))
+        raw_temp = row.get("temp")
+        if packed(raw_temp) is None and ext is not None:
+            raw_temp = extruders.get(ext, {}).get("temp")
         result.append(dict(position=key, physical=pos, extruder=ext, label=side_label(model, key),
-                           diameter=diameter, flow=flow, temperature=temp, loaded=bound,
+                           diameter=diameter, flow=flow, temperature=packed(raw_temp),
+                           target=packed(raw_temp, target=True), loaded=bound,
                            units=sorted({index(n) for n in binding if index(n) is not None})
                            if isinstance(binding, list) else []))
     if not result:
@@ -180,6 +182,7 @@ def nozzles(device, model):
             diameter, flow = dimensions(ext)
             result.append(dict(position=i, physical=i, extruder=i, label=side_label(model, i),
                                diameter=diameter, flow=flow, temperature=packed(ext.get("temp")),
+                               target=packed(ext.get("temp"), target=True),
                                units=[], loaded=current_slot(ext.get("snow"))))
     return sorted(result, key=lambda n: n["position"])
 
@@ -193,6 +196,19 @@ def spool_data(tray):
                 remaining=index(tray.get("remain"), 100))
 
 
+def _tray_layout(uid, kind, model):
+    """(tray number base, presence bit base, size) in Studio's two address spaces."""
+    if kind in (6, 7):
+        start = 28 if kind == 6 else 37
+        return start, start, DIRECT.get(model, 9)
+    if 128 <= uid <= 135:
+        return uid, 16 + uid - 128, 1
+    if kind == 4 or (uid >= 16 and kind != 5):
+        return 0, 0, 0
+    start = 24 if kind == 5 else uid * 4
+    return start, start, 4
+
+
 def status(data, model=""):
     device = obj(data.get("device"))
     tools = nozzles(device, model)
@@ -204,6 +220,12 @@ def status(data, model=""):
                           flow=flow, units=[], loaded=None, temperature=num(data.get("nozzle_temper"), -40, 600))]
         elif len(tools) == 1 and not tools[0]["diameter"]:
             tools[0]["diameter"] = diameter
+    nozzle_target = num(data.get("nozzle_target_temper"), high=600)
+    if len(tools) == 1 and tools[0]["physical"] == 0:
+        if tools[0].get("target") is None:
+            tools[0]["target"] = nozzle_target
+        if tools[0].get("temperature") is None:
+            tools[0]["temperature"] = num(data.get("nozzle_temper"), -40, 600)
     external = []
     virtual = items(data.get("vir_slot"))
     if not virtual and obj(data.get("vt_tray")):
@@ -226,29 +248,21 @@ def status(data, model=""):
         zones = [dict(id=index(z.get("zone_id")), humidity=num(z.get("humidity_raw"), high=100),
                       level=index(z.get("humidity"), 5)) for z in items(unit.get("zone_info"))]
         extruder = assigned if assigned in (0, 1) and unit_type else None
-        units.append(dict(id=uid, extruder=extruder, humidity=num(unit.get("humidity_raw"), high=100),
+        base, offset, count = _tray_layout(uid, unit_type, model)
+        # An empty slot and a spool with no material ID are different. Keep
+        # the display map separate from the list of routable print materials.
+        presence = [bool(bits & (1 << (offset + i))) if bits is not None and bits >= 0 else None
+                    for i in range(count)]
+        units.append(dict(id=uid, kind=unit_type, presence=presence,
+                          extruder=extruder, humidity=num(unit.get("humidity_raw"), high=100),
                           level=index(unit.get("humidity"), 5), zones=zones))
         for tray in items(unit.get("tray")):
             slot = index(tray.get("id"), 15)
             material = text(tray.get("tray_type"), 48)
-            if slot is None or not material:
+            if slot is None or slot >= count or presence[slot] is False or not material:
                 continue
-            # Studio DevFilaSystem::GetTrayIndexMap and DevAms::GetTrayId.
-            # The presence bit and the command's tray number differ on AMS HT.
-            if unit_type in (6, 7):
-                if slot > 8:
-                    continue
-                global_id = bit = (28 if unit_type == 6 else 37) + slot
-            elif unit_type == 4 or 128 <= uid <= 135:
-                if not 128 <= uid <= 135 or slot:
-                    continue
-                global_id, bit = uid, 16 + uid - 128
-            else:
-                if slot > 3 or uid >= 16 and unit_type != 5:
-                    continue
-                global_id = bit = (24 if unit_type == 5 else uid * 4) + slot
-            if bits is not None and not bits & (1 << bit):
-                continue
+            presence[slot] = True
+            global_id = base + slot
             # An explicit feed from the printer overrides the standard 3H/3P
             # direct-rack routes. Ordinary AMS units can have different bindings.
             paths = [t for t in tools if t.get("loaded") == [uid, slot]]
@@ -278,12 +292,18 @@ def status(data, model=""):
         code = index(entry.get("code"), 0xffffffff)
         if attr is not None and code is not None:
             hms.append(f"{attr:08X}-{code:08X}")
-    def temperature(field, section):
-        value = num(data.get(field), -40, 600)
+    def temperature(field, section, *, target=False):
+        value = num(data.get(field), 0 if target else -40, 600)
         if value is not None:
             return value
-        return packed(obj(obj(device.get(section)).get("info")).get("temp"))
+        raw = data.get("bed_temp") if section == "bed" else None
+        if raw is None:
+            raw = obj(obj(device.get(section)).get("info")).get("temp")
+        return packed(raw, target=target)
     name = text(data.get("subtask_name") or data.get("gcode_file"), 180)
+    # Keep only our random upload basename for linking a local job preview.
+    # Never use a device-supplied path or URL for reading an image.
+    archive = re.search(r"(?:^|/)(fjord-[0-9a-f]{16}\.gcode\.3mf)$", text(data.get("gcode_file"), 260))
     task = [text(data.get(k), 200) for k in ("task_id", "subtask_id", "project_id", "gcode_start_time", "gcode_file")]
     identity = hashlib.sha256(json.dumps([name, *task]).encode()).hexdigest() if name or any(
         x not in ("", "0", "-1") for x in task) else ""
@@ -292,10 +312,13 @@ def status(data, model=""):
     if reported_model.startswith("Bambu Lab ") and model and reported_model != model:
         raise ValueError("Den rapporterede printermodel passer ikke til forbindelsen.")
     return dict(state=text(data.get("gcode_state"), 24).upper(), name=name, job=identity,
+                archive=archive.group(1) if archive else "",
                 progress=num(data.get("mc_percent"), high=100), minutes=index(data.get("mc_remaining_time"), 200000),
                 layer=index(data.get("layer_num"), 1000000), layers=index(data.get("total_layer_num"), 1000000),
                 bed=temperature("bed_temper", "bed"), chamber=temperature("chamber_temper", "ctc"),
-                nozzle=num(data.get("nozzle_temper"), -40, 600), nozzles=tools,
+                bed_target=temperature("bed_target_temper", "bed", target=True),
+                chamber_target=temperature("ctt", "ctc", target=True),
+                nozzle=num(data.get("nozzle_temper"), -40, 600), nozzle_target=nozzle_target, nozzles=tools,
                 error=index(data.get("print_error", 0), 0xffffffff), hms=hms, lights=lights,
                 bed_id=text(obj(device.get("plate")).get("cur_id"), 32),
                 bed_type=text(data.get("bed_type") or obj(device.get("plate")).get("type"), 64),

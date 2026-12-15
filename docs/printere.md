@@ -14,6 +14,16 @@ På pc'en kan du gå til **Device** i Bambu Studio, vælge printeren under **Oth
 
 **H3C** tilføjes i samme guide. Nogle firmwareversioner placerer LAN-indstillingerne under **Settings → Network**. Tjek den monterede dyses og magasinets placering, diameter og flow på selve printeren. Sammenhold dem med tabellen. Et hotend kan være flyttet fra sin plads i magasinet. Fjord3D bruger den position og adresse, firmwaren oplyser. Almindelige AMS-pladser er ikke en pålidelig identifikation af et hotend.
 
+## Printeroverblik på telefon og computer
+
+Åbn **Printere** i Fjord3D eller **Printer** i sliceren. De to steder viser samme panel. Har du flere printere, kan du trykke på navnet for at skifte. Vælg **Alle printere** på telefonen for at se kortene under hinanden. Tryk på **Vælg** på et kort for at gå tilbage til én printer. På en stor skærm står kortene ved siden af hinanden. På telefonen kan du skifte tilbage til **Objekter** eller **Opsætning** uden at lukke modellen.
+
+- Stryg til venstre på printerbilledet eller tryk på **Livekamera**. Stryg til højre eller tryk på **Printer** for at lukke videoen. Kameraet kræver LAN Only Liveview.
+- Tryk på en temperatur for at se målt værdi og måltemperatur i °C. En streg betyder, at printeren ikke har sendt en måling. **Dyser** viser også hotends i magasinet, når printeren rapporterer dem.
+- Tryk på printkortet for at se hele jobnavnet. Kortet viser fremdrift, lag og resterende tid, når printeren melder dem. Et miniaturebillede kræver, at printeren melder den samme printfil tilbage, som Fjord3D har sendt fra din konto, og at du stadig har adgang til den. Andre job vises med et symbol.
+- Under **Filament** kan du trykke på en spole for at se materiale, farve, restmængde og tilknyttet dyse. Et spørgsmålstegn på en spole betyder, at restmængden er ukendt. **Tom** betyder, at printeren har meldt pladsen tom. **Ukendt** betyder, at materialet mangler i svaret. På H3C vises lige og ulige pladser i to rækker. En ekstern spole vises som **EXT**.
+- Hvis printeren også er valgt til slicing, kan du fra en spoles detaljer vælge **Vis i opsætning**. Du vælger selv, om spolen skal bruges til modellen. **Filamentbibliotek** åbner dine profiler.
+
 ## Vælg spoler og dyser
 
 1. Vælg **Opsætning → Tilsluttet printer**. Under **På printeren** ser du placeringen i AMS, materiale, farve og de oplysninger om dyse og restmængde, som printeren sender. Vælg **Synkronisér** efter et spoleskift.

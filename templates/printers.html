@@ -1,76 +1,141 @@
 <div id="printerPanel">
-  <header class="lan-head">
-    <h1>{{ icon("wifi") }} Printere</h1>
-    <div class="lan-actions">
-      <button class="btn" type="button" id="lanHistory">{{ icon("history") }} K-historik</button>
-      <button class="btn primary" type="button" id="lanConnect">{{ icon("plus") }} Forbind printer</button>
+  <header id="lanStart" class="lan-head">
+    <h1>Printere</h1>
+    <select id="lanSerial" aria-label="Valgt printer" data-i18n-ignore hidden></select>
+    <div id="lanTools">
+      <button id="lanHistory" type="button" aria-label="K-historik" title="K-historik">{{ icon("history") }}<span>K-historik</span></button>
+      <button id="lanRefresh" type="button" aria-label="Opdatér printere" title="Opdatér printere">{{ icon("refresh") }}</button>
+      <button id="lanConnect" type="button" aria-label="Forbind printer" title="Forbind printer">{{ icon("plus") }}<span>Forbind printer</span></button>
     </div>
   </header>
-  <div class="lan-actions lan-picker">
-    <select id="lanSerial" class="select" aria-label="Valgt printer" data-i18n-ignore hidden></select>
-    <span id="lanLoading" role="status" hidden></span>
-    <button class="icon-btn" id="lanRefresh" type="button" title="Opdatér printere" aria-label="Opdatér printere">{{ icon("refresh") }}</button>
+  <div id="lanNotices">
+    <div id="lanLoading" role="status" hidden></div>
+    <div id="lanMessage" class="lan-note" role="status"></div>
+    <button type="button" id="lanPlan" hidden>{{ icon("printer") }} Tjek printfil og AMS {{ icon("next") }}</button>
   </div>
-  <div id="lanMessage" class="lan-note" role="status"></div>
-  <button type="button" id="lanPlan" class="btn" hidden>{{ icon("printer") }} Tjek printfil og AMS</button>
   <div id="lanCards"></div>
   <div class="lan-empty" id="lanEmpty" hidden>
-    {{ icon("printer") }} <strong>Ingen tilsluttede printere</strong>
-    <span>Forbind din Bambu Lab-printer på lokalnetværket. Du kan stadig slice uden en printer.</span>
+    <div class="lan-empty-art">{{ icon("wifi") }}{{ icon("box") }}</div>
+    <h2>Ingen tilsluttede printere</h2>
+    <p>Forbind din Bambu Lab-printer på lokalnetværket. Du kan stadig slice uden en printer.</p>
+    <button type="button" id="lanAddFirst">{{ icon("plus") }} Forbind printer</button>
   </div>
 </div>
 
 <template id="lanCard">
   <article class="lan-card">
-    <header>
-      <div>
-        <h2 data-field="name" data-i18n-ignore></h2>
-        <small data-field="model" data-i18n-ignore></small>
+    <header class="lan-head">
+      <div class="lan-identity">
+        <h2><span data-field="name" data-i18n-ignore></span>{{ icon("next") }}</h2>
+        <div><span class="lan-indicator" data-field="online">Forbinder…</span><span data-field="model" data-i18n-ignore></span></div>
       </div>
-      <span class="lan-indicator" data-field="online">Forbinder…</span>
+      <button type="button" data-do="choose">Vælg {{ icon("next") }}</button>
     </header>
-    <div class="lan-view" hidden>
-      <img alt="Kamerabillede fra printeren" hidden>
-      <span data-field="video" role="status"></span>
-      <div class="lan-actions">
-        <button type="button" class="btn small" data-do="full">{{ icon("fit") }} Fuld skærm</button>
-        <button type="button" class="btn small" data-do="hide">Luk kamera</button>
+    <section class="lan-monitor">
+      <div class="lan-hero" aria-label="Printer og kamera">
+        <div class="lan-product">
+          <div class="lan-device">{{ icon("box") }}<img data-field="illustration" alt="" draggable="false" hidden></div>
+          <div class="lan-gauges" data-field="gauges"></div>
+        </div>
+        <div class="lan-view" hidden>
+          <img alt="Kamerabillede fra printeren" draggable="false" hidden>
+          <span data-field="video" role="status"></span>
+          <div class="lan-actions">
+            <button type="button" class="btn small" data-do="full">{{ icon("fit") }}<span>Fuld skærm</span></button>
+            <button type="button" class="btn small" data-do="hide">{{ icon("x") }}<span>Luk kamera</span></button>
+          </div>
+        </div>
       </div>
+      <div class="lan-live" role="group" aria-label="Visning">
+        <button type="button" data-do="product" aria-pressed="true">{{ icon("box") }} Printer</button>
+        <button type="button" data-do="camera" aria-pressed="false">{{ icon("camera") }} Livekamera</button>
+      </div>
+      <p class="lan-muted lan-camera-help" hidden>Aktivér LAN Only Liveview og test forbindelsen igen for at se kameraet.</p>
+      <div class="lan-note error" data-field="offline" role="status"></div>
+      <div class="lan-job" hidden>
+        <button type="button" class="lan-job-main" data-do="job" aria-haspopup="dialog">
+          <span class="lan-thumb">{{ icon("layers") }}<img data-field="thumbnail" alt="" hidden></span>
+          <span class="lan-job-info">
+            <strong data-field="job" data-i18n-ignore></strong>
+            <span class="lan-between"><b data-field="percent"></b><span data-field="state"></span></span>
+            <progress max="100" aria-label="Printstatus"></progress>
+            <span class="lan-between lan-sub"><span data-field="layer"></span><span data-field="eta"></span></span>
+          </span>
+        </button>
+        <div class="lan-note error" data-field="errors"></div>
+        <div class="lan-actions lan-run">
+          <button type="button" data-do="pause">{{ icon("pause") }} Pause</button>
+          <button type="button" data-do="resume">{{ icon("play") }} Fortsæt</button>
+          <button type="button" data-do="stop">{{ icon("stop") }} Stop</button>
+        </div>
+      </div>
+      <div class="lan-note" data-field="feedback" role="status"></div>
+    </section>
+    <div class="lan-telemetry">
+      <section class="lan-controls" hidden>
+        <div class="lan-section-title">
+          <h3>Printerstyring</h3>
+          <button type="button" data-do="details">Detaljer {{ icon("next") }}</button>
+        </div>
+        <div class="lan-tiles">
+          <button type="button" data-do="tools">
+            <span>Dyser {{ icon("next") }}</span>
+            <img alt="" data-field="toolArt" hidden>
+            <b data-field="toolSize"></b>
+            <small data-field="tools"></small>
+          </button>
+          <button type="button" data-do="heat">
+            <span>Temperaturer {{ icon("next") }}</span>
+            <b data-field="heat"></b>
+          </button>
+          <button type="button" data-do="light" role="switch" aria-label="Kammerlys" aria-checked="false">
+            <span>{{ icon("bulb") }} Kammerlys</span>
+            <b data-field="light"></b><i aria-hidden="true"></i>
+          </button>
+        </div>
+      </section>
+      <section class="lan-materials" hidden>
+        <div class="lan-section-title">
+          <h3>Filament</h3>
+          <button type="button" data-do="filaments">Detaljer {{ icon("next") }}</button>
+        </div>
+        <div class="lan-ams" data-field="ams"></div>
+        <button type="button" data-do="library">{{ icon("spool") }} Filamentbibliotek {{ icon("next") }}</button>
+      </section>
     </div>
-    <div class="lan-actions lan-live">
-      <button type="button" class="btn small" data-do="camera">{{ icon("eye") }} Livekamera</button>
+    <section class="lan-service">
+      <div class="lan-actions">
+        <button type="button" data-do="calibrations">{{ icon("history") }} Hent K-værdier</button>
+        <button type="button" data-do="changes" hidden>Se nye K-værdier</button>
+      </div>
+      <details class="lan-manage">
+        <summary>{{ icon("settings") }} Forbindelse og beskeder {{ icon("next") }}</summary>
+        <div class="lan-connection">
+          <span data-field="identity" data-i18n-ignore></span>
+          <label class="lan-tick"><input type="checkbox" data-field="notify"> Giv besked ved færdigt print og fejl</label>
+          <small>Virker, mens Fjord3D er åben, og browseren tillader statusopdateringer.</small>
+          <div class="lan-actions">
+            <button type="button" data-do="retest">Test igen</button>
+            <button type="button" data-do="edit">Redigér</button>
+            <button type="button" data-do="forget">Fjern</button>
+          </div>
+        </div>
+      </details>
       <small data-field="time"></small>
-    </div>
-    <div class="lan-note error" data-field="offline" role="status"></div>
-    <div class="lan-job" hidden>
-      <div class="lan-between"><strong data-field="state"></strong><strong data-field="percent"></strong></div>
-      <div data-field="job" data-i18n-ignore></div>
-      <progress max="100" aria-label="Printstatus"></progress>
-      <div class="lan-between"><span data-field="layer"></span><span data-field="eta"></span></div>
-      <div class="lan-note error" data-field="errors"></div>
-      <div class="lan-actions">
-        <button class="btn" type="button" data-do="pause">Pause</button>
-        <button class="btn" type="button" data-do="resume">Fortsæt</button>
-        <button class="btn" type="button" data-do="light">{{ icon("sun") }}<span data-field="light"></span></button>
-        <button class="btn" type="button" data-do="stop">Stop</button>
-      </div>
-    </div>
-    <div class="lan-note" data-field="feedback" role="status"></div>
-    <div class="lan-temps" data-field="temperatures"></div>
-    <div class="lan-ams" data-field="ams"></div>
-    <div class="lan-actions">
-      <button class="btn small" type="button" data-do="calibrations">{{ icon("spool") }} Hent K-værdier</button>
-      <button class="btn small" type="button" data-do="changes" hidden>Se nye K-værdier</button>
-    </div>
-    <details class="lan-manage">
-      <summary>Forbindelse og beskeder</summary>
-      <label class="lan-tick"><input type="checkbox" data-field="notify"> Giv besked ved færdigt print og fejl</label>
-      <small>Virker, mens Fjord3D er åben, og browseren tillader statusopdateringer.</small>
-      <div class="lan-actions">
-        <button class="btn small" type="button" data-do="retest">Test igen</button>
-        <button class="btn small" type="button" data-do="edit">Redigér</button>
-        <button class="btn small" type="button" data-do="forget">Fjern</button>
-      </div>
-    </details>
+    </section>
   </article>
+</template>
+
+<template id="lanSpool">
+  <button type="button" class="lan-spool">
+    <span class="lan-slot" data-i18n-ignore></span>
+    <span class="lan-reel" aria-hidden="true"></span>
+    <b></b>
+    <span class="lan-feed" aria-hidden="true">{{ icon("hotend") }}</span>
+  </button>
+</template>
+<template id="lanGauge">
+  <button type="button" class="lan-gauge">
+    <span></span><b></b><small></small>
+  </button>
 </template>

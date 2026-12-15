@@ -21,6 +21,7 @@ def block_network(*args):
     raise AssertionError("Printer network disabled")
 bambu_lan.connect = block_network
 bambu_lan.certificates = lambda host: {"8883":"a"*64, "990":"b"*64, "322":"c"*64}
+lamps = {}
 def simulate(p, command=None):
     if p["code"] != "12345678":
         raise bambu_lan.LoginError("Printeren afviste LAN-login.")
@@ -33,8 +34,10 @@ def simulate(p, command=None):
             return dict(mapping=[16,17],version=1)
         if command["command"]=="project_file":
             assert command["ams_mapping"] == [28,29]
+        elif command["command"]=="ledctrl":
+            lamps[p["serial"]] = command["led_mode"]
         else:
-            assert command["command"] in ("pause","resume","ledctrl","stop")
+            assert command["command"] in ("pause","resume","stop")
         return dict(accepted=True)
     rack = p["model"].endswith("H3C")
     tools = [dict(id=i+(16 if rack else 0), type="HH00-0.6" if i and rack else "HS00-0.4",
@@ -46,8 +49,10 @@ def simulate(p, command=None):
         dict(id=1,humidity_raw=26,info="101",tray=[tray(0,"EE5522")])])
     data = dict(gcode_state="IDLE" if p["serial"]=="READYTEST" else "RUNNING",
                 print_error=0,mc_percent=32,subtask_name="Testjob",layer_num=5,total_layer_num=9,
-                lights_report=[dict(node="chamber_light",mode="off")],cali_version=1,
-                device=dict(nozzle=dict(info=tools)), ams=dict(ams=units))
+                bed_temp=(60 << 16) | 56, chamber_temper=31, ctt=0, mc_remaining_time=76,
+                lights_report=[dict(node="chamber_light",mode=lamps.get(p["serial"],"off"))],cali_version=1,
+                device=dict(nozzle=dict(info=tools)),
+                ams=dict(ams=units, tray_exist_bits="30000000" if rack else "13"))
     return bambu_report.status(data,p["model"])
 def frames(p, seconds=48):
     if p["serial"]=="READYTEST":
@@ -884,6 +889,55 @@ def check_printer_alerts(page):
         expect(notify).to_be_enabled()
 
 
+def check_printer_overview(page):
+    """Same live device in the phone inspector and in the main navigation."""
+    page.evaluate("window.qaPrinterPanel=document.getElementById('printerPanel')")
+    expect(page.locator("#printerDock #printerPanel")).to_be_visible()
+    expect(page.locator(".lan-device img")).to_be_visible()
+    expect(page.locator(".lan-live [data-do=product]")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator(".lan-view")).to_be_hidden()
+    assert not page.locator(".lan-view img").get_attribute("src")
+    expect(page.locator(".lan-job progress")).to_have_js_property("value", 32)
+    expect(page.locator('[data-field=layer]')).to_have_text("Lag 5 / 9")
+    expect(page.locator('[data-field=eta]')).to_have_text("1 t 16 min tilbage")
+    page.click("[data-do=job]")
+    expect(page.locator("#lanDetailBody")).to_contain_text("Testjob")
+    page.click("#lanDetailDone")
+    lamp = page.locator('.lan-tiles [role=switch]')
+    expect(lamp).to_have_attribute("aria-checked","false")
+    for mode, enabled in (("on", "true"), ("off", "false")):
+        with page.expect_response("**/api/slice/lan/control") as command:
+            lamp.click()
+        assert command.value.ok and command.value.request.post_data_json["action"] == "light-" + mode
+        expect(lamp).to_have_attribute("aria-checked", enabled)
+    expect(page.locator(".lan-gauge")).to_have_count(2)
+    expect(page.locator(".lan-gauge").first).to_contain_text("Venstre")
+    page.locator(".lan-gauge").first.click()
+    expect(page.locator("#lanDetailBody")).to_contain_text("56° / 60°")
+    expect(page.locator("#lanDetailBody")).to_contain_text("31° / 0°")
+    page.click("#lanDetailClose")
+    expect(page.locator(".lan-ams .lan-spool")).to_have_count(8)
+    expect(page.locator(".lan-spool.no-roll")).to_have_count(5)
+    for w,h in ((320,568),(844,390),(390,844)):
+        page.set_viewport_size(dict(width=w, height=h))
+        assert_fit(page, ["#printer-workspace","#printerPanel",".lan-card",".lan-job",".lan-spools"])
+        expect(page.locator(".slice-studio-stage")).to_be_hidden()
+    page.click('.lan-spool[data-slot="0/0"]')
+    expect(page.locator("#lanDetailTitle")).to_contain_text("A1")
+    expect(page.locator("#lanDetailBody")).to_contain_text("74 %")
+    expect(page.locator("#lanDetailBody")).to_contain_text("#1177AA")
+    assert_fit(page,["#lanDetail","#lanDetailBody","#lanDetail footer"])
+    page.click("#lanDetailSetup")
+    expect(page.locator("#setup-workspace")).to_be_visible()
+    expect(page.locator(".slice-studio-stage")).to_be_visible()
+    expect(page.locator('#spoolList [data-spool="0/0"]')).to_be_focused()
+    page.click('[data-workspace="printer"]')
+    page.click('[data-do="library"]')
+    expect(page.locator("#filamentDialog")).to_be_visible()
+    expect(page.locator("#materialImport")).to_be_enabled()
+    page.click("#materialClose")
+
+
 def check_printers(page):
     """The picker is driven by successful list results, independently of status."""
     page.click("#lanLater")
@@ -913,6 +967,7 @@ def check_printers(page):
     page.click("#lanNow")
     wizard(page,"TESTPRINTER","H2D",wrong=True)
     expect(page.locator(".lan-card .lan-indicator")).to_have_text("Online")
+    check_printer_overview(page)
     page.click('[data-do="calibrations"]')
     expect(page.locator("#lanKRows>div")).to_have_count(2)
     page.select_option("#lanKTool","1")
@@ -928,6 +983,28 @@ def check_printers(page):
     page.click("#sliceModalCloseBtn")
     page.click('[data-mobile-action="printers"]')
     expect(page.locator("#newUploadsOverlay")).to_be_hidden()
+    assert page.locator("#tab-printers #printerPanel").evaluate("node=>node===window.qaPrinterPanel")
+    page.click('.lan-spool[data-slot="0/3"]')
+    expect(page.locator("#lanDetailBody")).to_contain_text("Tom")
+    expect(page.locator("#lanDetailSetup")).to_be_hidden()
+    page.click("#lanDetailDone")
+    page.click('[data-do="library"]')
+    expect(page.locator("#filamentDialog")).to_be_visible()
+    expect(page.locator("#materialImport")).to_be_enabled()
+    page.click("#materialClose")
+    hero = page.locator(".lan-hero")
+    hero.scroll_into_view_if_needed()
+    bounds = hero.bounding_box()
+    x,y = bounds["x"]+bounds["width"]*.7, bounds["y"]+bounds["height"]*.4
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x-100, y)
+    page.mouse.up()
+    page.wait_for_selector(".lan-view img:visible")
+    expect(page.locator('[data-do="camera"]')).to_have_attribute("aria-pressed","true")
+    page.click('[data-do="product"]')
+    expect(page.locator(".lan-view")).to_be_hidden()
+    assert not page.locator(".lan-view img").get_attribute("src")
     page.click('[data-do="camera"]')
     page.wait_for_selector(".lan-view img:visible")
     expect(page.locator(".lan-view img")).to_have_js_property("naturalWidth", 96)
@@ -964,6 +1041,27 @@ def check_printers(page):
     page.click("#lanConnect")
     wizard(page,"READYTEST","H3C")
     expect(page.locator(".lan-card .online")).to_have_count(3)
+    page.set_viewport_size(dict(width=320,height=660))
+    expect(page.locator(".lan-card:visible")).to_have_count(1)
+    expect(page.locator(".lan-card.selected .lan-job")).to_contain_text("Klar til print")
+    rows = page.locator(".lan-card.selected .lan-spools")
+    expect(rows).to_have_count(2)
+    expect(rows.first.locator(".lan-slot")).to_have_text(["2","4","6","8"])
+    expect(rows.last.locator(".lan-slot")).to_have_text(["1","3","5","7","9"])
+    assert_fit(page, ["#lanCards",".lan-card.selected",".lan-card.selected .lan-unit"])
+    page.select_option("#lanSerial", label="Alle printere")
+    expect(page.locator(".lan-card:visible")).to_have_count(3)
+    with page.expect_response("**/api/slice/lan/list"):
+        page.click("#lanRefresh")
+    expect(page.locator(".lan-card:visible")).to_have_count(3)
+    page.click(".lan-card.selected [data-do=choose]")
+    expect(page.locator(".lan-card:visible")).to_have_count(1)
+    expect(page.locator("#lanSerial")).to_have_value("READYTEST")
+    page.select_option("#lanSerial","TESTPRINTER")
+    expect(page.locator(".lan-card:visible [data-field=name]")).to_have_text("Værksted 2")
+    page.select_option("#lanSerial","READYTEST")
+    page.set_viewport_size(dict(width=1420,height=880))
+    expect(page.locator(".lan-card:visible")).to_have_count(3)
     def offline(route):
         if route.request.post_data_json["serial"]=="READYTEST":
             route.fulfill(status=502,json=dict(ok=False, error="Test offline"))
@@ -972,6 +1070,7 @@ def check_printers(page):
     page.route("**/api/slice/lan/status", offline)
     page.click("#lanRefresh")
     expect(page.locator(".lan-card .offline")).to_have_count(1)
+    expect(page.locator(".lan-card.selected [data-do=light]")).to_be_disabled()
     expect(page.locator(".lan-card .online")).to_have_count(2)
     expect(page.locator("#lanSerial")).to_have_value("READYTEST")
     assert_fit(page,["#printerPanel","#lanCards"])
@@ -981,10 +1080,11 @@ def check_printers(page):
     page.click('[data-workspace="printer"]')
     expect(page.locator("#lanSerial")).to_have_value("READYTEST")
     expect(page.locator(".lan-card:visible .offline")).to_be_visible()
+    expect(page.locator('#lanSerial option[value=""]')).to_have_count(0)
     expect(page.locator("#lanAsk")).to_be_hidden()
     page.unroute("**/api/slice/lan/status")
     page.click('[data-workspace="setup"]')
-    print("Printer wizard, list failures, cards, camera, stop confirmation and Flow Dynamics OK")
+    print("Shared mobile dashboard, spool details, swipe, camera, alerts and Flow Dynamics OK")
 
 
 def verify(url, login):
@@ -1182,6 +1282,8 @@ def verify(url, login):
                                    headers={"Origin":url,"X-Fjord3D-LAN":"1"})
         assert replay.status == 400
         expect(page.locator('.lan-card:visible [data-field="feedback"]')).to_contain_text("accepterede")
+        expect(page.locator("#printerDock #openLayers")).to_be_visible()
+        expect(page.locator("#printerDock #resultLan")).to_be_visible()
         page.set_viewport_size(dict(width=390, height=844))
         assert_fit(page, ["#sliceModal",".main"])
         page.click("#openLayers")
@@ -1211,6 +1313,7 @@ def verify(url, login):
             expect(page.locator("#layerLegend")).to_be_in_viewport()
             expect(page.locator("#layerReset")).to_be_in_viewport()
         page.click("#closeLayers")
+        expect(page.locator("#sliceResultBox #openLayers")).to_be_visible()
         print(len(models), "models,", page.inner_text("#layerTitle"))
         page.click("#sliceModalCloseBtn")
         expect(page.locator("#fileInfoBackdrop")).to_be_hidden()

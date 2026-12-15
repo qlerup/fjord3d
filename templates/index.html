@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='slice-stage.css', v=app_build) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='filaments.css', v=app_build) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='printers.css', v=app_build) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='printer-overview.css', v=app_build) }}">
 {% endblock %}
 {% block body %}
 <div id="bootstrap" class="hidden"
@@ -23,7 +24,7 @@
     <nav id="sidebarNav" class="nav" aria-label="Hovedmenu">
       <div class="nav-heading">Værksted</div>
       <button class="nav-item active" data-tab="files">{{ icon("library") }}<span>Bibliotek</span></button>
-      <button class="nav-item admin-only" data-tab="printers">{{ icon("wifi") }}<span>Printere</span></button>
+      <button class="nav-item admin-only" data-tab="printers">{{ icon("printer3d") }}<span>Printere</span></button>
       <button class="nav-item nav-item-with-count" data-tab="print-ready">
         {{ icon("printer") }}<span class="nav-item-label">Klar til print</span>
         <span id="printReadyNavBadge" class="nav-count-badge hidden" aria-label="Aktive projekter">0</span>
@@ -637,7 +638,7 @@
     <span class="mobile-nav-label">Filer</span>
   </button>
   <button class="mobile-nav-item admin-only" data-mobile-action="printers" type="button" aria-label="Printere">
-    <span class="mobile-nav-icon" aria-hidden="true">{{ icon("wifi") }}</span>
+    <span class="mobile-nav-icon" aria-hidden="true">{{ icon("printer3d") }}</span>
     <span class="mobile-nav-label">Printere</span>
   </button>
   <button class="mobile-nav-item" data-mobile-action="profile" type="button" aria-label="Åbn profil">
@@ -1238,7 +1239,7 @@
     <div class="slice-studio-layout">
       <aside class="slice-studio-sidebar">
         <nav class="workspace-tabs" role="tablist" aria-label="Slicer">
-          {% for key, glyph, tab in [('setup','settings','Opsætning'),('objects','box','Objekter'),('process','layers','Proces'),('printer','wifi','Printer')] %}
+          {% for key, glyph, tab in [('setup','settings','Opsætning'),('objects','box','Objekter'),('process','layers','Proces'),('printer','printer3d','Printer')] %}
           <button type="button" role="tab" id="tab-{{ key }}-workspace" data-workspace="{{ key }}" aria-controls="{{ key }}-workspace" aria-selected="{{ 'true' if key == 'setup' else 'false' }}">
             {{ icon(glyph) }}<span>{{ tab }}</span>
           </button>
@@ -1878,6 +1879,7 @@
 <script src="{{ url_for('static', filename='printer-calibrations.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='printer-print.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='printer-filaments.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='printer-overview.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='printers.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='app.js', v=app_build) }}"></script>
 {% endblock %}

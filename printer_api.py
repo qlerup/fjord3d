@@ -6,17 +6,19 @@ import json
 import re
 import secrets
 import shutil
+import sqlite3
 import tempfile
 import threading
 import time
 from urllib.parse import urlsplit
 
 from cryptography.fernet import InvalidToken
-from flask import Response, jsonify, request
+from flask import Response, abort, jsonify, request, send_file
 from flask_login import login_required, current_user
 
 import bambu_camera as camera
 import bambu_lan as lan
+import bambu_report
 from bambu_report import DUAL, MODELS, stock_names, verify_model
 import printer_filaments as filaments
 import printer_store as store
@@ -308,7 +310,33 @@ def printing(a, db, owner, config, data, action):
                     db.commit()
                     updated = now
 
-            return lan.send(config, copy, plan["plate"], data["choices"], plan["slots"], progress)
+            receipt = {}
+            result = lan.send(config, copy, plan["plate"], data["choices"], plan["slots"], progress,
+                              receipt=receipt)
+            if receipt:
+                # The command already succeeded. A missing preview must never
+                # cause the client to retry a print.
+                try:
+                    with db:
+                        db.execute("INSERT OR REPLACE INTO lan_job_preview VALUES(?,?,?,?,?)",
+                                   (owner, serial, receipt["archive"], fid, row["sha256"]))
+                except sqlite3.Error:
+                    a.app.logger.warning("Could not link the local print preview")
+            return result
+
+
+def job_thumbnail(a, db, owner, serial, report):
+    """Only show the accepted file for this printer, with current file permissions."""
+    archive = report.pop("archive", "")
+    if not archive or report.get("state") == "IDLE":
+        return ""
+    row = db.execute(
+        "SELECT f.* FROM lan_job_preview p JOIN files f ON f.id=p.file_id "
+        "JOIN slice_artifacts s ON s.file_id=f.id AND s.sha256=p.digest "
+        "WHERE p.owner=? AND p.serial=? AND p.archive=?", (owner, serial, archive)).fetchone()
+    if row and a.user_can_access_file(current_user, row, "view") and row["thumb_rel"]:
+        return a._thumb_url_for_row(row, "api_file_thumb", file_id=row["id"])
+    return ""
 
 
 def route(a, db, owner, action, data):
@@ -340,6 +368,7 @@ def route(a, db, owner, action, data):
         with dispatching(db, serial):
             db.execute("DELETE FROM lan_connections WHERE owner=? AND serial=?", (owner, serial))
             db.execute("DELETE FROM lan_slice_assignments WHERE owner=? AND serial=?", (owner, serial))
+            db.execute("DELETE FROM lan_job_preview WHERE owner=? AND serial=?", (owner, serial))
             db.execute("DELETE FROM lan_tickets WHERE owner=? AND serial=?", (owner, serial))
             db.commit()
             return {}
@@ -352,6 +381,8 @@ def route(a, db, owner, action, data):
     if action == "status":
         report = lan.exchange(config)
         token = store.status_token(owner, config, job_state(report))
+        report["thumbnail"] = job_thumbnail(a, db, owner, serial, report)
+        filaments.describe_routes(config["model"], report)
         return dict(status=report, token=token)
     if action == "retest":
         return diagnostics(config)
@@ -370,6 +401,28 @@ def route(a, db, owner, action, data):
 
 def register(a):
     a.app.jinja_env.globals["lan_models"] = MODELS
+
+    @a.app.get("/api/slice/lan/art/<model>.png")
+    @login_required
+    def printer_art(model):
+        if not current_user.is_admin:
+            abort(403)
+        # These illustrations ship with Studio in the release image. No
+        # uploaded preset, printer report or network URL can supply an asset.
+        root = bambu_report.PRINTERS.parent
+        if model == "hotend":
+            asset = root / "web/device_page_html/assets/rack_hotend_job_preview.png"
+        elif model in MODELS:
+            asset = root / "profiles/BBL" / (model + "_cover.png")
+        else:
+            abort(404)
+        if asset.is_symlink() or not asset.is_file():
+            abort(404)
+        response = send_file(asset, mimetype="image/png", max_age=86400)
+        response.cache_control.public = False
+        response.cache_control.private = True
+        return response
+
     @a.app.after_request
     def private_printer_data(response):
         if request.endpoint == "printer":
