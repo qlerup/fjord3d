@@ -187,8 +187,9 @@ def test_certificate_change_refused_before_login(peer,monkeypatch):
         assert server.result(timeout=8)==b""
 
 
+@pytest.mark.parametrize("qop", [False, True])
 @pytest.mark.parametrize("midstream", [False, True])
-def test_camera_pinned_h264_to_jpeg(peer, monkeypatch, midstream):
+def test_camera_pinned_h264_to_jpeg(peer, monkeypatch, midstream, qop):
     from fractions import Fraction
     import re
     import av
@@ -220,11 +221,23 @@ def test_camera_pinned_h264_to_jpeg(peer, monkeypatch, midstream):
                     headers.append(header)
                 assert not any(b"LOCALTEST" in h for h in headers)
                 if seq > 1:
-                    assert any(h.startswith(b"Authorization: Digest ") for h in headers)
+                    auth = next(h for h in headers if h.startswith(b"Authorization: Digest "))
+                    if qop:
+                        assert b"qop=auth" in auth and b"algorithm=MD5" in auth
+                    else:
+                        # The H2D challenge has just realm and nonce. Strict RTSP
+                        # parsers reject an extra unquoted algorithm=MD5 field.
+                        uri = line.split()[1]
+                        def md5(value):
+                            return hashlib.md5(value.encode()).hexdigest()
+                        response = md5(md5("bblp:local:LOCALTEST") + ":xyz:" + md5(method + ":" + uri))
+                        assert auth == (f'Authorization: Digest username="bblp", realm="local", '
+                                        f'nonce="xyz", uri="{uri}", response="{response}"').encode()
                 status, extra, body = "200 OK", "", b""
                 if seq == 1:
                     status = "401 Unauthorized"
-                    extra = 'WWW-Authenticate: Digest realm="local", nonce="xyz", qop="auth"'+"\r\n"
+                    extra = 'WWW-Authenticate: Digest realm="local", nonce="xyz"'
+                    extra += (', algorithm=MD5, qop="auth"' if qop else '') + "\r\n"
                 if seq == 2:
                     body = (b"v=0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"
                             b"a=control:rtsps://other.invalid:322/not-followed/trackID=0\r\n")

@@ -53,7 +53,10 @@ def authorization(challenge, code, method, uri, count):
     parts["response"] = digest(digest(f"bblp:{realm}:{code}") + ":" + middle + ":" + digest(method + ":" + uri))
     if any('"' in v or "\\" in v or not v.isprintable() for v in parts.values()):
         raise CameraError()
-    return "Digest " + ", ".join(f'{k}="{v}"' for k, v in parts.items()) + f", algorithm={algorithm}" + qop
+    # Legacy RTSP servers may require every field to be quoted. MD5 is
+    # implicit when the challenge omits algorithm, so mirror that omission.
+    algorithm_field = f", algorithm={algorithm}" if "algorithm" in fields else ""
+    return "Digest " + ", ".join(f'{k}="{v}"' for k, v in parts.items()) + algorithm_field + qop
 
 
 class Session:
@@ -104,7 +107,7 @@ class Session:
             if not attempt and status.startswith("RTSP/1.0 401"):
                 self.challenge = reply["www-authenticate"]
             elif status.startswith(("RTSP/1.0 401", "RTSP/1.0 403")):
-                raise CameraError("Kameraet afviste login. Kontrollér LAN-koden på printeren.")
+                raise CameraError(f"Kameraet afviste adgang ved {method} (RTSP {status[9:12]}).")
             else:
                 match = re.match(r"RTSP/1.0 ([0-9]{3})", status)
                 if match:
