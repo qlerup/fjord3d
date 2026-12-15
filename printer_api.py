@@ -46,7 +46,8 @@ _PRINTER_IMAGES = {
 
 # Keep web threads available for controls even when two streams are open.
 _streams = threading.BoundedSemaphore(3)
-_ACTIONS = {"probe", "test", "pair", "discard", "forget", "retest", "status", "notify", "filaments",
+_discovery = threading.Lock()
+_ACTIONS = {"discover", "probe", "test", "pair", "discard", "forget", "retest", "status", "notify", "filaments",
             "control", "camera", "calibrations", "save", "delete-history", "plan", "print", "progress"}
 
 
@@ -391,6 +392,18 @@ def route(a, db, owner, action, data):
         row = db.execute("SELECT sent,total FROM lan_transfers WHERE owner=? AND token=? AND expires>?",
                          (owner, str(data.get("token")), int(time.time()))).fetchone()
         return dict(sent=row[0], total=row[1]) if row else dict(sent=0, total=0)
+
+    if action == "discover":
+        if not _discovery.acquire(blocking=False):
+            raise ValueError("En søgning er allerede i gang.")
+        try:
+            printers = lan.discover()
+            models, _ = studio_models()
+            for printer in printers:
+                printer["model"] = models.get(printer["serial"][:3], "Bambu Lab")
+            return dict(printers=printers)
+        finally:
+            _discovery.release()
 
     serial = str(data.get("serial", "")).strip().upper()
     if not re.fullmatch("[A-Z0-9]{8,32}", serial):

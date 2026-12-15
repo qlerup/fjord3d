@@ -812,3 +812,29 @@ def test_automatic_printer_identity(service, monkeypatch):
     unknown = call(c, "test", **args)
     assert unknown["needs_model"] and "token" not in unknown
     assert call(c, "test", model=report.H3C, **args)["name"] == report.H3C
+
+
+def test_bambu_discovery_packets():
+    packet = b"NOTIFY * HTTP/1.1\r\nNT: urn:bambulab-com:device:3dprinter:1\r\nUSN: 094abc123\r\n"
+    host = DETAILS["host"]
+    expected = dict(host=host, serial="094ABC123")
+    assert lan._announcement(packet + b"Location: http://example.org", host) == expected
+    reply = packet.replace(b"NOTIFY * HTTP/1.1", b"HTTP/1.1 200 OK").replace(b"NT:", b"st:")
+    assert lan._announcement(reply, host) == expected
+    assert not lan._announcement(packet, "203.0.113.1")
+    assert not lan._announcement(packet + b"usn: OTHER1234", host)
+    assert not lan._announcement(packet.replace(b"3dprinter", b"camera"), host)
+    assert not lan._announcement(packet + b"x"*8192, host)
+
+
+def test_discovery_access(service, monkeypatch):
+    monkeypatch.setattr(lan, "discover", lambda: [dict(host=DETAILS["host"], serial="094ABC123")])
+    url = PREFIX + "discover"
+    c = client(service)
+    assert client(service, 3).post(url, json={}, headers=HEAD).status_code == 403
+    assert c.post(url, json={}).status_code == 403
+    assert c.get(url).status_code == 405
+    response = c.post(url, json={}, headers=HEAD)
+    assert "no-store" in response.headers["Cache-Control"]
+    assert response.json == dict(ok=True, printers=[dict(host=DETAILS["host"], serial="094ABC123", model=report.H2D)])
+    assert not service.calls

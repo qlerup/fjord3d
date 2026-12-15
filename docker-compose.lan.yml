@@ -1,0 +1,19 @@
+# Optional Linux host networking for Bambu multicast discovery.
+services:
+  fjord3d:
+    network_mode: host
+    ports: !reset []
+    command: >
+      gunicorn wsgi:application
+      --worker-class gthread
+      --workers ${GUNICORN_WORKERS:-1}
+      --threads ${GUNICORN_THREADS:-8}
+      --bind 0.0.0.0:${APP_PORT:-9090}
+      --timeout ${GUNICORN_TIMEOUT:-120}
+      --graceful-timeout ${GUNICORN_GRACEFUL_TIMEOUT:-30}
+      --keep-alive ${GUNICORN_KEEP_ALIVE:-5}
+      --max-requests ${GUNICORN_MAX_REQUESTS:-0}
+      --max-requests-jitter ${GUNICORN_MAX_REQUESTS_JITTER:-0}
+      --access-logfile - --error-logfile - --log-level ${GUNICORN_LOG_LEVEL:-info}
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request, sys; urllib.request.urlopen('http://127.0.0.1:${APP_PORT:-9090}/api/health')"]

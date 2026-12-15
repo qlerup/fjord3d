@@ -14,6 +14,55 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
   ];
   let step = 0, generation = 0, editing, pins, ticket, timeout, saving = false, previous, probeFailed;
 
+  const search = el("lanSearch"), results = el("lanResults"), status = el("lanSearchStatus");
+  const host = el("lanHost"), serial = el("lanId");
+  function choose(printer) {
+    host.value = printer.host;
+    serial.value = printer.serial;
+    note(el("lanProblem"));
+    status.textContent = "Kontrollér IP og SN på printeren.";
+  }
+  async function discover() {
+    const id = generation;
+    search.disabled = true;
+    results.replaceChildren();
+    status.classList.add("lan-busy");
+    status.textContent = "Søger efter Bambu-printere…";
+    try {
+      const {printers} = await call("discover", {});
+      if (id !== generation) return;
+      if (!printers.length) {
+        status.textContent = "Ingen printere fundet. Indtast IP og SN manuelt.";
+        return;
+      }
+      if (printers.length === 1 && !host.value && !serial.value && !code.value) {
+        choose(printers[0]);
+        return;
+      }
+      status.textContent = "Vælg en printer på lokalnettet";
+      for (const printer of printers) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn";
+        button.textContent = printer.model + " · " + printer.host + " · " + printer.serial;
+        button.onclick = () => {
+          if (host.value !== printer.host || serial.value !== printer.serial) code.value = "";
+          choose(printer);
+          code.focus();
+        };
+        results.append(button);
+      }
+    } catch {
+      if (id === generation) status.textContent = "Søgningen mislykkedes. Indtast IP og SN manuelt.";
+    } finally {
+      if (id === generation) {
+        search.disabled = false;
+        status.classList.remove("lan-busy");
+      }
+    }
+  }
+  search.onclick = discover;
+
   function conceal() {
     clearTimeout(timeout);
     code.type = "password";
@@ -42,6 +91,7 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
     el("lanTrust").hidden = true;
     el("lanVerifyText").textContent = "";
     el("lanChecks").replaceChildren();
+    results.replaceChildren();
     form.reset();
     el("lanManual").hidden = true;
     code.value = "";
@@ -97,6 +147,17 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
       el("lanFirmware").textContent = model.endsWith("H2D")
         ? "På H2D kan kontakten hedde Developer Mode (only for 3D printing). Begge valg ligger på LAN Only-siden. Rul ned, hvis du ikke ser dem."
         : "Menuen varierer med model og firmware. Se også under Settings → Network → LAN Only. Hvis Developer Mode eller Liveview mangler, så brug testen til at se, hvad printeren tillader. Kameraet er valgfrit.";
+    }
+    if (n === 2) {
+      el("lanDiscovery").hidden = !!editing;
+      if (!editing) {
+        if (!host.value && !serial.value) discover();
+        else {
+          status.classList.remove("lan-busy");
+          status.textContent = "Kontrollér IP og SN på printeren.";
+          search.disabled = false;
+        }
+      }
     }
     if (n === 4) {
       el("lanSummary").textContent = `${ticket.model} · ${ticket.serial}`;

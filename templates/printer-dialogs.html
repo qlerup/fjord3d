@@ -67,6 +67,13 @@
       <p class="lan-help" id="lanFirmware"></p>
     </section>
     <section hidden>
+      <div id="lanDiscovery">
+        <div class="lan-between">
+          <span id="lanSearchStatus" role="status"></span>
+          <button type="button" class="btn" id="lanSearch">Søg igen</button>
+        </div>
+        <div id="lanResults" class="lan-actions" data-i18n-ignore></div>
+      </div>
       <p>Find <b>IP</b> og <b>Access Code</b> på LAN Only-siden. IP kan også stå under <b>Network</b>. Brug koden, der vises efter skiftet.</p>
       <label>Lokal IP-adresse
         <input class="input" id="lanHost" type="text" inputmode="decimal" maxlength="15" placeholder="192.168.1.40" autocomplete="off" spellcheck="false">
