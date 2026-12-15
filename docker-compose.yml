@@ -1,6 +1,17 @@
 name: fjord3d
 services:
+  printer-discovery:
+    build: ./printer_discovery
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - printer-ipc:/run/fjord3d-discovery
+    restart: unless-stopped
   fjord3d:
+    depends_on:
+      - printer-discovery
     build:
       context: .
       args:
@@ -23,6 +34,7 @@ services:
       --max-requests-jitter ${GUNICORN_MAX_REQUESTS_JITTER:-0}
       --access-logfile - --error-logfile - --log-level ${GUNICORN_LOG_LEVEL:-info}
     environment:
+      FJORD3D_DISCOVERY_SOCKET: /run/fjord3d-discovery/ipc/search.sock
       DATA_DIR: /data
       UPLOAD_ROOT: /uploads
       TUS_TMP_DIR: ${TUS_TMP_DIR:-/uploads/.tus_uploads}
@@ -61,6 +73,7 @@ services:
       FJORDHUB_APP_ID: ${FJORDHUB_APP_ID:-fjord3d}
       FJORDHUB_API_KEY: ${FJORDHUB_API_KEY:-}
     volumes:
+      - printer-ipc:/run/fjord3d-discovery:ro
       - "${DATA_DIR:-/opt/fjord3d-data/appdata}:/data"
       - "${UPLOADS_HOST_DIR:-/opt/fjord3d-data/uploads}:/uploads"
       - "${THUMBS_HOST_DIR:-/opt/fjord3d-data/thumbs}:/thumbs"
@@ -71,3 +84,6 @@ services:
       retries: 10
       start_period: 20s
     restart: unless-stopped
+
+volumes:
+  printer-ipc:

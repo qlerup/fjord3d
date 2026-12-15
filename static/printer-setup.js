@@ -32,7 +32,7 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
       const {printers} = await call("discover", {});
       if (id !== generation) return;
       if (!printers.length) {
-        status.textContent = "Ingen printere fundet. Indtast IP og SN manuelt.";
+        status.textContent = "Ingen svar på serverens lokalnet. Tjek, at server og printer er på samme net, eller indtast IP og SN.";
         return;
       }
       if (printers.length === 1 && !host.value && !serial.value && !code.value) {
@@ -52,8 +52,9 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
         };
         results.append(button);
       }
-    } catch {
-      if (id === generation) status.textContent = "Søgningen mislykkedes. Indtast IP og SN manuelt.";
+    } catch (error) {
+      if (id === generation) status.textContent = error.service ? error.message :
+        "Søgningen mislykkedes. Indtast IP og SN manuelt.";
     } finally {
       if (id === generation) {
         search.disabled = false;

@@ -17,6 +17,7 @@ import pytest
 import bambu_lan as lan
 import bambu_report as report
 import printer_api as api
+import printer_discovery as discovery
 import printer_filaments as spools
 import printer_store as store
 
@@ -818,13 +819,13 @@ def test_bambu_discovery_packets():
     packet = b"NOTIFY * HTTP/1.1\r\nNT: urn:bambulab-com:device:3dprinter:1\r\nUSN: 094abc123\r\n"
     host = DETAILS["host"]
     expected = dict(host=host, serial="094ABC123")
-    assert lan._announcement(packet + b"Location: http://example.org", host) == expected
+    assert discovery._announcement(packet + b"Location: http://example.org", host) == expected
     reply = packet.replace(b"NOTIFY * HTTP/1.1", b"HTTP/1.1 200 OK").replace(b"NT:", b"st:")
-    assert lan._announcement(reply, host) == expected
-    assert not lan._announcement(packet, "203.0.113.1")
-    assert not lan._announcement(packet + b"usn: OTHER1234", host)
-    assert not lan._announcement(packet.replace(b"3dprinter", b"camera"), host)
-    assert not lan._announcement(packet + b"x"*8192, host)
+    assert discovery._announcement(reply, host) == expected
+    assert not discovery._announcement(packet, "203.0.113.1")
+    assert not discovery._announcement(packet + b"usn: OTHER1234", host)
+    assert not discovery._announcement(packet.replace(b"3dprinter", b"camera"), host)
+    assert not discovery._announcement(packet + b"x"*8192, host)
 
 
 def test_discovery_access(service, monkeypatch):
@@ -838,3 +839,30 @@ def test_discovery_access(service, monkeypatch):
     assert "no-store" in response.headers["Cache-Control"]
     assert response.json == dict(ok=True, printers=[dict(host=DETAILS["host"], serial="094ABC123", model=report.H2D)])
     assert not service.calls
+
+
+@pytest.mark.skipif(not hasattr(discovery.socket, "AF_UNIX"), reason="Linux Docker socket")
+def test_discovery_helper(monkeypatch, tmp_path):
+    import threading
+
+    path = str(tmp_path / "search.sock")
+    monkeypatch.setenv("FJORD3D_DISCOVERY_SOCKET", path)
+    with pytest.raises(ValueError, match="printer-discovery"):
+        discovery.discover()
+
+    def reply():
+        for host in (DETAILS["host"], "127.0.0.1"):
+            conn, _ = server.accept()
+            with conn:
+                conn.sendall(json.dumps([dict(host=host, serial=SERIAL, extra="ignored")]).encode())
+
+    with discovery.socket.socket(discovery.socket.AF_UNIX, discovery.socket.SOCK_STREAM) as server:
+        server.settimeout(3)
+        server.bind(path)
+        server.listen(1)
+        worker = threading.Thread(target=reply)
+        worker.start()
+        assert discovery.discover() == [dict(host=DETAILS["host"], serial=SERIAL)]
+        with pytest.raises(ValueError, match="printer-discovery"):
+            discovery.discover()
+        worker.join(4)
