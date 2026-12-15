@@ -18,60 +18,85 @@
 #lanCards.single {grid-template-columns:minmax(0,1fr)}
 .lan-card {
   container:printer / inline-size; min-width:0; display:grid; grid-template-columns:minmax(0,1fr);
-  gap:14px; scroll-margin-top:12px; font-variant-numeric:tabular-nums
-}
-.lan-monitor,.lan-materials,.lan-options {
+  gap:14px; scroll-margin-top:12px; font-variant-numeric:tabular-nums;
   --pad:clamp(12px,4cqi,20px);
-  min-width:0; padding:var(--pad); background:var(--panel); border:1px solid var(--border); border-radius:15px
 }
 .lan-card :where(button:not(.btn),summary) {
   padding:0; background:none; color:inherit; border:0; border-radius:8px; text-align:left
 }
+.lan-monitor,.lan-unit,.lan-options,.lan-tiles>* {
+  min-width:0; background:var(--panel); border:1px solid var(--border); border-radius:15px
+}
+.lan-unit,.lan-options {padding:var(--pad)}
+
+/* The printer and the live feed share a graphite viewport, like the slicer stage. */
 .lan-monitor {container:monitor / inline-size}
 .has-choice #lanCards:not(.single) .selected .lan-monitor {border-color:var(--orange)}
 .lan-card small,.lan-sub,.lan-muted {font-size:12px; color:var(--muted)}
-.lan-muted,.lan-card .lan-note:not(:empty) {margin-top:10px}
-.lan-hero {touch-action:pan-y pinch-zoom}
+.lan-monitor>.lan-note:not(:empty),.lan-camera-help {margin:var(--pad)}
+.lan-hero {
+  touch-action:pan-y pinch-zoom; overflow:hidden; border-radius:14px; color:#fff;
+  background:radial-gradient(ellipse at 50% 62%,#515a69,#2c3340 58%,#1b2029)
+}
+.lan-hero:has(~ .lan-job:not([hidden])) {border-radius:14px 14px 0 0}
+.lan-hero .lan-head {position:relative; z-index:1; padding:var(--pad) var(--pad) 0}
+.lan-product {position:relative; display:grid; place-items:center; height:clamp(138px,46cqi,215px)}
+.lan-product::before {
+  content:""; position:absolute; inset:0;
+  background:radial-gradient(#ffffff24 .8px,transparent 1px) center bottom / 17px 17px;
+  mask-image:linear-gradient(transparent,#000 95%)
+}
 .lan-device,.lan-thumb {display:grid; place-items:center; color:var(--muted)}
-.lan-device {flex:none; width:62px; height:62px; overflow:clip}
-.lan-device img {transform:scale(1.2)}
-.lan-device img,.lan-thumb img {width:100%; height:100%; object-fit:contain; min-height:0; min-width:0}
-.lan-device>.ui-icon,.lan-thumb>.ui-icon {width:32px; height:32px}
+.lan-device {position:relative; width:100%; height:100%; min-height:0; color:#c8d0db}
+.lan-device::before {
+  content:""; position:absolute; width:55%; height:16%; bottom:6%; border-radius:50%;
+  background:radial-gradient(ellipse,#0e111ada,transparent 70%)
+}
+.lan-device img {position:absolute; width:42%; height:90%; object-fit:contain; pointer-events:none}
+/* Studio leaves a wider transparent margin around the H3C and its rack. */
+.lan-device img[alt="Bambu Lab H3C"] {width:60%; height:120%}
+.lan-thumb img {width:100%; height:100%; object-fit:contain; min-height:0; min-width:0}
+.lan-device>.ui-icon {width:68px; height:68px; stroke-width:1}
+.lan-thumb>.ui-icon {width:32px; height:32px}
 :is(.lan-device,.lan-thumb):has(img:not([hidden]))>.ui-icon {display:none}
 .lan-identity {position:relative; flex:1; min-width:0; border-radius:6px}
 .lan-identity h2,.lan-identity>div,.lan-indicator {display:flex; align-items:center; gap:6px}
 .lan-identity h2>span,.lan-job-info strong,.lan-spool b {min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .lan-identity h2 .ui-icon {display:none; width:16px; height:16px; transform:rotate(90deg)}
 .has-choice .selected .lan-identity h2 .ui-icon {display:block}
-.lan-identity>div {margin-top:4px; flex-wrap:wrap; gap:2px 9px; color:var(--muted); font-size:12px}
-.lan-indicator {font-weight:600; color:var(--quiet); white-space:nowrap}
-.lan-indicator::before {content:""; width:7px; height:7px; border-radius:50%; background:var(--muted)}
-.lan-indicator.online::before {background:var(--ok)}
-.lan-indicator.offline::before {background:var(--danger)}
+.lan-identity>div {margin-top:4px; flex-wrap:wrap; gap:2px 9px; color:#c8d0db; font-size:12px}
+.lan-indicator {font-weight:600; color:#eef0f4; white-space:nowrap}
+.lan-indicator::before {content:""; width:7px; height:7px; border-radius:50%; background:var(--orange)}
+.lan-indicator.online::before {background:#42ce98}
+.lan-indicator.offline::before {background:#ff7166}
 #lanSerial {position:absolute; inset:0; width:100%; height:100%; opacity:0; font-size:16px}
 #lanSerial:disabled {pointer-events:none}
 .lan-identity:has(select:focus-visible) {outline:3px solid var(--orange); outline-offset:3px}
-.lan-live {display:flex; flex:none}
-.lan-live .btn {min-height:40px}
-.lan-live .btn:first-child {border-radius:9px 0 0 9px}
-.lan-live .btn:last-child {border-radius:0 9px 9px 0; margin-left:-1px}
-.lan-live .btn[aria-pressed=true] {background:var(--tint); border-color:var(--line); color:var(--accent)}
-.lan-gauges:not(:empty) {
-  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,74px),1fr));
-  margin-top:12px; background:var(--panel-2); border-radius:10px
+.lan-live {display:flex; flex:none; padding:3px; border:1px solid #ffffff24; background:#13182280; border-radius:12px}
+.lan-live .btn,.lan-card [data-do=choose] {min-height:36px; border-color:transparent; color:#e4e9f1; background:transparent}
+.lan-card [data-do=choose] {border-color:#ffffff40; background:#ffffff0b}
+.lan-live .btn[aria-pressed=true] {color:#ff9b72; background:#ff7b4229; border-color:#ff996552}
+.lan-gauges {position:absolute; bottom:21%; inset-inline:var(--pad); display:flex; justify-content:space-between; pointer-events:none}
+.lan-card .lan-gauge {text-align:center; font-size:14px; line-height:1.3}
+.lan-gauges .lan-gauge {
+  padding:8px; min-width:24%; color:#fff; font-size:17px; pointer-events:auto;
+  border:1px solid #ffffff24; background:#13192382; border-radius:12px
 }
-.lan-card .lan-gauge {padding:9px 1px; text-align:center; font-size:14px; line-height:1.3}
 .lan-gauge>span {display:flex; justify-content:center; align-items:center; gap:4px; margin-bottom:3px; font-size:12px; color:var(--quiet)}
 .lan-symbol .ui-icon {width:15px; height:15px; vertical-align:text-bottom}
-.lan-gauge small:not(:empty) {margin-left:3px; color:var(--quiet); font-size:11px}
-.lan-hero .lan-view {margin-top:12px; width:100%}
+.lan-gauges .lan-gauge>span,.lan-gauges .lan-gauge small {color:#d2d9e3}
+.lan-gauge small:not(:empty) {margin-left:3px; font-size:12px}
+.lan-hero .lan-view {margin-top:12px; width:100%; border-radius:0}
 
 /* Job details and controls */
-.lan-job {margin-top:16px; padding-top:16px; border-top:1px solid var(--border)}
+.lan-job {padding:var(--pad)}
+.lan-job .lan-note:not(:empty) {margin-top:10px}
 .lan-job-main {display:grid; width:100%; grid-template-columns:clamp(60px,22cqi,90px) minmax(0,1fr); align-items:center; gap:12px}
 .lan-thumb {aspect-ratio:1; background:var(--panel-3); border-radius:10px; overflow:hidden}
 .lan-job-info {display:grid; grid-template-columns:minmax(0,1fr); gap:5px}
 .lan-job-info strong {font-size:16px; letter-spacing:-.02em}
+.lan-job-info [data-field=percent] {font-size:19px; line-height:1.15; letter-spacing:-.035em}
+.lan-job-info [data-field=percent]:empty {display:none}
 .lan-job-info [data-field=state] {font-size:13px; font-weight:600; color:var(--accent)}
 .lan-job[data-state=IDLE] [data-field=state] {color:var(--muted); font-weight:480}
 .lan-job[data-state=FAILED] [data-field=state] {color:var(--danger)}
@@ -87,11 +112,36 @@
 .lan-run .btn {flex:1}
 .lan-section-title,.lan-unit-head,.lan-detail-row {display:flex; justify-content:space-between; align-items:center; gap:10px}
 .lan-section-title h3,.lan-section-title button,.lan-humidity {display:flex; align-items:center; gap:7px}
-.lan-section-title {margin-block:-5px 6px}
+.lan-section-title {margin-block:-5px 5px}
 .lan-section-title h3 {font-size:17px}
 .lan-section-title h3 .ui-icon {color:var(--quiet)}
 .lan-section-title button {color:var(--accent); font-size:13px; font-weight:620; gap:3px; min-height:38px}
 .lan-section-title button .ui-icon,.lan-card .ui-icon:last-child:not(:only-child) {width:16px; height:16px}
+
+/* Controls and readings that do not fit beside the printer. */
+.lan-tiles {display:flex; gap:8px}
+.lan-tiles>* {flex:1}
+.lan-tiles>button {display:flex; flex-direction:column; padding:11px; gap:4px; min-height:96px; border-radius:13px}
+.lan-tiles>button>span {display:flex; align-items:center; justify-content:space-between; gap:4px; width:100%; color:var(--quiet); font-size:13px; font-weight:580}
+.lan-tiles [data-do=tools] {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-rows:auto 1fr auto; align-items:end
+}
+.lan-tiles [data-do=tools]>span {grid-column:1/-1}
+.lan-tiles [data-do=tools] img {grid-area:2/2/4; align-self:center; width:clamp(23px,7cqi,44px); height:52px; object-fit:contain}
+.lan-tiles [data-do=tools] b {font-size:15px; line-height:1.2; text-wrap:balance}
+.lan-tiles [role=switch] {align-items:center}
+.lan-tiles [role=switch]>span {justify-content:center}
+.lan-tiles [role=switch] i {margin:auto 0 0; padding:3px; flex:none; width:40px; border-radius:20px; background:var(--muted)}
+.lan-tiles [role=switch] i::before {content:""; display:block; width:17px; height:17px; border-radius:50%; background:white}
+.lan-tiles [aria-checked=true] i {background:var(--accent)}
+.lan-tiles [aria-checked=true] i::before {margin-left:auto}
+.lan-extra {display:grid; align-items:stretch}
+.lan-extra .lan-gauge {min-height:46px; padding:3px}
+.lan-extra .lan-gauge+.lan-gauge {border-top:1px solid var(--border); border-radius:0 0 13px 13px}
+.lan-extra .lan-gauge>span {margin-bottom:0}
+.lan-extra .lan-gauge small {font-size:11px}
+.lan-manage summary {display:flex; width:100%; align-items:center; gap:9px; min-height:46px; font-size:14px; font-weight:590}
+.lan-manage .ui-icon {color:var(--muted)}
 
 /* Use the slot addresses and colours reported by the printer. */
 .lan-unit {container:ams / inline-size}
@@ -108,36 +158,35 @@
 .lan-slot .ui-icon {display:none; width:13px; height:13px; stroke-width:2.5}
 .is-loaded .lan-slot .ui-icon {display:block}
 .lan-reel {
-  display:grid; place-items:center; width:clamp(26px,10cqi,38px); aspect-ratio:1; border-radius:50%;
-  border:1px solid #171d2824; background:conic-gradient(var(--spool,var(--muted)) var(--level),var(--panel-3) 0);
-  box-shadow:inset 0 0 0 2px var(--spool)
+  --hub:#323945; --rim:#47505d;
+  position:relative; display:grid; place-items:center; width:clamp(36px,14cqi,60px); aspect-ratio:1;
+  background:conic-gradient(var(--spool,var(--muted)) var(--level),#cbd1d9 0);
+  border:2px solid var(--rim); border-radius:50%; box-shadow:inset 0 0 0 2px var(--spool),0 2px 3px #1a243526
 }
-.lan-reel::after {content:""; width:34%; aspect-ratio:1; border-radius:50%; background:var(--panel); box-shadow:0 0 0 1px #171d2826}
+.lan-reel::before,.lan-reel::after {content:""; position:absolute; border-radius:50%}
+.lan-reel::before {
+  inset:1px; background:linear-gradient(145deg,#fff5,transparent 55%,#0002),
+    repeating-radial-gradient(circle,#10182016 0 1px,transparent 1px 3px)
+}
+.lan-reel::after {width:34%; aspect-ratio:1; background:var(--hub); border:2px solid #eef0f4; box-shadow:0 0 0 1px #171d2866}
 .lan-spool b {max-width:100%}
 .lan-spool small {line-height:1.25}
 .lan-spool.no-roll {background:var(--panel-2); color:var(--muted)}
-.no-level .lan-reel {background:var(--panel-2); box-shadow:inset 0 0 0 5px var(--spool)}
-.no-roll .lan-reel {border:1px dashed var(--line); background:none; box-shadow:none}
-.no-roll .lan-reel::after {display:none}
+.no-level .lan-reel {background:var(--panel-3); box-shadow:inset 0 0 0 7px var(--spool)}
+.no-roll .lan-reel {border:1px dashed #b6bfca; background:var(--panel-3); box-shadow:none}
+.no-roll .lan-reel::before {display:none}
+.no-roll .lan-reel::after {width:32%; height:2px; border:0; background:#adb7c3; box-shadow:none}
+.lan-route {display:inline-flex; align-items:center; justify-content:center; gap:2px; max-width:100%; color:var(--accent-2); font-weight:600; font-size:11px}
+.lan-route .ui-icon {width:14px; height:14px}
 .lan-spool.is-loaded {border-color:var(--orange); background:var(--tint)}
 .is-loaded .lan-slot {color:var(--accent)}
 .lan-card .lan-spool:only-child {
-  display:grid; grid-template-columns:auto auto minmax(0,1fr) auto; gap:10px; padding:9px 12px; text-align:left
+  flex-direction:row; gap:8px; padding:9px 12px; text-align:left
 }
+.lan-spool:only-child b {flex:1}
+.lan-spool:only-child .lan-route {max-width:32%}
 .lan-materials [data-do=library] {width:100%; margin-top:16px; font-size:13px}
 
-.lan-tiles button,.lan-manage summary {
-  display:flex; width:100%; align-items:center; gap:9px; min-height:46px; font-size:14px; font-weight:590
-}
-.lan-tiles .ui-icon,.lan-manage .ui-icon {color:var(--muted)}
-.lan-tiles button>span:first-of-type {margin-right:auto}
-.lan-tiles small {font-weight:490}
-.lan-tiles [data-do=tools]>span:last-of-type {text-align:right}
-.lan-tiles b {margin-left:5px; font-size:13px}
-.lan-tiles [role=switch] i {padding:3px; flex:none; width:38px; border-radius:20px; background:var(--muted)}
-.lan-tiles [role=switch] i::before {content:""; display:block; width:17px; height:17px; border-radius:50%; background:white}
-.lan-tiles [aria-checked=true] i {background:var(--accent)}
-.lan-tiles [aria-checked=true] i::before {margin-left:auto}
 .lan-service>.lan-actions:has(button:not([hidden])) {padding-block:8px 14px}
 .lan-service .btn {flex:1; min-height:38px}
 .lan-manage summary {list-style:none}
@@ -161,7 +210,8 @@
 #lanDetailDone {margin-left:auto}
 
 @media (hover:hover) {
-  .lan-gauge:hover,.lan-spool:hover {background:var(--panel-3)}
+  .lan-gauges .lan-gauge:hover {background:#10141de8}
+  .lan-extra .lan-gauge:hover,.lan-spool:hover {background:var(--panel-3)}
   .lan-section-title button:hover,.lan-job-main:hover strong,.lan-tiles button:hover,.lan-manage summary:hover {color:var(--accent)}
 }
 @container dashboard (max-width:535px) {
@@ -172,27 +222,31 @@
   .lan-live .btn span {display:none}
   .lan-live .btn {width:40px; padding:0}
 }
-@container monitor (max-width:384px) {
-  .lan-head:has([data-do=choose]:not([hidden])) {
-    display:grid; grid-template-columns:auto minmax(0,1fr) auto; row-gap:6px
-  }
-  .lan-device,.lan-identity {grid-row:1/3}
-  .lan-live {grid-area:1/3}
-  .lan-card [data-do=choose] {grid-area:2/3; padding-inline:7px; min-height:38px}
-}
-@container monitor (max-width:310px) {
-  .lan-card .lan-head {gap:7px}
-  .lan-device {width:44px; height:52px}
+@container monitor (max-width:330px) {
+  .lan-card .lan-head {gap:6px}
+  .lan-card [data-do=choose] {padding-inline:7px}
+  .lan-card [data-do=choose] .ui-icon {display:none}
   .lan-identity h2 {font-size:17px}
-  .lan-gauges:not(:empty) {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .lan-gauges {inset-inline:9px}
+  .lan-gauges .lan-gauge {font-size:15px; padding:6px}
+  .lan-gauges .lan-gauge>span,.lan-gauges .lan-gauge small {font-size:11px}
   .lan-job-main {gap:9px}
   .lan-job-info strong {font-size:14px}
 }
-@container ams (max-width:310px) { .lan-spools {gap:4px} }
+@container printer (max-width:340px) {
+  .lan-tiles {gap:6px}
+  .lan-tiles>button {padding:10px 7px}
+  .lan-tiles>button>span,.lan-tiles [data-do=tools] b {font-size:12px}
+  .lan-tiles [role=switch] .ui-icon {display:none}
+}
+@container ams (max-width:310px) {
+  .lan-spools {gap:4px}
+  .lan-route .ui-icon {display:none}
+}
 @container dashboard (min-width:735px) {
   #lanCards.single .lan-card {grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); align-items:start; gap:18px}
-  #lanCards.single .lan-materials {grid-column:2; grid-row:1/3}
-  #lanCards.single .lan-options {grid-column:1}
+  #lanCards.single .lan-materials {grid-column:2; grid-row:1/4}
+  #lanCards.single :is(.lan-controls,.lan-options) {grid-column:1}
 }
 @media (max-width:880px) {
   /* Keep the same WebGL scene mounted while the printer fills the phone. */

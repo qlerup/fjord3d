@@ -109,6 +109,11 @@ window.initPrinterOverview = function ({el, uiIcon, tr, inSlicer, showSetup, can
           btn.querySelector(".lan-slot span").textContent=s.short;
           btn.querySelector("b").textContent=material(s);
           btn.querySelector("small").textContent=s.remaining!=null ? s.remaining+" %" : s.material ? "?" : "";
+          if (s.loaded && s.route) {
+            const route=btn.querySelector(".lan-route");
+            route.querySelector("span").textContent=s.route;
+            route.hidden=false;
+          }
           const desc=combine(s.label,material(s),s.color,s.material && s.remaining==null ?
             tr("Ukendt restmængde") : s.remaining!=null && s.remaining+" %",
             s.route,s.loaded && tr("I brug"));
@@ -134,10 +139,8 @@ window.initPrinterOverview = function ({el, uiIcon, tr, inSlicer, showSetup, can
     const chamber=[tr("Kammer"),r.chamber,r.chamber_target,"chamber"];
     return {measurements,bed,chamber};
   }
-  function gauges(card,r) {
-    const {measurements,bed,chamber}=temperatures(r);
-    const list=[...measurements,bed,chamber].filter(([,n,t])=>n!=null || t!=null);
-    const target=card.field("gauges");
+  function renderGauges(card,target,list) {
+    target.hidden=!list.length;
     for (const [i,[name,current,goal,symbol]] of list.entries()) {
       let button=target.children[i];
       if (!button) {
@@ -155,6 +158,14 @@ window.initPrinterOverview = function ({el, uiIcon, tr, inSlicer, showSetup, can
       button.setAttribute("aria-label",name+" "+pair(current,goal)+"C");
     }
     while (target.children.length>list.length) target.lastElementChild.remove();
+  }
+  function gauges(card,r) {
+    const {measurements,bed,chamber}=temperatures(r);
+    const list=[...measurements,bed,chamber].filter(([,n,t])=>n!=null || t!=null);
+    // Keep the first two readings beside the printer, including on machines
+    // reporting just the bed and chamber. Additional sensors go in controls.
+    renderGauges(card,card.field("gauges"),list.slice(0,2));
+    renderGauges(card,card.field("extraGauges"),list.slice(2));
     const tools=r.nozzles || [];
     const diameters=[...new Set(tools.map(t=>t.diameter).filter(Boolean))];
     const mounted=tools.filter(t=>t.physical<16);
@@ -163,7 +174,7 @@ window.initPrinterOverview = function ({el, uiIcon, tr, inSlicer, showSetup, can
     let summary="";
     if (tools.length>2 && mounted.length===1) summary=toolName(mounted[0]);
     else if (tools.length===1) summary=tools[0].flow || "";
-    else if (diameters.length===1 && tools.every(t=>t.diameter===diameters[0])) summary=tools.length+" ×";
+    else if (diameters.length===1 && tools.every(t=>t.diameter===diameters[0])) summary=tools.length+" "+tr("dyser");
     card.field("tools").textContent=summary;
   }
   function printJob(card,r) {
@@ -324,7 +335,8 @@ window.initPrinterOverview = function ({el, uiIcon, tr, inSlicer, showSetup, can
   function sync(card,visible) {
     if (visible && !card.artRequested) {
       const {printer,field}=card;
-      if (printer.model) picture(field("illustration"),"/api/slice/lan/art/"+encodeURIComponent(printer.model)+".png");
+      if (printer.model) picture(field("illustration"),"/api/slice/lan/art/"+encodeURIComponent(printer.model)+".png?v=2");
+      if (!printer.unavailable) picture(field("toolArt"),"/api/slice/lan/art/hotend.png");
       card.artRequested=true;
     }
     if (detail?.card!==card) return;

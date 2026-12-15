@@ -912,6 +912,9 @@ def check_printer_overview(page):
         assert command.value.ok and command.value.request.post_data_json["action"] == "light-" + mode
         expect(lamp).to_have_attribute("aria-checked", enabled)
     expect(page.locator(".lan-gauge")).to_have_count(4)
+    expect(page.locator(".lan-product .lan-gauge")).to_have_count(2)
+    expect(page.locator(".lan-controls .lan-gauge")).to_have_count(2)
+    expect(page.locator(".lan-controls [data-field=toolArt]")).to_be_visible()
     expect(page.locator(".lan-gauge").first).to_contain_text("Venstre")
     expect(page.locator('.lan-gauge[data-symbol="heat"]')).to_contain_text("56°")
     expect(page.locator('.lan-gauge[data-symbol="chamber"]')).to_contain_text("31°")
@@ -922,10 +925,17 @@ def check_printer_overview(page):
     expect(page.locator(".lan-ams .lan-spool")).to_have_count(8)
     expect(page.locator(".lan-spool.no-roll")).to_have_count(5)
     expect(page.locator('.lan-spool[data-slot="0/0"] small')).to_have_text("74 %")
+    expect(page.locator('.lan-spool[data-slot="0/0"] .lan-route')).to_contain_text("Højre")
+    expect(page.locator('.lan-spool[data-slot="0/1"] .lan-route')).to_be_hidden()
     for w,h in ((320,568),(844,390),(390,844)):
         page.set_viewport_size(dict(width=w, height=h))
         assert_fit(page, ["#printer-workspace","#printerPanel","#lanStart",".lan-card",
-                          ".lan-card .lan-head",".lan-gauges",".lan-job",".lan-spools",".lan-options"])
+                          ".lan-card .lan-head",".lan-hero",".lan-gauges",".lan-job",".lan-tiles",
+                          ".lan-spools",".lan-options"])
+        # Only the printer and camera area uses the darker slicer backdrop.
+        panel_color = page.locator(".slice-studio-sidebar").evaluate("e => getComputedStyle(e).backgroundColor")
+        expect(page.locator(".lan-monitor")).to_have_css("background-color", panel_color)
+        expect(page.locator(".lan-unit").first).to_have_css("background-color", panel_color)
         expect(page.locator(".slice-studio-stage")).to_be_hidden()
     page.click('.lan-spool[data-slot="0/0"]')
     expect(page.locator("#lanDetailTitle")).to_contain_text("A1")

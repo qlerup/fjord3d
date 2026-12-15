@@ -23,6 +23,27 @@ from bambu_report import DUAL, MODELS, stock_names, verify_model
 import printer_filaments as filaments
 import printer_store as store
 
+# Studio's device illustrations are larger than the 180 px preset covers.
+# The filenames in the bundled images directory have inconsistent casing.
+_PRINTER_IMAGES = {
+    "H2D": "printer_thumbnail_h2d_png.png",
+    "H2D Pro": "printer_thumbnail_o1e_png.png",
+    "H2C": "printer_thumbnail_o1c_png.png",
+    "H2S": "printer_thumbnail_o1s_png.png",
+    "H3C": "printer_thumbnail_N10_png.png",
+    "P3C": "printer_thumbnail_N11_png.png",
+    "P2S": "printer_thumbnail_N7_png.png",
+    "P1P": "printer_thumbnail_p1p_png.png",
+    "P1S": "printer_thumbnail_p1s_png.png",
+    "X2D": "printer_thumbnail_N6_png.png",
+    "X1": "printer_thumbnail_png.png",
+    "X1 Carbon": "printer_thumbnail_x1c_png.png",
+    "X1E": "printer_thumbnail_x1e_png.png",
+    "A2L": "printer_preview_N9.png",
+    "A1": "printer_thumbnail_n2s_png.png",
+    "A1 mini": "printer_thumbnail_n1_png.png",
+}
+
 # Keep web threads available for controls even when two streams are open.
 _streams = threading.BoundedSemaphore(3)
 _ACTIONS = {"probe", "test", "pair", "discard", "forget", "retest", "status", "notify", "filaments",
@@ -414,6 +435,11 @@ def register(a):
             asset = root / "web/device_page_html/assets/rack_hotend_job_preview.png"
         elif model in MODELS:
             asset = root / "profiles/BBL" / (model + "_cover.png")
+            name = _PRINTER_IMAGES.get(model.removeprefix("Bambu Lab "))
+            if name:
+                preview = root / "images" / name
+                if not preview.is_symlink() and preview.is_file():
+                    asset = preview
         else:
             abort(404)
         if asset.is_symlink() or not asset.is_file():

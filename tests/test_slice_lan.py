@@ -176,6 +176,14 @@ def test_art_uses_only_bundled_printer_models(service, monkeypatch, tmp_path):
         response = c.get(url)
         assert response.status_code == 200 and response.mimetype == "image/png"
         assert response.cache_control.private and response.data == b"synthetic png"
+    preview = root / "images" / "printer_thumbnail_N10_png.png"
+    preview.parent.mkdir()
+    preview.write_bytes(b"larger image")
+    response = c.get(route + report.H3C + ".png")
+    assert response.data == b"larger image" and response.cache_control.private
+    preview.unlink()
+    preview.symlink_to(tool)
+    assert c.get(route + report.H3C + ".png").data == b"synthetic png"
     (cover.parent / "Test_cover.png").write_bytes(b"custom file")
     assert c.get(route + "Test.png").status_code == 404
     assert c.get(route + report.H2C + ".png").status_code == 404
