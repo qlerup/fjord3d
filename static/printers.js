@@ -1,5 +1,5 @@
 /* One panel and one status loop per account-owned device, shared by both views. */
-window.initPrinters = function ({file, open}) {
+window.initPrinters = function ({file, open, materials}) {
   const el = id => document.getElementById(id);
   const panel = el("printerPanel"), page = el("tab-printers"), dock = el("printerDock");
   const picker = el("lanSerial"), grid = el("lanCards"), message = el("lanMessage");
@@ -8,12 +8,14 @@ window.initPrinters = function ({file, open}) {
   let generation = 0, offer = false, fileId = null, listRequest;
   const visible = () => !document.hidden && (slicer ? workspace : dashboard);
   const devices = () => printers;
+  const label = p => [p.name, p.model?.replace("Bambu Lab ", ""), p.serial].filter(Boolean).join(" · ");
+  const spools = window.initSpoolPicker({el, call, note, select, devices, label, materials,
+    current:() => selected, loaded:() => listRequest || Promise.resolve(true)});
   function showCard(serial) {
     requestAnimationFrame(() => {
       if (visible() && selected === serial) cards.get(serial)?.node.scrollIntoView({block:"nearest"});
     });
   }
-  const label = p => [p.name, p.model?.replace("Bambu Lab ", ""), p.serial].filter(Boolean).join(" · ");
   const tr = t => window.Fjord3DI18n?.translateText(t) || t;
   const headers = {"Content-Type":"application/json","X-Fjord3D-LAN":"1"};
   function note(target, text = "", error = false) {
@@ -85,6 +87,8 @@ window.initPrinters = function ({file, open}) {
       if (ok) {
         note(message, p.name+" er forbundet. Brug samme LAN-kode under Device i Bambu Studio på pc'en.");
         if (printers.length > 1) showCard(p.serial);
+        if (slicer && printers.length===1 && materials.model() && materials.model()!==p.model)
+          materials.changeModel(p.model);
       }
     });
   }});
@@ -99,6 +103,7 @@ window.initPrinters = function ({file, open}) {
   function select(serial) {
     selected = serial;
     picker.value = selected;
+    spools.sync();
     sync();
   }
   picker.onchange = () => { select(picker.value); showCard(selected); };
@@ -169,6 +174,7 @@ window.initPrinters = function ({file, open}) {
     }).catch(e => {
       if (id !== generation) return false;
       note(message, "Kunne ikke hente printerlisten. "+e.message, true);
+      spools.failed();
       return false;
     }).finally(() => {
       if (id !== generation) return;
@@ -326,10 +332,18 @@ window.initPrinters = function ({file, open}) {
         const tag = document.createElement("span"), dot = document.createElement("i");
         dot.className = "lan-color";
         if (s.color) dot.style.backgroundColor = s.color;
-        tag.append(dot, (s.slot+1)+" · "+s.material);
-        tag.title = [s.color, s.code].filter(Boolean).join(" · ");
+        tag.append(dot, window.spoolName(s)+" · "+s.material);
+        tag.title = [s.tool, s.variant, s.color, s.code, s.remaining!=null ? s.remaining+" %" : ""].filter(Boolean).join(" · ");
         row.append(tag);
       }
+      units.push(row);
+    }
+    for (const spool of r.external || []) if (spool.material) {
+      const row = document.createElement("div"), tag = document.createElement("span"), dot = document.createElement("i");
+      dot.className = "lan-color";
+      if (spool.color) dot.style.backgroundColor = spool.color;
+      tag.append(dot, "Ekstern "+spool.id+" · "+spool.material);
+      row.append(tag);
       units.push(row);
     }
     field("ams").replaceChildren(...units);
@@ -491,6 +505,7 @@ window.initPrinters = function ({file, open}) {
   // user stays in the file library. Only subscribed cards will poll.
   refresh();
   return {
+    spools,
     dashboard(value) {
       dashboard = value;
       if (value && !slicer) { page.append(panel); refresh(); }
@@ -498,11 +513,12 @@ window.initPrinters = function ({file, open}) {
     },
     openSlicer() {
       invalidateList();
+      spools.begin();
       workspace = false;
       slicer = offer = true;
       dock.append(panel);
       sync();
-      refresh();
+      return refresh();
     },
     workspace(value) {
       if (!slicer) return;
@@ -512,6 +528,7 @@ window.initPrinters = function ({file, open}) {
       if (entering) refresh();
     },
     closeSlicer() {
+      spools.end();
       invalidateList();
       workspace = slicer = offer = false;
       el("lanAsk").close();

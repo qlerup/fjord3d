@@ -46,7 +46,7 @@ window.initPrinterPrint = function ({call, el, note, select, devices, label, set
       select.add(new Option(m.compatible.length ? "Vælg AMS-plads" : "Ingen kompatibel AMS-plads", ""));
       for (const [unit,slot] of m.compatible) {
         const s = r.slots.find(t => t.unit === unit && t.slot === slot);
-        select.add(new Option([`AMS ${unit} · ${slot+1}`, s.tool, s.material, s.color, s.code].filter(Boolean).join(" · "), unit+","+slot));
+        select.add(new Option([window.spoolName(s), s.tool, s.material, s.color, s.code].filter(Boolean).join(" · "), unit+","+slot));
       }
       select.value = data.choices[i]?.join(",") || "";
       select.onchange = update;
@@ -54,6 +54,8 @@ window.initPrinterPrint = function ({call, el, note, select, devices, label, set
       row.append(title, info, select);
       mapping.append(row);
     }
+    external.checked = !!data.use_external;
+    update();
   }
   async function check() {
     if (sending) return;
@@ -79,8 +81,10 @@ window.initPrinterPrint = function ({call, el, note, select, devices, label, set
       materials(data);
       review.hidden = false;
       const idle = ["IDLE","FINISH"].includes(r.state) && r.error === 0;
-      note(status, idle ? "Printet starter, når du trykker på Send og start print." :
-        "Printeren er optaget eller melder fejl. Tjek igen, når den er klar.", !idle);
+      note(status, !idle ? "Printeren er optaget eller melder fejl. Tjek igen, når den er klar." :
+        data.changed ? "En spole er ændret siden slicing. Vælg en ny plads, eller slice igen." :
+        data.matched ? "Fordelingen fra slicing passer stadig. Kontrollér valget inden print." :
+        "Printet starter, når du trykker på Send og start print.", !idle || data.changed);
     } catch (e) {
       if (id === generation) note(status, e.message, true);
     } finally {

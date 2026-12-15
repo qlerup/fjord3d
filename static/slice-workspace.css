@@ -1,12 +1,12 @@
 /* Model picker and build plates */
-#sliceLoadModel,.plate-navigator button,#emptyPlateLoad {
+#sliceLoadModel,#sliceSaveProject,.plate-navigator button,#emptyPlateLoad {
   display:flex; align-items:center; justify-content:center; flex:none; gap:8px;
   min-height:36px; border-radius:9px; border:1px solid #444d5c; color:#e4e9f1;
   background:#262c36; padding:7px 12px; font-size:13px; font-weight:580; cursor:pointer
 }
 #sliceLoadModel {margin-left:auto}
-#sliceLoadModel:hover,.plate-navigator button:hover,#emptyPlateLoad:hover {background:#353d4c; color:white}
-#sliceLoadModel .ui-icon {color:#ff9367; width:17px}
+#sliceLoadModel:hover,#sliceSaveProject:hover,.plate-navigator button:hover,#emptyPlateLoad:hover {background:#353d4c; color:white}
+#sliceLoadModel .ui-icon,#sliceSaveProject .ui-icon {color:#ff9367; width:17px}
 #sliceModal [hidden],.studio-dialog [hidden] {display:none!important}
 .plate-navigator,#workPlates {display:flex; align-items:center; gap:5px; min-width:0}
 .plate-navigator {position:absolute; z-index:2; left:18px; bottom:14px; max-width:calc(100% - 36px);
@@ -94,8 +94,8 @@
 .cut-buttons {justify-content:flex-end}
 #sliceModal.cut-pending :is(.slice-studio-header,.slice-studio-stage,.slice-studio-sidebar,.slice-studio-footer) {pointer-events:none}
 @media(max-width:1100px) {
-  #sliceLoadModel span,#openSlicerPicker span {display:none}
-  #sliceLoadModel {padding:6px 9px}
+  #sliceLoadModel span,#sliceSaveProject span,#openSlicerPicker span {display:none}
+  #sliceLoadModel,#sliceSaveProject {padding:6px 9px}
 }
 @media(max-width:880px),(max-height:590px) {
   .plate-navigator {bottom:4px; left:6px; padding:2px; gap:2px; border-radius:7px; max-width:calc(100% - 12px)}
@@ -123,3 +123,15 @@
   .tree-actions {flex-wrap:wrap}
 }
 @media(max-height:500px) { .picker-layout {overflow:auto; grid-template-rows:minmax(260px,1fr)} }
+
+#saveProjectForm {display:grid; gap:16px; min-width:0}
+#saveProjectForm label {display:grid; min-width:0; gap:6px; font-size:13px; font-weight:600; color:var(--text)}
+#saveProjectForm select,#saveProjectForm input {font-size:16px; font-weight:400}
+.project-name {display:flex; min-width:0; align-items:center; gap:8px}
+.project-name span {flex:none; color:var(--muted)}
+#saveProjectStatus {white-space:pre-line}
+#saveProjectStatus.error {color:var(--danger,#b83327)}
+#sliceSaveProject:disabled {opacity:.55}
+@media (max-width:1070px) {
+  #sliceSaveProject span {display:none}
+}

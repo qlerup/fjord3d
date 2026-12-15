@@ -1197,6 +1197,29 @@
 {% include 'slice-workspace.html' %}
 {% include 'printer-dialogs.html' %}
 
+<dialog id="saveProjectDialog" class="lan-modal" aria-labelledby="saveProjectTitle">
+  <header>
+    <div><h2 id="saveProjectTitle">{{ icon("save") }} Gem projekt</h2><small id="saveProjectCount"></small></div>
+    <button id="saveProjectClose" class="icon-btn" type="button" aria-label="Luk">{{ icon("x") }}</button>
+  </header>
+  <div class="lan-body">
+    <form id="saveProjectForm">
+      <label>Projektnavn
+        <span class="project-name"><input type="text" id="saveProjectName" class="input" required maxlength="180" autocomplete="off" data-i18n-ignore><span>.3mf</span></span>
+      </label>
+      <label>Mappe i biblioteket <select class="select" id="saveProjectFolder" required data-i18n-ignore></select></label>
+      <p class="hint">Gemmer alle plader, modeller, placeringer, filamenter og farver som en ny 3MF-fil. Eksisterende filer bevares.</p>
+    </form>
+    <p id="saveProjectStatus" role="status" hidden></p>
+  </div>
+  <footer>
+    <button type="button" class="btn" id="saveProjectCancel">Annuller</button>
+    <a class="btn" id="saveProjectDownload" hidden download>{{ icon("download") }} Hent 3MF</a>
+    <button type="submit" class="btn primary" form="saveProjectForm" id="saveProjectConfirm">Gem projekt</button>
+    <button type="button" class="btn primary" id="saveProjectDone" hidden>Færdig</button>
+  </footer>
+</dialog>
+
 <div id="sliceModal" class="modal slice-studio-modal hidden" role="dialog" aria-modal="true" aria-labelledby="sliceModalFileName">
   <div class="modal-backdrop"></div>
   <div class="modal-card slice-modal-card">
@@ -1207,6 +1230,7 @@
         <span id="sliceModalFileName" data-i18n-ignore></span>
       </div>
       <button id="sliceLoadModel" type="button" aria-label="Indlæs model" title="Indlæs model">{{ icon("upload") }}<span>Indlæs model</span></button>
+      <button id="sliceSaveProject" type="button" title="Gem projekt som 3MF" aria-label="Gem projekt som 3MF" disabled>{{ icon("save") }}<span>Gem projekt</span></button>
       <button id="showProcess" type="button" title="Skift printprofil">
         {{ icon("settings") }} <span id="activeProcess"></span>
       </button>
@@ -1221,13 +1245,16 @@
           {% endfor %}
         </nav>
         <section class="workspace-panel" role="tabpanel" aria-labelledby="tab-setup-workspace" id="setup-workspace">
-          <div class="hint hidden" id="projectInfo">3MF · Printbare objekter importeres samlet med deres indbyrdes placering. Kun kompatible procesværdier og farver på hele trekanter kan hentes.
+          <div class="hint hidden" id="projectInfo"><span id="projectInfoText">3MF · Pladens printbare objekter og deres indbyrdes placering vises samlet. Importér kompatible profiler, procesindstillinger og farver nedenfor.</span>
             <label>Plade <select class="select" id="sourcePlate"><option value="1">Plade 1</option></select></label>
             <button type="button" class="btn small" id="importProject">Hent indstillinger fra 3MF</button>
           </div>
         <div class="slice-studio-card">
           <div class="slice-studio-card-title">{{ icon("printer") }} Printer</div>
           <div id="printerLoad" role="status" hidden></div>
+          <label id="spoolPrinterRow" hidden>Tilsluttet printer
+            <select class="select" id="spoolPrinter" data-i18n-ignore></select>
+          </label>
           <div class="slice-modal-grid slice-modal-grid-profiles">
             <div class="slice-modal-field">
               <label class="sr-only" for="slicePrinterSelect">Printermodel</label>
@@ -1238,6 +1265,17 @@
               <select id="slicePrintProfileSelect" class="select"></select>
             </div>
           </div>
+        </div>
+        <div class="slice-studio-card" id="spoolPanel" hidden>
+          <div class="slice-studio-card-title">{{ icon("spool") }} På printeren
+            <button type="button" class="btn small" id="spoolRefresh">{{ icon("refresh") }} Synkronisér</button>
+          </div>
+          <div id="spoolStatus" class="hint" role="status"></div>
+          <div id="spoolActions" hidden>
+            <label>Brug til <select id="spoolTarget" class="select" data-i18n-ignore></select></label>
+            <div id="spoolList" data-i18n-ignore></div>
+          </div>
+          <div id="spoolFeedback" class="hint" role="status" hidden></div>
         </div>
         <div class="slice-studio-card">
           <div class="slice-studio-card-title">{{ icon("spool") }} Dyser</div>
@@ -1338,20 +1376,24 @@
               <div id="paintTools" class="hidden">
                 <label>Mal med <select class="select" id="paintColor"></select></label>
                 <label>Pensel <select class="select" id="paintBrush">
+                  <option value="smart">Smart spand</option>
                   <option value="face">Trekant</option>
                   <option value="brush">Rund pensel</option>
+                  <option value="sphere">Kugle</option>
+                  <option value="height">Højdeinterval</option>
                   <option value="fill">Udfyld samme farve</option>
                   <option value="plane">Plan flade</option>
                   <option value="part">Sammenhængende del</option>
                 </select></label>
-                <label>Radius i mm <input id="brushRadius" type="number" min="0.1" max="200" value="3" step="0.5"></label>
+                <label id="paintRadiusRow"><span>Radius i mm</span> <input id="brushRadius" type="number" min="0.1" max="200" value="3" step="0.5"></label>
                 <button class="btn small" id="paintStart" type="button">{{ icon("paint") }} Mal</button>
                 <button class="btn small" id="paintUndo" type="button">Fortryd</button>
+                <button class="btn small" id="paintRedo" type="button">Gentag</button>
                 <button class="btn small" id="paintClear" type="button">Ryd maling</button>
                 <span id="paintCount" class="hint"></span>
               </div>
               <div class="hint" id="plateHelp"></div>
-              <details><summary>AMS-plan</summary>
+              <details id="manualAmsPlan"><summary>AMS-plan</summary>
                 <div id="amsSlots"></div>
                 <div class="hint">Vælg de tilsvarende pladser, når du sender filen til printeren. Planen gemmes separat.</div>
                 <button class="btn small" type="button" id="exportAms">Hent AMS-plan</button>
@@ -1427,7 +1469,7 @@
       <section class="slice-studio-stage">
         <div class="slice-stage-toolbar" role="toolbar" aria-label="Slicer værktøjer">
           <div class="slice-stage-tool-strip">
-            {% for tool, glyph, label in [('View','orbit','Kamera'),('Rotate','rotate','Rotér'),('Move','move','Flyt'),('Scale','scale','Skalér'),('Mirror','mirror','Spejl'),('Cut','cut','Skær'),('Fit','fit','Vis plade')] %}
+            {% for tool, glyph, label in [('View','orbit','Kamera'),('Rotate','rotate','Rotér'),('Move','move','Flyt'),('Scale','scale','Skalér'),('Mirror','mirror','Spejl'),('Cut','cut','Skær'),('Paint','paint','Farvelæg'),('Fit','fit','Vis plade')] %}
             <button id="sliceTool{{ tool }}Btn" type="button" class="slice-stage-tool-btn" title="{{ label }}" aria-label="{{ label }}">
               {{ icon(glyph) }}<span>{{ label }}</span>
             </button>
@@ -1827,12 +1869,15 @@
 <script type="module" src="https://unpkg.com/@google/model-viewer@4.3.1/dist/model-viewer.min.js" integrity="sha384-cprcVQt7wbUl0xngF3PGP6yBB7n4/t+4AoAMG9biiMCGFiWOdzUH10Ie2COTqFNW" crossorigin="anonymous"></script>
 <script src="{{ url_for('static', filename='filaments.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-workspace.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='slice-paint.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='slice-project.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-stage.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-layer-view.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-cut.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='printer-setup.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='printer-calibrations.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='printer-print.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='printer-filaments.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='printers.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='app.js', v=app_build) }}"></script>
 {% endblock %}

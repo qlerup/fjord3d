@@ -88,3 +88,51 @@
   .slice-stage-tool-btn span {display:none}
   .slice-stage-tool-strip {padding:2px}
 }
+
+/* Keep the model visible and every paint tool reachable on narrow displays. */
+.slice-stage-toolbar {grid-template-columns:minmax(0,1fr)}
+.slice-stage-tool-strip {max-width:100%; overflow-x:auto; scrollbar-width:thin}
+#paintPanel {display:grid; justify-content:stretch; gap:5px; width:min(402px,94cqw);
+  max-width:100%; max-height:46cqh; overflow:auto; overscroll-behavior:contain}
+.paint-row, #paintPalette {display:flex; align-items:center; gap:5px; min-width:0}
+#paintMode, #paintPalette, #paintSlope, #paintAngle {flex:1; min-width:0}
+#paintMode {color:#eef2f8; border:1px solid #525e70; border-radius:6px; height:32px; padding:0 6px;
+  background:#29313f; font:inherit}
+#paintPalette {overflow:auto; padding:2px; scrollbar-width:thin}
+#paintPalette button {flex:none; padding:4px 7px; color:#e4eaf3; gap:5px; border:1px solid transparent}
+#paintPalette i {height:17px; width:17px; border-radius:50%; border:1px solid #ffffff73}
+#paintPalette [aria-pressed=true] {border-color:#ff935a; background:#fe85482b; color:#ffb287}
+#paintAngle {accent-color:#ff9256; margin:0; width:100%; height:24px}
+#paintDegrees {font-variant-numeric:tabular-nums; min-width:31px}
+#paintPanel .ui-icon {display:block}
+#paintPanel button {flex:none; min-width:32px; min-height:32px}
+#paintPanel button:disabled {opacity:.4; cursor:default}
+#paintFinish {background:#f58245; color:#121c27}
+#paintMessage {color:#ffd7a3; line-height:1.35}
+#paintTip {color:#adb9cc}
+#slicePreviewCanvas[data-tool=paint] {cursor:crosshair}
+@container (width < 560px) {
+  .slice-stage-tool-strip .slice-stage-tool-btn {min-width:32px; padding:7px 5px}
+  .slice-stage-tool-strip .slice-stage-tool-btn span {display:none}
+  #paintMode {font-size:16px}
+  #paintPanel {padding:4px 6px; gap:2px}
+  #paintPanel button {min-width:32px}
+  #paintTip {font-size:10px}
+}
+@container (height < 350px) {
+  #paintPanel {max-height:38cqh}
+}
+
+#sliceModal #paintPanel label, #paintPanel output {color:#ebf1fa}
+@media (max-width:880px) and (min-height:560px) {
+  #sliceModal.paint-active .slice-studio-layout {grid-template-rows:minmax(0,59dvh) minmax(0,1fr)}
+}
+
+/* WebKit otherwise paints a light native select over the dark tool panel. */
+#sliceModal #paintMode {
+  appearance:none; -webkit-appearance:none; padding-right:23px; color-scheme:dark;
+  color:#f2f5fc; -webkit-text-fill-color:#f2f5fc; background-color:#29313f;
+  background-image:linear-gradient(45deg,transparent 50%,#d1d9e8 50%),linear-gradient(135deg,#d1d9e8 50%,transparent 50%);
+  background-repeat:no-repeat; background-size:5px 5px;
+  background-position:calc(100% - 13px) 55%, calc(100% - 8px) 55%;
+}

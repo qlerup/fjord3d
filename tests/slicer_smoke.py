@@ -77,6 +77,8 @@ def exercise(app, model, side, diameter, support, sizes=(), objects=False, case=
                      wall_loops=4+i, sparse_infill_density=24+i) for i in range(2)])
         elif case == "paint":
             selection["plate"]["paint"] = {str(i): 2 for i in range(6)}
+            if model == "H2C":
+                selection["plate"].update(extruders=[2,2], hotends=[17,19])
         elif not objects:
             selection["plate"]["roles"] = dict(zip(slice_materials.ROLES, (1, 2, 2, 1, 1)))
     admin = SimpleNamespace(is_admin=True, username="smoke", id=1)
@@ -148,6 +150,48 @@ def exercise(app, model, side, diameter, support, sizes=(), objects=False, case=
     print("OK", item["filename"], side, diameter, code.count("; FEATURE: Support"))
 
 
+def native_project(app, machines):
+    """Studio must be able to slice the actual saved library file directly."""
+    import bambu_lan
+    import secrets
+    from flask_login import login_user
+
+    uid = app.create_user("projecttest", secrets.token_hex(18), "admin")
+    user = app.load_user(str(uid))
+    folder = app.ensure_user_storage_ready(user)
+    directory = app.folder_abs_path(folder)[1]
+    source = directory / "part.stl"
+    trimesh.creation.box(extents=[16,12,4]).export(source)
+    record = app.upsert_file_record(folder, source.name, source, user.username, None)
+    exe = app._resolve_bambustudio_executable()
+    part = dict(name="Æske", file_id=record["id"], geometry=dict(x=21), rotation=dict(z=24),
+                paint={"4":"84483", "6":2})
+    second = dict(part, name="Kopi", geometry=dict(x=-24), paint={"2":2, "3":2})
+    for model in ("H2D", "H3C"):
+        machine = f"Bambu Lab {model} 0.4 nozzle"
+        rows = [dict(diameter="0.4", color=c, profile=f"Bambu PLA Basic @BBL {model}")
+                for c in ("#F4290D", "#03C8FD")]
+        setup = dict(printer=machine, process=machines[machine]["process"], rows=rows,
+                     settings=dict(wall_loops=3), mode="paint", models=[part, second])
+        payload = dict(name="Testprojekt", folder=folder, plates=[setup, dict(setup,models=[part])])
+        with app.app.test_request_context("/api/slice/projects", method="POST", json=payload):
+            login_user(user)
+            response = app.app.make_response(app.app.view_functions["save_slice_project"]())
+        assert response.status_code == 201, response.get_json()
+        path = directory / response.get_json()["item"]["filename"]
+        assert path.suffix == ".3mf" and path not in [source, directory/"part.3mf"]
+        assert len(list(directory.glob("Testprojekt*.3mf"))) == (1 if model=="H2D" else 2)
+        out = directory / f"native-{model}.gcode.3mf"
+        proc, details = app._run_bambu_with_runtime_fallback(
+            [exe, "--slice", "1", "--export-3mf", str(out), str(path)], exe)
+        assert not proc.returncode and out.is_file(), details[-800:]
+        with out.open("rb") as stream:
+            plate = bambu_lan.inspect_plate(stream)
+        assert plate["model"] == f"Bambu Lab {model}"
+        assert [m["color"] for m in plate["materials"]] == [r["color"] for r in rows]
+        print("OK", model, "native two-plate project with sub-face color")
+
+
 def cancel_active_slice(app):
     source = app.UPLOAD_ROOT / "cancel.stl"
     source.write_bytes((app.UPLOAD_ROOT / "H3C.stl").read_bytes())
@@ -202,6 +246,7 @@ def main():
             exercise(app, "H3C", "", "0.4", False, ("0.4", "0.6"), objects=True, case=case)
         for case in ("move", "paint", "project"):
             exercise(app, "H3C", "", "0.4", False, ("0.4", "0.6") if case == "paint" else (), case=case)
+        exercise(app, "H2C", "", "0.4", False, ("0.4", "0.4"), case="paint")
         for model, sizes, objects in [
             ("H3C", ("0.4", "0.6"), False),
             ("H2D", ("0.4", "0.6"), False),
@@ -219,6 +264,7 @@ def main():
                 exercise(app, model, side, "0.4", True)
         for diameter in ("0.2", "0.4", "0.6", "0.8"):
             exercise(app, "H3C", "", diameter, True)
+        native_project(app, machines)
         cancel_active_slice(app)
         app.THUMB_QUEUE.join()
         app.THUMB_DETAIL_QUEUE.join()

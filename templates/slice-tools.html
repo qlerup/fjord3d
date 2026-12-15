@@ -33,6 +33,28 @@
     {% endfor %}
   </div>
   <div data-tool="cut" hidden>{% include 'slice-cut.html' %}</div>
-  <div data-tool="paint" hidden class="stage-inputs"><span>Farvemaling</span><button type="button" id="paintFinish">Færdig</button></div>
+  <div data-tool="paint" id="paintPanel" hidden class="stage-inputs">
+    <div class="paint-row">
+      <select aria-label="Maleværktøj" id="paintMode"></select>
+      <button type="button" id="paintBack" aria-label="Fortryd maling" title="Fortryd">{{ icon("undo") }}</button>
+      <button type="button" id="paintForward" aria-label="Gentag maling" title="Gentag">{{ icon("redo") }}</button>
+      <button type="button" id="paintFinish">Færdig</button>
+    </div>
+    <div class="paint-row">
+      <div id="paintPalette" role="group" aria-label="Filamentfarver" data-i18n-ignore></div>
+      <button type="button" id="paintAdd" title="Tilføj filament" aria-label="Tilføj filament">{{ icon("plus") }}</button>
+      <button type="button" id="paintSelection" title="Farv hele markeringen">Hele delen</button>
+    </div>
+    <div class="paint-row" id="paintAngleRow">
+      <label id="paintSlope">Vinkel <input type="range" min="0" max="180" step="1" value="25" id="paintAngle">
+        <output for="paintAngle" id="paintDegrees">25°</output></label>
+      <label title="Stop ved en anden farve"><input type="checkbox" checked id="paintProtect">Farvegrænser</label>
+    </div>
+    <div class="paint-row" id="paintSizeRow" hidden>
+      <label><span>Radius</span><input type="number" class="input" min="0.1" max="200" value="3" step="0.5" id="paintSize"> mm</label>
+      <span id="paintTip"></span>
+    </div>
+    <span id="paintMessage" role="status" hidden></span>
+  </div>
 </div>
 <div id="sliceStageToolHint" class="slice-stage-tool-hint" aria-live="polite"></div>

@@ -12,7 +12,8 @@ import time
 import zipfile
 from xml.etree import ElementTree
 
-from bambu_report import H2D, H3C, calibration_table, status
+from bambu_report import DIRECT, DUAL, H2C, MODELS, calibration_table, status
+from printer_filaments import feeds
 
 
 def address(host):
@@ -252,14 +253,18 @@ def inspect_plate(file):
                                                group=int(f.get("group_id", 0)), flow=f.get("volume_type", "Standard"))
     if not any(materials) or not cfg.get("curr_bed_type"):
         raise ValueError("Manglende materiale- eller pladedata i filen.")
-    return dict(model=cfg["printer_model"], materials=materials, md5=checksum,
+    result = dict(model=cfg["printer_model"], materials=materials, md5=checksum,
                 dynamic=str(cfg.get("enable_filament_dynamic_map", "0")).lower() in ("1", "true"),
                 bed=cfg.get("curr_bed_type", ""))
+    slots = cfg.get("extruder_nozzle_slot")
+    if result["model"] in DIRECT and slots and len(slots) == len(materials):
+        result["preferred"] = [16 + int(pos) for pos in slots]
+    return result
 
 
 def resolve_groups(printer, plate):
     """Only Studio's dynamic-map files use a version 1 logical group map."""
-    if plate["model"] != H3C or not plate.get("dynamic"):
+    if plate["model"] not in (*DIRECT, H2C) or not plate.get("dynamic"):
         return
     groups = {m["group"]: dict(id=m["group"], ext=m["extruder"], dia=float(m["diameter"]),
                                vol="TPU Flow" if m["flow"] == "TPU High Flow" else m["flow"])
@@ -279,29 +284,54 @@ def check_hardware(plate, report):
     tools = report.get("nozzles") or []
     if report.get("bed_type") and report["bed_type"] != plate.get("bed"):
         raise ValueError("Printeren rapporterer en anden pladetype end printfilen.")
-    for material in plate["materials"]:
+    model = plate["model"]
+    preferred = plate.get("preferred", [])
+    physical = [-1] * len(plate["materials"])
+    for i, material in enumerate(plate["materials"]):
         if not material or "extruder" not in material:
             continue
-        if plate["model"] == H2D:
+        requested = preferred[i] if i < len(preferred) else None
+        if model == H2C and material["extruder"] == 2:
+            if plate.get("dynamic"):
+                position = plate["nozzle_mapping"][material["group"]]
+            elif requested is not None:
+                position = requested
+            else:
+                matches = [t["position"] for t in tools if t["position"] != 1
+                           and t.get("diameter") and float(t["diameter"]) == float(material["diameter"])
+                           and t["flow"] == material["flow"]]
+                if len(matches) != 1:
+                    raise ValueError("Vælg et højre hotend med Automatisk match, og slice pladen igen.")
+                position = matches[0]
+            if position not in (0, *range(16, 22)):
+                raise ValueError("Det valgte hotend passer ikke til højre ekstruder.")
+        elif model in DUAL:
             # Sliced file: 1=left and 2=right. MQTT: 1=left and 0=right.
             position = 2 - material["extruder"]
-        elif plate["model"] == H3C:
+        elif model in DIRECT:
             if plate.get("dynamic"):
                 mapped = plate["nozzle_mapping"][material["group"]]
                 position = next((t["position"] for t in tools if t["physical"] == mapped), mapped)
+            elif requested is not None:
+                position = requested
             else:
                 # Direct-connected H3C: the group is a logical tool, not a
                 # physical rack index. Resolve each tray against reported tools.
                 suitable_tools = [t for t in tools if t.get("diameter")
                                   and float(t["diameter"]) == float(material["diameter"])
-                                  and t.get("flow") == material["flow"]]
+                                  and t.get("flow") == material["flow"]
+                                  and 16 <= t["position"] < 16 + DIRECT[model]]
                 if not suitable_tools:
                     raise ValueError("Intet rapporteret hotend passer til filens diameter og flowtype.")
                 material.update(positions=[t["position"] for t in suitable_tools],
                                 tool=" / ".join(t["label"] for t in suitable_tools), flow_verified=True)
                 continue
+        elif model in MODELS and material["extruder"] == 1:
+            position = 0
         else:
             raise ValueError("Ukendt printermodel.")
+        if requested is not None and requested != position:
+            raise ValueError("Den fysiske dyse er ændret siden slicing. Synkronisér igen.")
         found = [n for n in tools if n["position"] == position]
         if len(found) != 1 or not found[0]["diameter"]:
             raise ValueError("Printeren oplyser ikke den valgte dyses placering og diameter. Tjek dyserne.")
@@ -312,6 +342,14 @@ def check_hardware(plate, report):
             raise ValueError("Dysens flowtype passer ikke til printfilen.")
         material.update(position=position, tool=tool["label"], units=tool.get("units", []),
                         flow_verified=bool(tool.get("flow")), physical=tool.get("physical", position))
+        material["loaded"] = tool.get("loaded")
+        physical[i] = position
+    if model == H2C and not plate.get("dynamic") and any(p >= 0 and p != 1 for p in physical):
+        # Studio V0 addresses the physical hotend per filament. While the
+        # printer is replacing a hotend, its position is transient.
+        if report.get("replacement") not in (None, 0):
+            raise ValueError("Vent til printeren har afsluttet dyseskiftet.")
+        plate["nozzle_mapping"] = physical
     plate["external"] = external_route(plate, report)
 
 
@@ -328,22 +366,24 @@ def external_route(plate, report):
     positions = material.get("positions", [material.get("position")])
     routes = []
     for pos in positions:
-        if plate["model"] == H2D and pos in (0, 1):
-            uid = 255 - pos
-        elif plate["model"] == H3C and pos in range(16, 25):
+        if plate["model"] in DUAL:
+            uid = 254 if pos == 1 else 255
+        elif plate["model"] in DIRECT and pos in range(16, 16 + DIRECT[plate["model"]]):
             uid = 255 - (pos - 16)
+        elif plate["model"] in MODELS and pos == 0:
+            uid = 255
         else:
             continue
         tools = [n for n in report["nozzles"] if n["position"] == pos]
         if len(tools) != 1:
             continue
         matches = [v for v in report.get("external", []) if v["id"] == uid]
-        if len(matches) > 1 or (not matches and plate["model"] == H3C):
+        if len(matches) > 1 or (not matches and plate["model"] in DIRECT):
             continue
         slot = matches[0] if matches else {"id": uid}
         if slot.get("material") and slot["material"].casefold() != material["material"].casefold():
             continue
-        if plate["model"] == H3C and tools[0].get("loaded") not in (None, [uid, 0]):
+        if not feeds(plate["model"], tools[0], slot, external=True):
             continue
         routes.append(dict(slot, tool=tools[0]["label"]))
     return routes[0] if len(routes) == 1 else None
@@ -352,21 +392,11 @@ def external_route(plate, report):
 def suitable(plate, material, slot):
     if slot["material"].casefold() != material["material"].casefold():
         return False
-    if material.get("units") and slot["unit"] not in material["units"]:
-        return False
-    if plate["model"] == H3C and "positions" in material:
+    if plate["model"] in DIRECT and "positions" in material:
         return slot.get("position") in material["positions"]
-    if plate["model"] == H3C and "position" in material:
-        if slot.get("position") is not None:
-            return material["position"] == slot["position"]
-        return slot["unit"] in material.get("units", [])
-    if plate["model"] == H2D and "position" in material:
-        if slot.get("extruder") is not None:
-            return material["position"] == slot["extruder"]
-        if slot.get("position") is not None:
-            return material["position"] == slot["position"]
-        return slot["unit"] in material.get("units", [])
-    return True
+    if "position" in material:
+        return feeds(plate["model"], material, slot)
+    return not material.get("units") or slot["unit"] in material["units"]
 
 
 def mapping(plate, slots, choices=None):
@@ -447,6 +477,11 @@ def send(printer, file, plate, choices, expected_slots=None, progress=None):
     original_tools = json.dumps(plate["materials"], sort_keys=True)
     external = plate.get("external")
 
+    def addresses(slots):
+        # A fresh remaining-percentage estimate alone is not a spool change.
+        # Keep the physical, material, colour and calibration checks intact.
+        return [{k: v for k, v in slot.items() if k != "remaining"} for slot in slots]
+
     def ready():
         current = exchange(printer)
         if current["state"] not in ("IDLE", "FINISH") or current["error"] != 0:
@@ -465,10 +500,10 @@ def send(printer, file, plate, choices, expected_slots=None, progress=None):
             return []
         if not isinstance(choices, list) or len(choices) != len(plate["materials"]):
             raise ValueError("Ugyldigt antal AMS-pladser.")
-        if expected_slots is not None and current["slots"] != expected_slots:
+        if expected_slots is not None and addresses(current["slots"]) != addresses(expected_slots):
             raise ValueError("AMS-indholdet er ændret. Tjek printfilen igen.")
         mapping(plate, current["slots"], choices)
-        return current["slots"]
+        return addresses(current["slots"])
 
     selected = ready()
     name = "fjord-" + secrets.token_hex(8) + ".gcode.3mf"
@@ -478,7 +513,7 @@ def send(printer, file, plate, choices, expected_slots=None, progress=None):
     job = dict(command="project_file", param="Metadata/plate_1.gcode", url="ftp:///" + name,
                subtask_name=plate.get("job_name") or name[:-10], md5=plate["md5"],
                project_id="0", profile_id="0", task_id="0", subtask_id="0", bed_type="auto",
-               timelapse=False, bed_leveling=1 if printer["model"] == H2D else True, use_ams=bool(selected))
+               timelapse=False, bed_leveling=1 if printer["model"] in DUAL else True, use_ams=bool(selected))
     if selected:
         # Keep the older tray index and the explicit unit/slot pair in sync.
         by_id = {(s["unit"], s["slot"]): s for s in selected}

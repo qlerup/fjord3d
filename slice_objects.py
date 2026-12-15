@@ -33,12 +33,15 @@ def prepare(layout, count):
                          x=number("x", -1000, 1000), y=number("y", -1000, 1000),
                          scale=number("scale", 1, 1000, 100), rotation=number("rotation", -360, 360),
                          orient=item.get("orient") is True, params=params))
+        if item.get("source_model") is not None:
+            rows[-1]["source_model"] = number("source_model", 1, 32, integer=True)
+            rows[-1]["source_plate"] = number("source_plate", 1, 36, integer=True)
     if {r["filament"] for r in rows} != set(range(1, count+1)):
         raise ValueError("Tildel hvert filament mindst ét objekt.")
     return dict(manual=layout["manual"], objects=rows)
 
 
-def orient(mesh):
+def orientation(mesh):
     # Prefer broad contact patches and a low resulting height.
     normals, ids = np.unique(mesh.face_normals.round(5), axis=0, return_inverse=True)
     area = np.bincount(ids.ravel(), weights=mesh.area_faces)
@@ -48,16 +51,23 @@ def orient(mesh):
         touching = projection[mesh.faces].min(axis=1) >= projection.max() - .02
         return mesh.area_faces[touching].sum() / max(.001, np.ptp(projection))
     best = normals[max(candidates, key=score)]
-    mesh.apply_transform(trimesh.geometry.align_vectors(best / np.linalg.norm(best), [0, 0, -1]))
+    return trimesh.geometry.align_vectors(best / np.linalg.norm(best), [0, 0, -1])
 
 
-def assembly(layout, source, directory, bed):
+def orient(mesh):
+    mesh.apply_transform(orientation(mesh))
+
+
+def assembly(layout, source, directory, bed, bounds=None):
     if not bed:
         raise ValueError("Ukendt pladestørrelse.")
     manual = layout["manual"]
     boxes, objects = [], []
     for i, row in enumerate(layout["objects"]):
-        mesh = geometry.load(Path(row["path"]) if i else source)
+        if i and row.get("source_model"):
+            mesh = geometry.project_mesh(Path(row["path"]), plate=row["source_plate"], source_model=row["source_model"])
+        else:
+            mesh = geometry.load(Path(row["path"]) if i else source)
         if row["orient"]:
             orient(mesh)
         scale = row["scale"]
@@ -70,6 +80,8 @@ def assembly(layout, source, directory, bed):
             if any(np.all(lo < b) and np.all(hi > a) for a,b in boxes):
                 raise ValueError("Objekternes afgrænsninger overlapper.")
             boxes.append((lo, hi))
+            if bounds is not None:
+                bounds.append((lo, hi))
         path = directory / f"part-{i}.stl"
         mesh.export(path)
         obj = dict(path=str(path), count=1, filaments=[row["filament"]], print_params=row["params"])

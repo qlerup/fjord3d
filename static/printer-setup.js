@@ -95,7 +95,7 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
       el("lanGuide").textContent = `På skærmen på din ${model}`;
       el("lanFirmware").textContent = model.endsWith("H2D")
         ? "På H2D kan kontakten hedde Developer Mode (only for 3D printing). Begge valg ligger på LAN Only-siden. Rul ned, hvis du ikke ser dem."
-        : "På H3C varierer menuen med firmwaren. Se også under Settings → Network → LAN Only. Rul ned efter Developer Mode og Liveview. Hvis de mangler, så tjek printerens firmware og brug testen til at se, hvad den tillader.";
+        : "Menuen varierer med model og firmware. Se også under Settings → Network → LAN Only. Hvis Developer Mode eller Liveview mangler, så brug testen til at se, hvad printeren tillader. Kameraet er valgfrit.";
     }
     if (n === 4) {
       const {name, model, serial} = details();

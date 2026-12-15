@@ -147,3 +147,45 @@ body:has(.lan-modal[open],.lan-full[open]) {overflow:hidden}
   .lan-modal h2 {font-size:16px}
   #lanStep {display:none}
 }
+/* Installed spools and the read-only pre-slice review. */
+#spoolPanel[hidden],#spoolActions[hidden],#spoolPrinterRow[hidden],#manualAmsPlan[hidden] {display:none!important}
+#spoolPanel .slice-studio-card-title {flex-wrap:wrap}
+#spoolRefresh {margin-left:auto}
+#spoolPrinterRow,#spoolActions,#spoolActions label {display:grid; min-width:0; gap:7px; color:var(--quiet); font-size:13px}
+#spoolPrinterRow select,#spoolPanel select,#spoolMatch select {min-width:0; max-width:100%; width:100%; text-overflow:ellipsis}
+#spoolActions label {grid-template-columns:auto minmax(0,1fr); align-items:center}
+#spoolList {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr)); gap:7px;
+  max-height:310px; overflow-y:auto; padding:3px}
+.spool-button {display:grid; align-content:start; text-align:left; gap:3px; border:1px solid var(--border);
+  background:var(--panel); border-radius:10px; padding:9px; color:var(--text); font:inherit; font-size:12px;
+  overflow-wrap:anywhere; cursor:pointer; min-width:0}
+.spool-button:hover,.spool-button:focus-visible {border-color:var(--accent); background:color-mix(in srgb,var(--accent) 5%,var(--panel))}
+.spool-button small {font-size:11.5px; color:var(--quiet)}
+.spool-title,.match-bar,.match-name,.match-result {display:flex; align-items:center; flex-wrap:wrap; gap:5px 8px; min-width:0}
+.spool-title {font-size:14px; font-weight:680; margin-bottom:2px}
+.spool-button.chosen {border-color:color-mix(in srgb,var(--accent) 75%,var(--border))}
+.spool-badge {margin-left:auto; background:var(--text); color:var(--panel); font-size:11px;
+  line-height:1.55; padding:0 6px; border-radius:5px}
+.spool-dot {display:inline-block; width:19px; height:19px; flex:none; border-radius:50%; box-shadow:inset 0 0 0 1px #23293842,0 1px 3px #20293621; background:#ddd}
+#spoolMachine {font-size:12px; color:var(--quiet); overflow-wrap:anywhere}
+#spoolMatch header>div {min-width:0}
+#spoolMatch footer {gap:8px}
+.match-bar {justify-content:space-between;font-size:13px}
+#spoolMatches {display:grid; gap:12px}
+#spoolMatches .match-row {border:1px solid var(--border); border-radius:11px; gap:9px; padding:12px; overflow-wrap:anywhere}
+.match-name {font-size:14px; color:var(--text)}
+.match-name span {margin-left:auto; color:var(--quiet); font-size:12px}
+.match-result {font-size:12px}
+.match-result .spool-dot {width:14px; height:14px}
+.match-row.confirmed b {color:var(--ok)}
+.match-row.check b {color:#b25c00}
+.match-row.missing small,.match-row.missing b,#spoolStatus.error,#spoolFeedback.error {color:var(--danger)}
+#spoolMatches select {font-size:14px; height:42px}
+#spoolOffline {margin-right:auto; font-size:13px}
+@media (max-width:560px) {
+  #spoolMatch footer {padding:10px 12px 12px; display:grid; grid-template-columns:auto minmax(0,1fr)}
+  #spoolMatch #spoolApply {grid-column:1/-1; grid-row:1; white-space:normal; min-height:40px}
+  #spoolMatch #spoolOffline {margin:0;min-width:0;white-space:normal}
+  #spoolMatches .match-row {padding:10px}
+  .match-bar {gap:7px}
+}

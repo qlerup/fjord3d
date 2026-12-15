@@ -37,14 +37,17 @@ def simulate(p, command=None):
             assert command["command"] in ("pause","resume","ledctrl","stop")
         return dict(accepted=True)
     rack = p["model"].endswith("H3C")
-    unit = 32 if rack else 0
     tools = [dict(id=i+(16 if rack else 0), type="HH00-0.6" if i and rack else "HS00-0.4",
-                  snow=(unit << 8)+i, temp=205+i, bind_ams=[unit]) for i in [0,1]]
+                  snow=(32 << 8)+i if rack else i<<8, temp=205+i, bind_ams=[32 if rack else i]) for i in [0,1]]
+    def tray(n, color):
+        return dict(id=n,tray_type="PLA",tray_info_idx="GFA00",tray_color=color+"FF",remain=74)
+    units = ([dict(id=32,humidity_raw=28,info="6",tray=[tray(0,"000000"),tray(1,"000000")])] if rack else [
+        dict(id=0,humidity_raw=28,info="1",tray=[tray(0,"1177AA"),tray(1,"FFFFFF")]),
+        dict(id=1,humidity_raw=26,info="101",tray=[tray(0,"EE5522")])])
     data = dict(gcode_state="IDLE" if p["serial"]=="READYTEST" else "RUNNING",
                 print_error=0,mc_percent=32,subtask_name="Testjob",layer_num=5,total_layer_num=9,
                 lights_report=[dict(node="chamber_light",mode="off")],cali_version=1,
-                device=dict(nozzle=dict(info=tools)), ams=dict(ams=[dict(id=unit,humidity_raw=28,
-                info="6" if rack else "1",tray=[dict(id=i,tray_type="PLA",tray_color="000000FF") for i in [0,1]])]))
+                device=dict(nozzle=dict(info=tools)), ams=dict(ams=units))
     return bambu_report.status(data,p["model"])
 def frames(p, seconds=48):
     if p["serial"]=="READYTEST":
@@ -300,6 +303,121 @@ def check_app_icons(page):
         assert icon["sizes"] == f"{size[0]}x{size[1]}"
 
 
+def slice_plate(page, match=False):
+    connected = bool(page.input_value("#spoolPrinter"))
+    page.click("#sliceModalStartBtn")
+    if connected or match:
+        page.wait_for_selector("#spoolMatches select")
+        if match:
+            expect(page.locator("#spoolMatches select")).to_have_count(2)
+            page.click("#spoolApply")
+        else:
+            page.click("#spoolOffline")
+
+
+def check_painted_project(page):
+    """Use actual touch-sized controls and let Studio slice the reopened 3MF."""
+    # A large flat region spans two volumes with a shared edge. Stop at
+    # the volume boundary and at a painted face, even with a 180° limit.
+    page.evaluate("""async () => {
+        const T = await import("/static/vendor/three/build/three.module.min.js");
+        const mesh = new T.Mesh(new T.PlaneGeometry(100, 100, 100, 100).toNonIndexed());
+        const part = {structure:[{ranges:[[0,0,10000],[1,10000,10000]]}]};
+        const ray = {intersectObject:()=>[{faceIndex:0}]};
+        const paint = {5000:3}, settings = {mode:"smart", choice:2, angle:180, protect:true};
+        window.slicePaint.apply(T, mesh, part, paint, ray, settings);
+        if (Object.keys(paint).length!==10000 || paint[5000]!==3 || paint[10000])
+            throw Error("Smart fill crossed the volume or color boundary");
+        window.slicePaint.apply(T, mesh, part, paint, ray, {...settings,protect:false,choice:1});
+        if (Object.keys(paint).length) throw Error("Smart fill stopped with protection disabled");
+        mesh.geometry.dispose();
+        mesh.material.dispose();
+    }""")
+    page.set_viewport_size(dict(width=390, height=844))
+    page.click('.quick-slice[data-file-id="1"]')
+    page.wait_for_selector("#sliceModalStartBtn:enabled")
+    page.select_option("#slicePrinterSelect", label="Bambu Lab H2D")
+    page.click('[data-spool="0/0"]')
+    page.select_option("#spoolTarget", "add")
+    page.click('[data-spool="1/0"]')
+    page.wait_for_selector("#slicePreviewCanvas:not([aria-busy])")
+    page.click("#sliceToolMoveBtn")
+    page.fill("#geoX", "24")
+    page.click("#sliceToolPaintBtn")
+    page.select_option("#paintMode", "smart")
+    page.locator("#paintAngle").fill("25")
+    page.click("#slicePreviewCanvas")
+    expect(page.locator("#paintCount")).to_have_text("2 malede trekanter")
+    page.click("#paintBack")
+    page.locator("#paintAngle").fill("100")
+    page.click("#slicePreviewCanvas")
+    expect(page.locator("#paintCount")).to_have_text("12 malede trekanter")
+    page.click("#paintBack")
+    page.select_option("#paintMode", "brush")
+    page.click("#slicePreviewCanvas")
+    expect(page.locator("#paintBack")).to_be_enabled()
+    page.click("#paintBack")
+    page.click("#paintForward")
+    page.click("#sliceSaveProject")
+    page.fill("#saveProjectName", "Min første model")
+    with page.expect_response("**/api/slice/projects") as saved:
+        page.click("#saveProjectConfirm")
+    assert saved.value.status == 201, saved.value.text()
+    item = saved.value.json()["item"]
+    assert item["filename"].endswith(".3mf") and not item["filename"].endswith(".gcode.3mf")
+    plate, = saved.value.request.post_data_json["plates"]
+    assert [row["color"].upper() for row in plate["rows"]] == ["#1177AA", "#EE5522"]
+    paint = plate["models"][0]["paint"]
+    assert any(isinstance(v, str) and len(v) > 4 for v in paint.values())
+    expect(page.locator("#saveProjectDownload")).to_be_visible()
+    import io
+    import zipfile
+    saved_file = page.request.get(urljoin(page.url, item["download_url"]))
+    with zipfile.ZipFile(io.BytesIO(saved_file.body())) as archive:
+        assert all(plate["rows"][0]["source"]["serial"].encode() not in archive.read(n) for n in archive.namelist())
+    page.click("#saveProjectDone")
+    page.click("#sliceModalCloseBtn")
+    fid = item["id"]
+    page.locator(f'[data-file-id="{fid}"][data-action="open-info"]').click()
+    page.click("#fileInfoSliceBtn")
+    page.wait_for_selector("#sliceSaveProject:enabled")
+    expect(page.locator("#geoX")).to_have_value("24")
+    with page.expect_response("**/api/slice/lan/filaments") as inventory:
+        page.click("#sliceModalStartBtn")
+    assert inventory.value.ok
+    pickers = page.locator("#spoolMatches select")
+    expect(pickers).to_have_count(2)
+    expect(page.locator("#spoolMatches .confirmed .match-result b")).to_have_text(["Valgt spole", "Valgt spole"])
+    assert_fit(page, ["#spoolMatch", "#spoolMatches"])
+    expect(pickers.first.locator("option:checked")).to_contain_text("Auto · A1")
+    expect(pickers.last.locator("option:checked")).to_contain_text("Auto · B1")
+    pickers.first.select_option("1/0@1")
+    expect(pickers.last.locator("option:checked")).not_to_contain_text("B1")
+    pickers.first.select_option("")
+    endpoint = f"**/api/files/{fid}/slice"
+    # Swap a spool between user approval and enqueue. The dialog must re-open.
+    page.route(endpoint, lambda r:r.fulfill(status=409,json=dict(ok=False, error="Testskift", resync=True)),times=1)
+    with page.expect_response("**/api/slice/lan/filaments"):
+        page.click("#spoolApply")
+    expect(page.locator("#spoolMachine")).to_contain_text("Testskift")
+    with page.expect_response(endpoint) as result:
+        page.click("#spoolApply")
+    assert result.value.ok, result.value.text()
+    body = result.value.request.post_data_json
+    assert body["plate"]["paint"] == paint and body["source_model"] == 1
+    assert body["geometry"]["x"] == 24 and body["plate"]["extruders"] == [2, 1]
+    assert body["filament_match"]["choices"] == [dict(key="0/0", position=0), dict(key="1/0", position=1)]
+    expect(page.locator("#sliceModalStatus")).to_contain_text("Slicing færdig", timeout=60000)
+    base = urljoin(page.url, "/").rstrip("/")
+    output = page.request.get(f"{base}/api/files/{fid}/slice-result").json()["item"]
+    review = page.request.post(base+"/api/slice/lan/plan",
+        data=dict(serial=body["filament_match"]["serial"], file_id=output["id"]),
+        headers={"Origin":base,"X-Fjord3D-LAN":"1"}).json()
+    assert review.get("matched") and not review["changed"], review.get("error")
+    assert review["choices"] == [[0, 0], [1, 0]]
+    print("Paint, smart fill, saved 3MF, fresh AMS review and reversed H2D routing OK")
+
+
 def check_ring(page):
     """Render a real Studio annulus and check the image as well as the GPU data."""
     import io
@@ -315,7 +433,7 @@ def check_ring(page):
     page.select_option("#sliceFilamentProfileSelect","Bambu PLA Basic @BBL H3C")
     page.fill("#plateFirstColor input","#00ae42")
     with page.expect_response(lambda r:r.url.endswith("/slice")) as job:
-        page.click("#sliceModalStartBtn")
+        slice_plate(page)
     assert job.value.ok,job.value.text()
     expect(page.locator("#sliceModalStatus")).to_contain_text("Slicing færdig",timeout=60000)
     page.evaluate("""() => {
@@ -564,7 +682,7 @@ def check_stage(page, touch=False, run_slice=True):
         cdp.detach()
     if run_slice:
         with page.expect_response(lambda r:r.url.endswith("/slice")) as req:
-            page.click("#sliceModalStartBtn")
+            slice_plate(page)
         assert req.value.ok,req.value.text()
         payload=req.value.request.post_data_json
         assert payload["source_plate"]==2
@@ -608,7 +726,7 @@ def check_workspace(page):
     page.click('[data-workspace="setup"]')
     expect(page.locator("#diameter-solid_infill_filament")).to_have_value("0.2")
     with page.expect_response(lambda r:r.url.endswith("/slice")) as req:
-        page.click("#sliceModalStartBtn")
+        slice_plate(page)
     assert req.value.ok, req.value.text()
     parts = req.value.request.post_data_json["parts"]
     assert len(parts)==2 and parts[0]["file_id"]==parts[1]["file_id"]
@@ -1028,7 +1146,10 @@ def verify(url, login):
         expect(page.locator("#paintCount")).to_contain_text("2 malede")
         requests.clear()
         with page.expect_response(lambda r: r.url.endswith("/slice")) as result:
-            page.click("#sliceModalStartBtn")
+            slice_plate(page, match=True)
+        picked = result.value.request.post_data_json["filament_match"]
+        assert picked["serial"] == "READYTEST"
+        assert picked["choices"] == [dict(key="32/0",position=16),dict(key="32/1",position=17)]
         assert result.value.ok, result.value.text()
         expect(page.locator("#sliceModalStatus")).to_contain_text("Slicing færdig", timeout=45000)
         assert not any(req.path in {"/api/files", "/api/files/search", "/api/slice/status"} for req in requests)
@@ -1046,6 +1167,8 @@ def verify(url, login):
         page.set_viewport_size(dict(width=320,height=660))
         assert_fit(page,["#lanPrint","#lanMapping","#lanPrint footer"])
         choices = page.locator("#lanMapping select")
+        expect(choices.first).to_have_value("32,0")
+        expect(choices.last).to_have_value("32,1")
         choices.first.select_option("32,0")
         choices.last.select_option("32,1")
         expect(page.locator("#lanSend")).to_be_disabled()
@@ -1106,7 +1229,7 @@ def verify(url, login):
         expect(rack.first).to_have_value("0.6")
         expect(page.locator('[data-filament-flow="2"]')).to_have_value("high_flow")
         with page.expect_response(lambda r: r.url.endswith("/slice")) as second:
-            page.click("#sliceModalStartBtn")
+            slice_plate(page)
         assert second.value.ok, second.value.text()
         assert second.value.request.post_data_json["source_plate"] == 2
         expect(page.locator("#sliceModalStatus")).to_contain_text("Slicing færdig", timeout=45000)
@@ -1118,6 +1241,8 @@ def verify(url, login):
             check_stage(page,touch,run_slice=touch)
         page.click("#sliceModalCloseBtn")
         check_ring(page)
+        page.click("#sliceModalCloseBtn")
+        check_painted_project(page)
         assert not errors, errors
         browser.close()
 

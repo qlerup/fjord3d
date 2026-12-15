@@ -193,6 +193,23 @@ window.createSliceStage = function ({
       scene.add(group);
       Object.assign(record,{mesh,group,mat,placedAt:mat.origin.clone()});
       mesh.userData.partId = part.id;
+      part.faceCount=geometry.attributes.position.count/3;
+      if (part.geometry.edits?.length) {
+        const ranges=part.structure?.flatMap(o=>o.ranges || []) || [];
+        record.base=geometry.attributes.position.clone();
+        record.normals=geometry.attributes.normal.clone();
+        for (const {part:index,matrix} of part.geometry.edits) {
+          const range=ranges.find(r=>r[0]===index);
+          if (!range) throw Error("Projektet henviser til en ukendt del.");
+          applyPartVertices(record,range[1],range[2],M().set(...matrix,0,0,0,1));
+        }
+        geometry.computeBoundingBox();
+        geometry.computeBoundingSphere();
+      }
+      if (plate.setup?.mode==="paint" && part.paint) {
+        const colors=[plate.setup.primary,...plate.setup.extras].map(r=>r.color);
+        window.slicePaint.display(T,mesh,part.paint,colors);
+      }
       place(record,part.geometry,part.rotation);
       return record;
     }).catch(error => {
@@ -216,10 +233,9 @@ window.createSliceStage = function ({
       place(record,part.geometry,part.rotation);
     }
   }
-  function setColor(color) {
+  function colorModels(each) {
     for (const record of models.values()) {
-      if (record.mesh && record.plate === currentPlate && record !== focus())
-        record.mesh.material.color.copy(color);
+      if (record.mesh && record.plate===currentPlate) each(record.mesh,record.part);
     }
   }
 
@@ -231,7 +247,9 @@ window.createSliceStage = function ({
     if (width < 2 || height < 2) return;
     follow = which;
     const boundary = new T.Box3();
-    for (const [plate,mat] of mats) {
+    const model=which==="model" && focus()?.mesh;
+    if (model) boundary.union(bounds(focus(),sub?.ranges));
+    else for (const [plate,mat] of mats) {
       if (which === "plate" && plate !== active) continue;
       const half = V(mat.width/2+6,mat.depth/2+6,0);
       boundary.expandByPoint(mat.origin.clone().sub(half));
@@ -243,12 +261,14 @@ window.createSliceStage = function ({
     }
     if (boundary.isEmpty()) return;
     const target = boundary.getCenter(V());
-    target.z *= .45;
+    if (!model) target.z *= .45;
     const dir = (direction === "above" ? V(0,-.0001,1) :
       which === "all" && mats.size>1 ? V(.16,-1,1.32) : V(.45,-1,1.3)).normalize();
     const right = V().crossVectors(camera.up,dir).normalize();
     const up = V().crossVectors(dir,right);
-    const top = Math.min(height*.27, width < 720 ? 50 : 126);
+    const top = model ? Math.min(height*.4,Math.max(0,
+      document.getElementById("paintPanel").getBoundingClientRect().bottom-canvas.getBoundingClientRect().top+12))
+      : Math.min(height*.27, width < 720 ? 50 : 126);
     const bottom = Math.min(38,height*.1);
     const fy = Math.tan(rad(camera.fov)/2), fx = camera.aspect*fy;
     let dist = 1;
@@ -261,7 +281,7 @@ window.createSliceStage = function ({
     controls.minDistance = 2;
     controls.maxDistance = Math.max(10000,dist*4);
     camera.far = Math.max(50000,dist*10);
-    if (mats.size > 1) camera.setViewOffset(width,height,0,-(top-bottom)/2,width,height);
+    if (model || mats.size > 1) camera.setViewOffset(width,height,0,-(top-bottom)/2,width,height);
     else camera.clearViewOffset();
     camera.updateProjectionMatrix();
     controls.target.copy(target);
@@ -315,6 +335,21 @@ window.createSliceStage = function ({
     fields(sub.geometry, sub.rotation);
     selectBounds();
   }
+  function applyPartVertices(record, start, count, transform) {
+    const {mesh}=record;
+    const {position,normal}=mesh.geometry.attributes;
+    const flipped=transform.determinant()<0;
+    const v=V(),n=new T.Matrix3().getNormalMatrix(transform);
+    const mirrored=mesh.userData.mirrored ||= new Uint8Array(position.count/3);
+    mirrored.fill(Number(flipped),start,start+count);
+    for (let i=start*3;i<(start+count)*3;i++) {
+      const source=flipped ? i+2-2*(i%3) : i;
+      v.fromBufferAttribute(record.base,source).applyMatrix4(transform);
+      position.setXYZ(i,v.x,v.y,v.z);
+      v.fromBufferAttribute(record.normals,source).applyNormalMatrix(n);
+      normal.setXYZ(i,v.x,v.y,v.z);
+    }
+  }
   function transformFragment(record, g, r) {
     const {part,mesh} = record, geo = mesh.geometry;
     const pos = geo.attributes.position, normal = geo.attributes.normal;
@@ -353,20 +388,11 @@ window.createSliceStage = function ({
       if (key !== sub.key && pose.ranges.some(([i])=>sub.indices.has(i))) record.poses.delete(key);
     }
     record.poses.set(sub.key,sub);
-    const v = V(), n = new T.Matrix3();
     for (const [index,start,count] of ranges) {
       const before = initial.get(index);
       const transform = before ? local.clone().multiply(M().set(...before,0,0,0,1)) : local;
-      const flipped = transform.determinant()<0;
-      n.getNormalMatrix(transform);
       edits.set(index,transform.clone().transpose().toArray().slice(0,12));
-      for (let i=start*3;i<(start+count)*3;i++) {
-        const source = flipped ? i+2-2*(i%3) : i;
-        v.fromBufferAttribute(record.base,source).applyMatrix4(transform);
-        pos.setXYZ(i,v.x,v.y,v.z);
-        v.fromBufferAttribute(record.normals,source).applyNormalMatrix(n);
-        normal.setXYZ(i,v.x,v.y,v.z);
-      }
+      applyPartVertices(record, start, count, transform);
     }
     part.geometry.edits = Array.from(edits, ([part,matrix])=>({part,matrix}));
     pos.needsUpdate = normal.needsUpdate = true;
@@ -629,6 +655,6 @@ window.createSliceStage = function ({
     selectBox.dispose();
     p.modelGroup = null;
   }
-  return {layout,load,activate,arrangement,positionParts,setColor,complete,fit,resized,draw,apply,
-    selectFragment,selectBounds,destroy,bounds:()=>bounds(),get fragment(){return sub?.key || null;}};
+  return {layout,load,activate,arrangement,positionParts,colorModels,complete,fit,resized,draw,apply,
+    selectFragment,selectBounds,destroy,bounds:()=>bounds(),get fragment(){return sub?.key || null;},get ranges(){return sub?.ranges;}};
 };

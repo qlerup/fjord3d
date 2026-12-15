@@ -137,3 +137,29 @@ def test_inherited_bed_size_and_limits(tmp_path, monkeypatch):
     assert materials.machine_settings(path, app._read_profile_json_payload)["extruder_max_nozzle_count"] == ["9"]
     (folder / "Default.json").write_text(json.dumps({"inherits": name}))
     assert "printable_area" not in materials.machine_settings(path, app._read_profile_json_payload)
+
+
+@pytest.mark.parametrize("model,limits,ext,heads,groups,counts", [
+    ("H2D", [1,1], [2,1], None, [1,0], "1,1"),
+    ("H2D", [1,1], [2,2,1], None, [1,1,0], "1,1"),
+    ("H2D", [1,1], [1,1], None, [0,0], "1,1"),
+    ("H2C", [1,6], [2,2,1,2], [19,17,1,19], [1,2,0,1], "1,2"),
+])
+def test_ams_order_is_independent_of_model_colors(model, limits, ext, heads, groups, counts):
+    name = "Bambu Lab " + model
+    machines = {"M": dict(model=name, limits=limits, diameter="0.4", processes=["P"], filaments=["PLA"])}
+    rows = [dict(diameter="0.4", profile="PLA", color="#ffaa00") for _ in ext]
+    request = dict(rows=rows, extruders=ext, hotends=heads, paint={"0": 2})
+    def route():
+        plan = materials.prepare(request, "M", machines, "PLA", "P", {})
+        return materials.routing(plan, {"extruder_max_nozzle_count":limits})
+    args, actual, used = route()
+    assert actual == groups and used == ext
+    assert "--extruder-nozzle-count="+counts in args
+    if heads:
+        request["hotends"][0] = 1
+        with pytest.raises(ValueError):
+            route()
+    request["extruders"] = [True]*len(ext)
+    with pytest.raises(ValueError):
+        route()

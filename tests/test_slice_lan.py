@@ -17,6 +17,7 @@ import pytest
 import bambu_lan as lan
 import bambu_report as report
 import printer_api as api
+import printer_filaments as spools
 import printer_store as store
 
 SERIAL = "TESTDEVICE012"
@@ -66,7 +67,7 @@ def service(tmp_path, monkeypatch):
         CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
         CREATE TABLE lan_printers (serial TEXT PRIMARY KEY, model, config);
         CREATE TABLE files (id INTEGER PRIMARY KEY, filename);
-        CREATE TABLE slice_artifacts (file_id, sha256);
+        CREATE TABLE slice_artifacts (file_id INTEGER PRIMARY KEY, sha256);
         CREATE TABLE bambu_calibrations (id INTEGER PRIMARY KEY, owner, printer, side, diameter,
             recorded, readings, UNIQUE (owner, printer, side, diameter));
         INSERT INTO bambu_calibrations VALUES (1,1,'Værksted','left','0.4',1,'[{"value":0.012}]');
@@ -143,7 +144,7 @@ def pair(c, **changes):
 
 
 def test_only_authenticated_same_origin_admin(service):
-    for route in ("test", "camera", "status", "control", "print", "calibrations"):
+    for route in ("test", "camera", "status", "control", "print", "calibrations", "filaments"):
         path = PREFIX + route
         assert client(service, 0).post(path, json={}, headers=HEAD).status_code == 401
         assert client(service, 3).post(path, json={}, headers=HEAD).status_code == 403
@@ -212,7 +213,7 @@ def test_restart_isolation_and_camera(service):
 
 
 def test_both_heads_and_nonsequential_hotends():
-    for model in report.MODELS:
+    for model in (report.H2D, report.H3C):
         s = report.status(simulated(model), model)
         assert s["bed"] == 55 and s["chamber"] == 35 and s["minutes"] == 130
         assert s["units"][0]["humidity"] == 27 and s["slots"][0]["color"] == "#010203"
@@ -309,7 +310,7 @@ def artifact(service, model):
     return path
 
 
-@pytest.mark.parametrize("model", report.MODELS)
+@pytest.mark.parametrize("model", (report.H2D, report.H3C))
 def test_one_shot_print_permissions_integrity_and_progress(service, model):
     c, other = client(service), client(service, 2)
     pair(c, model=model)
@@ -526,3 +527,137 @@ def test_filament_names_only_decorate_unambiguous_ids(service, tmp_path, monkeyp
         assert client(service).get(PREFIX+"history").json["filaments"] == {"TEST1": "PLA"}
     finally:
         report.stock_names.cache_clear()
+
+
+@pytest.mark.parametrize("model", report.MODELS)
+def test_inventory_uses_physical_feed_and_model(model):
+    serial, alias, *_ = report.DEVICES[model]
+    serial += "TESTABCD"
+    report.verify_model(serial, model)
+    tray = dict(id=1, tray_type="PLA", tray_info_idx="GFA00", tray_color="02aa55ff", remain=23)
+    uid = 0
+    data = dict(printer_model=alias)
+    if model in report.DIRECT:
+        uid = 32
+        # The mounted tool is not in its rack but keeps its own address.
+        data.update(device=dict(nozzle=dict(info=[
+            dict(id=0, addr_id=3, type="HS00-0.4", snow=(uid << 8)+1, bind_ams=[uid])])))
+        pos, kind, side = 19, "6", ""
+    elif model in report.DUAL:
+        data.update(device=dict(nozzle=dict(info=[dict(id=1, type="HS00-0.4", bind_ams=[0]),
+                                                  dict(id=0, type="HS00-0.4", bind_ams=[1])])))
+        pos, kind, side = 1, "101", "left"
+    else:
+        data.update(nozzle_diameter="0.4", vt_tray=dict(tray, id=255))
+        pos, kind, side = 0, "1", ""
+    data.update(ams=dict(ams=[dict(id=uid, info=kind, tray=[tray])]))
+    printer = dict(serial=serial, model=model)
+    live = report.status(data, model)
+    inventory = spools.inventory(printer, live)
+    first = inventory["spools"][0]
+    assert first["key"] == f"{uid}/1" and first["color"] == "#02AA55"
+    assert first["remaining"] == 23 and first["code"] == "GFA00"
+    path, = first["paths"]
+    assert path["position"] == pos and path["side"] == side
+    if model not in (*report.DUAL, *report.DIRECT):
+        assert inventory["spools"][1]["key"] == "255/0"
+    choice = dict(key=first["key"], position=pos)
+    submitted = dict(revision=inventory["revision"], serial=serial, choices=[choice])
+    row = dict(material="PLA", color="#02aa55", diameter="0.4", flow="standard", side=side, slot=4)
+    tray["remain"] = 20
+    approved = spools.verify_match(printer, report.status(data, model), submitted, [row], model)
+    assert approved[0]["tool"]["position"] == pos
+    with pytest.raises(ValueError):
+        spools.verify_match(printer, live, dict(submitted, choices=[choice, choice]), [row, row], model)
+    for wrong in (dict(material="ABS"), dict(color="#010203"), dict(diameter="0.6"), dict(side="right")):
+        with pytest.raises(ValueError):
+            spools.verify_match(printer, live, submitted, [{**row, **wrong}], model)
+    tray["tray_color"] = "FEFEFEFF"
+    with pytest.raises(spools.Changed):
+        spools.verify_match(printer, report.status(data, model), submitted, [row], model)
+
+
+def test_h2c_physical_nozzles_also_follow_the_ams():
+    raw = simulated(report.H2C)
+    raw["device"]["nozzle"]["info"] = [
+        dict(id=1, type="HS00-0.4", bind_ams=[0]),
+        dict(id=17, type="HS00-0.4", bind_ams=[1], snow=0x100),
+        dict(id=19, type="HS00-0.4", bind_ams=[1], snow=0x101)]
+    raw["ams"]["ams"].append(dict(id=1, info="1", tray=[
+        dict(id=i, tray_type="PLA", tray_color="123456FF") for i in [0, 1, 2]]))
+    live = report.status(raw, report.H2C)
+    printer = dict(serial=SERIAL, model=report.H2C)
+    stock = spools.inventory(printer, live)
+    assert [[t["position"] for t in s["paths"]] for s in stock["spools"]] == [[1], [17], [19], [17, 19]]
+    choices = [dict(key="1/1", position=19), dict(key="0/1", position=1), dict(key="1/0", position=17)]
+    submitted = dict(serial=SERIAL, revision=stock["revision"], choices=choices)
+    right = dict(material="PLA", color="#123456", diameter="0.4", flow="standard", side="right", extruder=2)
+    rows = [dict(right, hotend=19), dict(right, hotend=1, extruder=1, side="left", color="#010203"),
+            dict(right, hotend=17)]
+    matched = spools.verify_match(printer, live, submitted, rows, report.H2C)
+    tools = [m["tool"]["position"] for m in matched]
+    assert tools == [19, 1, 17]
+    plate = dict(model=report.H2C, preferred=tools, materials=[dict(r, flow="Standard") for r in rows])
+    lan.check_hardware(plate, live)
+    assert plate["nozzle_mapping"] == [19, 1, 17]
+    rows[0]["hotend"] = 17
+    with pytest.raises(ValueError):
+        spools.verify_match(printer, live, submitted, rows, report.H2C)
+    raw["device"]["nozzle"]["info"][1]["snow"] = 0x101
+    conflict = spools.inventory(printer, report.status(raw, report.H2C))
+    assert conflict["spools"][2]["paths"] == [] and conflict["revision"] != stock["revision"]
+
+
+def test_pre_slice_refresh_and_persisted_choices_are_private(service):
+    c = client(service)
+    pair(c)
+    assert not call(client(service, 2), "filaments")["ok"]
+    assert not call(client(service, 3), "filaments")["ok"]
+    inventory = call(c, "filaments")
+    assert inventory["ok"] and inventory["spools"][0]["key"] == "0/1"
+    before = len(service.calls)
+    submitted = dict(serial=SERIAL, revision=inventory["revision"], choices=[dict(key="0/1", position=1)])
+    row = dict(material="PLA", color="#010203", diameter="0.4", flow="standard", side="left")
+    with closing(service.get_conn()) as db, service.app.test_request_context(method="POST", json={}, headers=HEAD):
+        assignment = api.check_assignment(db, 1, submitted, [row], report.H2D)
+        assert len(service.calls) == before + 1 and service.calls[-1] is None
+        with pytest.raises(spools.Changed):
+            api.check_assignment(db, 1, dict(submitted, revision="stale"), [row], report.H2D)
+        db.execute("INSERT INTO slice_artifacts VALUES(7,'abc')")
+        spools.save(db, 7, assignment)
+        db.commit()
+        assert spools.saved_choices(db, 7, 2, DETAILS) is None
+        assert spools.saved_choices(db, 7, 1, dict(DETAILS, serial=OTHER)) is None
+        saved = spools.saved_choices(db, 7, 1, DETAILS)
+        assert saved == assignment["choices"]
+        live = report.status(simulated(report.H2D), report.H2D)
+        plate = dict(materials=[dict(compatible=[[0, 1]])])
+        found = spools.restore(saved, DETAILS, live, plate, [None])
+        assert found["matched"] and not found["changed"] and found["choices"] == [[0, 1]]
+        live["slots"][0]["color"] = "#000000"
+        stale = spools.restore(saved, DETAILS, live, plate, [[0, 1]])
+        assert stale["changed"] and stale["choices"] == [None]
+    assert call(c, "forget", confirmed=True)["ok"]
+    with closing(service.get_conn()) as db:
+        assert spools.saved_choices(db, 7, 1, DETAILS) is None
+
+
+def test_project_slot_preferences_are_private_and_follow_the_pairing(service):
+    c = client(service)
+    pair(c)
+    file = dict(id=19, uploaded_at="stamp")
+    plain = dict(profile="PLA", color="#aabbcc")
+    hint = dict(profile="PLA", color="#AABBCC", position=1, key="1/2", serial=SERIAL)
+    plate = dict(rows=[dict(plain, source=hint), dict(plain, source=dict(hint, serial=OTHER))])
+    with closing(service.get_conn()) as db, db:
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("INSERT INTO files VALUES(19,'project.3mf')")
+        spools.save_project_spools(db, file, 1, [plate])
+        assert db.execute("SELECT count(*) FROM lan_project_spools").fetchone()[0] == 1
+        for owner, stamp in ((1,"stamp"), (2,"stamp"), (1,"replacement")):
+            restored = [dict(rows=[plain.copy(), plain.copy()])]
+            spools.load_project_spools(db, dict(file,uploaded_at=stamp), owner, restored)
+            assert restored[0]["rows"][0].get("source") == (hint if owner == 1 and stamp == "stamp" else None)
+            assert "source" not in restored[0]["rows"][1]
+        db.execute("DELETE FROM lan_connections WHERE owner=1 AND serial=?", (SERIAL,))
+        assert not db.execute("SELECT 1 FROM lan_project_spools").fetchone()

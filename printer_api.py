@@ -17,12 +17,13 @@ from flask_login import login_required, current_user
 
 import bambu_camera as camera
 import bambu_lan as lan
-from bambu_report import H2D, MODELS, stock_names, verify_model
+from bambu_report import DUAL, MODELS, stock_names, verify_model
+import printer_filaments as filaments
 import printer_store as store
 
 # Keep web threads available for controls even when two streams are open.
 _streams = threading.BoundedSemaphore(3)
-_ACTIONS = {"probe", "test", "pair", "discard", "forget", "retest", "status", "notify",
+_ACTIONS = {"probe", "test", "pair", "discard", "forget", "retest", "status", "notify", "filaments",
             "control", "camera", "calibrations", "save", "delete-history", "plan", "print", "progress"}
 
 
@@ -129,7 +130,7 @@ def setup(db, owner, serial, action, data):
     model = data.get("model")
     name = data.get("name")
     if model not in MODELS or not isinstance(name, str) or not name.isprintable() or not 1 <= len(name.strip()) <= 60:
-        raise ValueError("Vælg H2D eller H3C, og giv printeren et navn på højst 60 tegn.")
+        raise ValueError("Vælg en printermodel, og giv printeren et navn på højst 60 tegn.")
     verify_model(serial, model)
     if action == "probe":
         pins = lan.certificates(host)
@@ -190,7 +191,7 @@ def calibration(db, owner, config, action, data):
             if slot.get("k") is None:
                 continue
             pos = slot.get("position")
-            if pos is None and config["model"] == H2D:
+            if pos is None and config["model"] in DUAL:
                 pos = slot.get("extruder")
             candidates = [t for t in report.get("nozzles", []) if t["position"] == pos]
             row = dict(slot)
@@ -206,6 +207,22 @@ def calibration(db, owner, config, action, data):
         store.save_table(db, owner, config, rows, data.get("fingerprint"), report.get("cali_version"))
     return dict(source="table", rows=rows, fingerprint=store.fingerprint(rows),
                 tools=report.get("nozzles", []), version=report.get("cali_version"))
+
+
+def check_assignment(db, owner, data, materials, model):
+    if not isinstance(data, dict) or not re.fullmatch("[A-Z0-9]{8,32}", str(data.get("serial", ""))):
+        raise ValueError("Vælg en tilsluttet printer.")
+    if not same_origin():
+        raise ValueError("Genåbn Fjord3D via HTTPS, og kontrollér filamenterne igen.")
+    try:
+        printer = store.connection(db, owner, data["serial"])
+        if printer["model"] != model:
+            raise ValueError("Printerprofilen passer ikke til den tilsluttede printer.")
+        report = lan.exchange(printer)
+    except (InvalidToken, OSError, KeyError, TypeError, ValueError):
+        raise filaments.Changed("Kunne ikke kontrollere printeren. Synkronisér igen.") from None
+    result = filaments.verify_match(printer, report, data, materials, model)
+    return dict(owner=owner, serial=printer["serial"], choices=result)
 
 
 def job_state(report):
@@ -249,6 +266,9 @@ def printing(a, db, owner, config, data, action):
             raise ValueError("Printermodellen matcher ikke printfilen.")
         if action == "plan":
             report = lan.exchange(config)
+            saved = filaments.saved_choices(db, fid, owner, config)
+            if saved:
+                plate["preferred"] = [s["tool"]["position"] for s in saved]
             lan.resolve_groups(config, plate)
             lan.check_hardware(plate, report)
             title = re.sub(r"(?i)(?:\.gcode)?\.3mf$", "", row["filename"])
@@ -259,8 +279,8 @@ def printing(a, db, owner, config, data, action):
             token = store.issue(db, owner, serial, "plan", dict(
                 file_id=fid, filename=row["filename"], digest=row["sha256"], slots=report["slots"], plate=plate,
                 printer=store.fingerprint(config)))
-            return dict(status=report, plate=plate, filename=row["filename"], token=token,
-                        choices=lan.mapping(plate, report["slots"]))
+            suggestion = filaments.restore(saved, config, report, plate, lan.mapping(plate, report["slots"]))
+            return dict(status=report, plate=plate, filename=row["filename"], token=token, **suggestion)
         if (data.get("confirmed") is not True or data.get("empty") is not True or
                 data.get("bed") != plate["bed"] or "choices" not in data or data.get("md5") != plate["md5"]):
             raise ValueError("Bekræft den viste fil, den korrekte tomme plade og printstart.")
@@ -319,6 +339,7 @@ def route(a, db, owner, action, data):
             raise ValueError("Bekræft fjernelse af printeren.")
         with dispatching(db, serial):
             db.execute("DELETE FROM lan_connections WHERE owner=? AND serial=?", (owner, serial))
+            db.execute("DELETE FROM lan_slice_assignments WHERE owner=? AND serial=?", (owner, serial))
             db.execute("DELETE FROM lan_tickets WHERE owner=? AND serial=?", (owner, serial))
             db.commit()
             return {}
@@ -334,6 +355,8 @@ def route(a, db, owner, action, data):
         return dict(status=report, token=token)
     if action == "retest":
         return diagnostics(config)
+    if action == "filaments":
+        return filaments.inventory(config, lan.exchange(config))
     if action == "camera":
         return view(config)
     if action == "control":
@@ -346,6 +369,7 @@ def route(a, db, owner, action, data):
 
 
 def register(a):
+    a.app.jinja_env.globals["lan_models"] = MODELS
     @a.app.after_request
     def private_printer_data(response):
         if request.endpoint == "printer":

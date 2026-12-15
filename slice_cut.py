@@ -182,7 +182,7 @@ def run():
     if not isinstance(options, dict) or source.stat().st_size > 128 * 1024**2:
         raise CutError("Snit understøtter modeller på op til 128 MB.")
     if source.suffix.lower() == ".3mf":
-        mesh = geometry.project_mesh(source, plate=options.get("source_plate", 1))
+        mesh = geometry.project_mesh(source, plate=options.get("source_plate", 1), source_model=options.get("source_model"))
     else:
         mesh = geometry.load(source)
     parts = cut(mesh, options)

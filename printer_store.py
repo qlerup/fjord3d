@@ -42,6 +42,19 @@ def init(db):
             token TEXT NOT NULL, expires INTEGER NOT NULL, sent INTEGER NOT NULL, total INTEGER NOT NULL,
             PRIMARY KEY(owner, token)
         );
+        CREATE TABLE IF NOT EXISTS lan_slice_assignments (
+            file_id INTEGER PRIMARY KEY REFERENCES slice_artifacts(file_id) ON DELETE CASCADE,
+            owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            serial TEXT NOT NULL, choices TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS lan_project_spools (
+            file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+            stamp TEXT NOT NULL, owner INTEGER NOT NULL, serial TEXT NOT NULL,
+            plate INTEGER NOT NULL, filament INTEGER NOT NULL, profile TEXT NOT NULL, color TEXT NOT NULL,
+            address TEXT NOT NULL, position INTEGER NOT NULL,
+            PRIMARY KEY(file_id,plate,filament),
+            FOREIGN KEY(owner,serial) REFERENCES lan_connections(owner,serial) ON DELETE CASCADE
+        );
     """)
 
 

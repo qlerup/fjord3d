@@ -13,7 +13,23 @@ import re
 
 H2D = "Bambu Lab H2D"
 H3C = "Bambu Lab H3C"
-MODELS = (H2D, H3C)
+H2C = "Bambu Lab H2C"
+P3C = "Bambu Lab P3C"
+DUAL = (H2D, H2C, "Bambu Lab H2D Pro", "Bambu Lab X2D")
+DIRECT = {H3C: 9, P3C: 7}
+# Intersection of the pinned Studio printer registry and the slicer catalog.
+# These codes are device identities, never derived from an uploaded profile.
+DEVICES = {
+    H2D: ("094", "O1D"), H3C: ("32X", "N10"), H2C: ("31B", "O1C", "O1C2"),
+    "Bambu Lab H2D Pro": ("239", "O1E"), "Bambu Lab H2S": ("093", "O1S"),
+    P3C: ("331", "N11"), "Bambu Lab P2S": ("22E", "N7"),
+    "Bambu Lab P1P": ("01S", "C11"), "Bambu Lab P1S": ("01P", "C12"),
+    "Bambu Lab X2D": ("20P", "N6"), "Bambu Lab X1": ("00W", "3DPrinter-X1"),
+    "Bambu Lab X1 Carbon": ("00M", "3DPrinter-X1-Carbon", "X1C"),
+    "Bambu Lab X1E": ("03W", "C13"), "Bambu Lab A2L": ("26A", "N9"),
+    "Bambu Lab A1": ("039", "N2S"), "Bambu Lab A1 mini": ("030", "N1"),
+}
+MODELS = tuple(DEVICES)
 PRINTERS = Path("/opt/bambu-studio/appdir/resources/printers")
 FLOW = {"S": "Standard", "A": "Standard", "X": "Standard", "H": "High Flow", "E": "High Flow", "U": "TPU High Flow",
         "T": "TPU285", "B": "E3D High Flow"}
@@ -26,8 +42,9 @@ def studio_models():
     Only read the bundled device registry. A private profile must never
     change the transport's hardware checks.
     """
-    prefixes = {"094": H2D, "32X": H3C}
-    aliases = {"H2D": H2D, "O1D": H2D, "H3C": H3C, "N10": H3C}
+    prefixes = {spec[0]: name for name, spec in DEVICES.items()}
+    aliases = {code: name for name, spec in DEVICES.items()
+               for code in (name.removeprefix("Bambu Lab "), *spec[1:])}
     for path in PRINTERS.glob("*.json"):
         try:
             config = json.loads(path.read_bytes())["00.00.00.00"]
@@ -114,12 +131,20 @@ def dimensions(record):
 
 def side_label(model, pos, ext=None):
     if pos is not None and pos >= 16:
-        return f"Hotend {pos - 15}"
-    if model == H2D:
+        return ("Højre · " if model == H2C else "") + f"Hotend {pos - 15}"
+    if model in DUAL:
         return {0: "Højre", 1: "Venstre"}.get(pos if pos is not None else ext, "")
+    if model in MODELS and model not in DIRECT and pos == 0:
+        return "Dyse"
     if pos is not None:
         return f"Position {pos}"
     return ""
+
+
+def current_slot(value):
+    pair = index(value, 65535)
+    if pair is not None and pair & 255 != 255:
+        return [pair >> 8, pair & 255]
 
 
 def nozzles(device, model):
@@ -136,12 +161,11 @@ def nozzles(device, model):
             continue
         addr = index(row.get("addr_id"), 15)
         # A mounted SwapTek tool can change position while keeping its rack address.
-        key = 16 + addr if model == H3C and addr is not None else pos
+        key = 16 + addr if model in DIRECT and addr is not None else pos
         ext = pos if pos < 16 else next((i for i, e in extruders.items() if index(e.get("hnow")) == pos), None)
         diameter, flow = dimensions(row)
         binding = row.get("bind_ams")
-        snow = index(row.get("snow"), 65535)
-        bound = [snow >> 8, snow & 255] if snow is not None and snow & 255 != 255 else None
+        bound = current_slot(row.get("snow", extruders.get(ext, {}).get("snow")))
         temp = packed(row.get("temp"))
         if temp is None and ext is not None:
             temp = packed(extruders.get(ext, {}).get("temp"))
@@ -156,25 +180,39 @@ def nozzles(device, model):
             diameter, flow = dimensions(ext)
             result.append(dict(position=i, physical=i, extruder=i, label=side_label(model, i),
                                diameter=diameter, flow=flow, temperature=packed(ext.get("temp")),
-                               units=[], loaded=None))
+                               units=[], loaded=current_slot(ext.get("snow"))))
     return sorted(result, key=lambda n: n["position"])
+
+
+def spool_data(tray):
+    color = text(tray.get("tray_color")).upper().lstrip("#")[:6]
+    return dict(material=text(tray.get("tray_type"), 48),
+                color="#" + color if re.fullmatch("[0-9A-F]{6}", color) else "",
+                code=text(tray.get("tray_info_idx"), 48),
+                variant=text(tray.get("tray_sub_brands"), 64),
+                remaining=index(tray.get("remain"), 100))
 
 
 def status(data, model=""):
     device = obj(data.get("device"))
     tools = nozzles(device, model)
+    if model in MODELS and model not in DUAL and model not in DIRECT:
+        # Older single-nozzle printers report the diameter at the top level.
+        diameter, flow = dimensions(data)
+        if not tools and diameter:
+            tools = [dict(position=0, physical=0, extruder=0, label="Dyse", diameter=diameter,
+                          flow=flow, units=[], loaded=None, temperature=num(data.get("nozzle_temper"), -40, 600))]
+        elif len(tools) == 1 and not tools[0]["diameter"]:
+            tools[0]["diameter"] = diameter
     external = []
     virtual = items(data.get("vir_slot"))
     if not virtual and obj(data.get("vt_tray")):
         virtual = [dict(data["vt_tray"], id=255)]
     for tray in virtual:
         uid = index(tray.get("id"), 255)
-        if uid is None or uid < (247 if model == H3C else 254):
+        if uid is None or uid < 256 - DIRECT.get(model, 2 if model in DUAL else 1):
             continue
-        color = text(tray.get("tray_color")).upper().lstrip("#")[:6]
-        external.append(dict(id=uid, material=text(tray.get("tray_type"), 48),
-                             color="#" + color if re.fullmatch("[0-9A-F]{6}", color) else "",
-                             code=text(tray.get("tray_info_idx"), 48)))
+        external.append(dict(id=uid, **spool_data(tray)))
     ams = obj(data.get("ams"))
     slots, units = [], []
     bits = bitmask(ams.get("tray_exist_bits"))
@@ -195,7 +233,6 @@ def status(data, model=""):
             material = text(tray.get("tray_type"), 48)
             if slot is None or not material:
                 continue
-            color = text(tray.get("tray_color")).upper().lstrip("#")[:6]
             # Studio DevFilaSystem::GetTrayIndexMap and DevAms::GetTrayId.
             # The presence bit and the command's tray number differ on AMS HT.
             if unit_type in (6, 7):
@@ -215,18 +252,23 @@ def status(data, model=""):
             # An explicit feed from the printer overrides the standard 3H/3P
             # direct-rack routes. Ordinary AMS units can have different bindings.
             paths = [t for t in tools if t.get("loaded") == [uid, slot]]
-            if not paths and model == H3C:
+            conflict = len(paths) > 1
+            if not paths and model in DIRECT:
                 if unit_type in (6, 7):
                     paths = [t for t in tools if t["position"] == 16 + slot and not t["loaded"]
                              and not (unit_type == 6 and t["flow"] == "TPU285")]
                 else:
                     paths = [t for t in tools if uid in t["units"]]
+            if not paths and model in DUAL:
+                # The unit binding can be missing on older firmware. Retain
+                # all candidates on the assigned side for a Vortek rack.
+                paths = [t for t in tools if uid in t["units"] and
+                         (extruder is None or extruder == int(t["position"] == 1))]
             bound = paths[0] if len(paths) == 1 else None
-            slots.append(dict(unit=uid, slot=slot, material=material, tray=global_id,
+            slots.append(dict(unit=uid, slot=slot, tray=global_id, **spool_data(tray),
                               position=bound["position"] if bound else None, tool=bound["label"] if bound else "",
-                              extruder=extruder,
-                              color="#" + color if re.fullmatch("[0-9A-F]{6}", color) else "",
-                              code=text(tray.get("tray_info_idx"), 48), k=num(tray.get("k"), high=10),
+                              extruder=extruder, conflict=conflict,
+                              k=num(tray.get("k"), high=10),
                               cali=index(tray.get("cali_idx"), 65535)))
     lights = {n.get("node"): n.get("mode") for n in items(data.get("lights_report"))
               if n.get("node") in ("chamber_light", "chamber_light2") and n.get("mode") in ("on", "off")}
@@ -257,6 +299,7 @@ def status(data, model=""):
                 error=index(data.get("print_error", 0), 0xffffffff), hms=hms, lights=lights,
                 bed_id=text(obj(device.get("plate")).get("cur_id"), 32),
                 bed_type=text(data.get("bed_type") or obj(device.get("plate")).get("type"), 64),
+                replacement=index(obj(device.get("nozzle")).get("tar_id"), 31),
                 external=external, units=sorted(units, key=lambda u: u["id"]),
                 slots=sorted(slots, key=lambda t: (t["unit"], t["slot"])),
                 cali_version=text(index(data.get("cali_version"), 0xffffffff), 48))
@@ -276,9 +319,9 @@ def calibration_table(message, model, tools):
             raise ValueError("Tabellen indeholdt en ugyldig K-værdi. Ingen værdier er ændret.")
         pos = index(row.get("nozzle_pos", message.get("nozzle_pos")), 31)
         ext = index(row.get("extruder_id", message.get("extruder_id")), 15)
-        if model == H3C and pos in (0, 1):
+        if model in DIRECT and pos in (0, 1):
             pos = next((t["position"] for t in tools if t["physical"] == pos), pos)
-        elif model == H2D and ext in (0, 1):
+        elif model in DUAL and ext in (0, 1) and (model != H2C or pos is None):
             pos = ext
         diameter, flow = dimensions({k: row.get(k, message.get(k)) for k in (
             "nozzle_id", "nozzle_diameter", "diameter", "volume_type", "flow_type")})

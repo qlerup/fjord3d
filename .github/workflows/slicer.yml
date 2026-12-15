@@ -27,7 +27,8 @@ jobs:
           docker build --tag fjord3d:regression .
       - name: Test LAN controls, process settings, geometry and job ownership
         run: |
-          python -m pip install -r requirements.txt pytest
+          # Enable trimesh's independent 3MF reader for the project round-trip test.
+          python -m pip install -r requirements.txt pytest lxml networkx
           python -m pytest -q tests/test_slic*.py
       - name: Check the entire built-in filament catalog without uploading profiles
         run: docker run --rm --network none fjord3d:regression python -u tests/slicer_catalog.py --catalog

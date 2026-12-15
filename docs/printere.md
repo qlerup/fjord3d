@@ -1,8 +1,8 @@
-# Forbind en Bambu Lab H2D eller H3C til Fjord3D
+# Forbind en Bambu Lab-printer til Fjord3D
 
 ## Første test uden at starte et print
 
-1. Log på Fjord3D via HTTPS med din administratorkonto. Vælg **Printere → Forbind printer**. Du kan også vælge **Printer** i sliceren. Start med **H2D** og giv den et navn.
+1. Log på Fjord3D via HTTPS med din administratorkonto. Vælg **Printere → Forbind printer**. Du kan også vælge **Printer** i sliceren. Vælg printerens model og giv den et navn.
 2. Stå ved den ledige printer. Åbn **⚙ Settings → LAN Only**, slå **LAN Only** til og bekræft på skærmen. Det afbryder Bambu Cloud og Handy. Bambu Studio på en pc på samme netværk kan fortsat forbinde lokalt.
 3. Rul ned på samme side. **Developer Mode (only for 3D printing)** tillader lokal styring, hvor firmwaren understøtter det. Læs beskeden på printeren og brug kun denne mulighed på et betroet netværk. **LAN Only Liveview** er valgfrit og skal være slået til for at se video.
 4. Brug **IP** og den aktuelle **Access Code** fra LAN Only. Se også under **Network**. Find printerens **SN** under **Settings → Device → Serial Number**, **Device and Serial Number** eller **Device Info**, afhængigt af firmware. Du kan også bruge printerens mærkat. Brug serienummeret for selve printeren.
@@ -13,6 +13,22 @@
 På pc'en kan du gå til **Device** i Bambu Studio, vælge printeren under **Other Devices** eller **LAN** og indtaste den samme LAN-kode. Når du er væk hjemmefra, logger du på Fjord3D som normalt. Printeren skal kun være tilgængelig fra lokalnettet.
 
 **H3C** tilføjes i samme guide. Nogle firmwareversioner placerer LAN-indstillingerne under **Settings → Network**. Tjek den monterede dyses og magasinets placering, diameter og flow på selve printeren. Sammenhold dem med tabellen. Et hotend kan være flyttet fra sin plads i magasinet. Fjord3D bruger den position og adresse, firmwaren oplyser. Almindelige AMS-pladser er ikke en pålidelig identifikation af et hotend.
+
+## Vælg spoler og dyser
+
+1. Vælg **Opsætning → Tilsluttet printer**. Under **På printeren** ser du placeringen i AMS, materiale, farve og de oplysninger om dyse og restmængde, som printeren sender. Vælg **Synkronisér** efter et spoleskift.
+2. Vælg **F1** under **Brug til**, og tryk på den første spole. Vælg **+ Tilføj filament** til næste farve. Du kan også vælge en profil i **Filamenter → Bibliotek**. Tjek profilnavnet, især ved spoler uden et kendt filament-id.
+3. Vælg **Slice plade**. Fjord3D henter spolerne igen og viser **Automatisk match**. Kontrollér fordelingen, og vælg eventuelt en anden kompatibel spole eller dyse i listen på hver række. En gul markering kræver opmærksomhed. En manglende eller modstridende tildeling blokerer det tilsluttede valg.
+4. På en printer med to ekstrudere kan F1 bruge højre dyse og F2 venstre. Flere AMS-spoler kan dele en dyse. H2C kan have flere hotends til højre. H3C og P3C følger det rapporterede magasin og den monterede dyses adresse. Tjek den fysiske placering, hvis to spoler har samme profil og farve.
+5. Når du godkender, kontrolleres printeren igen. Har en spole eller dyse ændret sig, får du en ny oversigt. **Slice uden printer** bruger pladens profiler uden at reservere en AMS-plads. Begge valg opretter en printfil. Printstart skal godkendes særskilt.
+
+## Farvelæg og gem et projekt
+
+Vælg **Farvelæg** og en af farverne fra pladen. **Smart spand** fylder et sammenhængende område med ét tryk. Skru ned for vinklen for at stoppe ved svagere knæk. Slå **Farvegrænser** fra for at krydse en tidligere farve. Brug **Rund pensel** til detaljer, **Kugle** til begge sider af tynde vægge eller **Højdeinterval** til et bånd. F1 giver grundfarven tilbage. Brug pilene til at fortryde og gentage.
+
+Tryk på disketteikonet **Gem projekt**, vælg et navn og en mappe, og gem. **Hent 3MF** giver en kopi af den redigerbare fil. Du kan også åbne den direkte fra biblioteket ved at vælge sliceren igen. Et eksisterende navn giver en ny fil med et nummer. Modellerne ligger i filen sammen med placeringer, filamenter og farver. Projektet kan derfor åbnes efter flytning af de oprindelige STL-filer.
+
+Fjord3D husker egne pladeindstillinger og bruger de installerede profiler. I Bambu Studio gælder første plades printer og proces som projektets udgangspunkt. Kontrollér dem ved blandede plader. Foretrukne AMS-pladser er knyttet til din konto og printerforbindelse. Filen indeholder ingen LAN-koder eller serienumre fra forbindelsen. En `.gcode.3mf` er den særskilte printfil, der laves ved slicing.
 
 ## Hvis en funktion mangler
 

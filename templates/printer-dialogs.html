@@ -1,8 +1,29 @@
 <div id="printerAlerts" role="status" aria-live="polite"></div>
 
+<dialog id="spoolMatch" class="lan-modal lan-wide" aria-labelledby="spoolTitle">
+  <header>
+    <div><h2 id="spoolTitle">Automatisk match</h2><small id="spoolMachine" data-i18n-ignore></small></div>
+    <button id="spoolClose" type="button" class="icon-btn" aria-label="Luk">{{ icon("x") }}</button>
+  </header>
+  <div class="lan-body">
+    <div class="match-bar">
+      <span id="spoolCheck" role="status"></span>
+      <button id="spoolRetry" class="btn small" type="button">{{ icon("refresh") }} Synkronisér</button>
+    </div>
+    <div id="spoolMatches"></div>
+    <p id="spoolNotice" role="status" class="hint"></p>
+    <p class="hint">Valget gælder kun denne plade. Slicing starter ikke et print.</p>
+  </div>
+  <footer>
+    <button id="spoolCancel" class="btn" type="button">Tilbage</button>
+    <button id="spoolOffline" class="btn" type="button">Slice uden printer</button>
+    <button id="spoolApply" class="btn primary" type="button" disabled>Start slicing</button>
+  </footer>
+</dialog>
+
 <dialog id="lanAsk" class="lan-modal" aria-labelledby="lanAskTitle">
   <header><h2 id="lanAskTitle">Vil du tilslutte en printer nu?</h2></header>
-  <div class="lan-body">Forbind din H2D eller H3C over LAN. Du kan også gøre det senere i fanen Printer.</div>
+  <div class="lan-body">Forbind din Bambu Lab-printer over LAN. Du kan også gøre det senere i fanen Printer.</div>
   <footer>
     <button type="button" class="btn" id="lanLater">Ikke nu</button>
     <button type="button" class="btn primary" id="lanNow">Forbind printer</button>
@@ -21,7 +42,7 @@
     <section>
       <label>Printermodel
         <select id="lanModel" class="select" data-i18n-ignore>
-          <option>Bambu Lab H2D</option><option>Bambu Lab H3C</option>
+          {% for model in lan_models %}<option>{{ model }}</option>{% endfor %}
         </select>
       </label>
       <label>Giv printeren et navn

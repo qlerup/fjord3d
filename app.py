@@ -59,8 +59,12 @@ from functools import lru_cache
 
 import slicer_options
 import slice_materials
+import printer_filaments
 import filament_profiles
 import slice_geometry
+import slice_paint
+import slice_project
+import slice_project_api
 import slice_progress
 import printer_store
 from tracking_providers import TrackingLookupResult, fetch_tracking, normalize_tracking_number
@@ -6303,14 +6307,14 @@ def _slice_machine_catalog(data, filament_info=None):
     return slice_materials.catalog(Path(root), data, _read_profile_json_payload, filament_info) if root else {}
 
 
-def _prepare_plate(body, source, printer, process, filament, overrides, private=None):
+def _prepare_plate(body, source, printer, process, filament, overrides, private=None, filament_info=None):
     request_plate = body.get("plate")
     if request_plate is None:
         return None
     if body.get("print_nozzle"):
         raise ValueError("Ved flere filamenter vælges dyser via filamenterne.")
     profiles = _read_bambustudio_profiles()
-    catalog = filament_profiles.extend(_slice_machine_catalog(profiles),
+    catalog = filament_profiles.extend(_slice_machine_catalog(profiles, filament_info),
                                        (filament_profiles.describe(p) for p in (private or {}).values()))
     plan = slice_materials.prepare(request_plate, printer, catalog, filament, process, overrides)
     exe = _resolve_bambustudio_executable()
@@ -6322,7 +6326,7 @@ def _prepare_plate(body, source, printer, process, filament, overrides, private=
     left = _normalize_slice_nozzle_flow(body.get("nozzle_left_flow"))
     right = _normalize_slice_nozzle_flow(body.get("nozzle_right_flow"))
     for i, item in enumerate(plan["rows"]):
-        default = left if limits == [1] or i == 0 else right
+        default = left if limits == [1] or item.get("extruder", 1 if i == 0 else 2) == 1 else right
         if len(plan["rows"]) == 1 and plan.get("side") == "right" and len(limits) == 2:
             default = right
         if not request_plate["rows"][i].get("flow"):
@@ -6334,7 +6338,7 @@ def _prepare_plate(body, source, printer, process, filament, overrides, private=
             raise ValueError(f'F{i+1} understøtter ikke {slice_materials.flow_name(item["flow"])}.')
     plan.update(printer=printer, process=process)
     slice_materials.routing(plan, machine)
-    if not plan["roles"] and not plan.get("paint"):
+    if not plan["roles"] and "paint" not in plan:
         extra = []
         with closing(get_conn()) as conn:
             layout = plan.get("layout")
@@ -6349,7 +6353,11 @@ def _prepare_plate(body, source, printer, process, filament, overrides, private=
                     raise ValueError("Vælg en tilgængelig fil for hvert filament.")
                 # Copies of a project must use the selected plate's extracted mesh.
                 # Never pass the original project or a client-supplied path to Studio.
-                if fid == source["id"] and str(row["filename"]).lower().endswith(".3mf"):
+                if layout and item.get("source_model"):
+                    if fid != source["id"] or not str(row["filename"]).lower().endswith(".3mf"):
+                        raise ValueError("Vælg en model i det åbne projekt.")
+                    path = str(file_disk_path(row).resolve())
+                elif fid == source["id"] and str(row["filename"]).lower().endswith(".3mf"):
                     path = None
                 elif str(row["filename"]).lower().endswith(".stl"):
                     path = str(file_disk_path(row).resolve())
@@ -6385,12 +6393,15 @@ def _prepare_model_parts(parts):
             angles = [rotation.get(k, 0) for k in "xyz"]
             if any(type(n) not in (int, float) or not -180 <= n <= 180 for n in angles):
                 raise ValueError("Ugyldig rotation.")
+            model = item.get("source_model")
+            if model is not None and (path.suffix.lower() != ".3mf" or type(model) is not int or not 1 <= model <= 32):
+                raise ValueError("Ugyldigt modelnummer.")
             resolved.append(dict(path=str(path), geometry=slice_geometry.transform(item.get("geometry", {})),
-                                 rotation=angles, source_plate=plate_no))
+                                 rotation=angles, source_plate=plate_no, source_model=model))
     return resolved
 
 
-def _slice_material_plate(executable, plan, settings, source, output, manual=False):
+def _slice_material_plate(executable, plan, settings, source, output, manual=False, bounds=()):
     machine_path = settings.split(";")[0]
     machine = _read_profile_json_payload(Path(machine_path))
     args, _, _ = slice_materials.routing(plan, machine)
@@ -6409,9 +6420,18 @@ def _slice_material_plate(executable, plan, settings, source, output, manual=Fal
     if plan.get("layout"):
         import slice_objects
         manual = plan["layout"]["manual"]
-        assembly = slice_objects.assembly(plan["layout"], source, output.parent, _extract_printer_bed_size_mm(machine))
+        bounds = []
+        assembly = slice_objects.assembly(plan["layout"], source, output.parent, _extract_printer_bed_size_mm(machine), bounds)
         args.extend(["--load-assemble-list", str(assembly)])
         inputs = []
+    if manual and len(plan["rows"]) > 1:
+        bed = _extract_printer_bed_size_mm(machine)
+        if not bed:
+            raise ValueError("Ukendt pladestørrelse.")
+        config = {**machine, **_read_profile_json_payload(Path(settings.split(";")[1]))}
+        boxes = [(lo[0], hi[0], lo[1], hi[1]) for lo,hi in bounds]
+        x, y = slice_project.tower_position(bed, config, boxes)
+        args.extend([f"--wipe-tower-x={x:.3f}", f"--wipe-tower-y={y:.3f}"])
     archive = output.with_name("plate.3mf")
     cmd = [executable, "--slice", "1", "--load-settings", settings,
            "--load-filaments", ";".join(filaments), *args, "--arrange", "0" if manual else "1",
@@ -6897,7 +6917,10 @@ def _slice_stl_to_gcode(
         if geometry:
             settings = modern_profile_args[modern_profile_args.index("--load-settings") + 1]
             machine = _read_profile_json_payload(Path(settings.split(";")[0]))
-            manual = bool(geometry["x"] or geometry["y"] or geometry.get("parts")
+            # Keep even a centred painted model on the physical plate. The
+            # Studio CLI otherwise auto-arranges this input 3MF and moves its
+            # purge tower outside the area shared by the two extruders.
+            manual = bool((plate and "paint" in plate) or geometry["x"] or geometry["y"] or geometry.get("parts")
                           or geometry.get("edits") or geometry.get("z"))
             bed = _extract_printer_bed_size_mm(machine) if manual else None
             if manual and not bed:
@@ -6908,14 +6931,16 @@ def _slice_stl_to_gcode(
                 model = slice_geometry.combine_parts(model, geometry["parts"], bed)
             if model.bounds[0, 2] > .001:
                 raise ValueError("Hele modellen svæver. Flyt mindst én del ned på pladen før slicing.")
-            if plate and plate.get("paint"):
+            if plate and "paint" in plate:
                 prepared = output_gcode.with_name("paint.3mf")
-                slice_geometry.painted_project(model, plate["paint"], len(plate["rows"]), prepared)
+                slice_geometry.painted_project(model, plate["paint"], len(plate["rows"]), prepared,
+                                               plate.get("part_paint", ()))
             else:
                 prepared = output_gcode.with_name("placed.stl")
                 model.export(prepared)
             if plate:
-                _slice_material_plate(executable, plate, settings, prepared, output_gcode, manual)
+                bounds = model.metadata.get("part_bounds", [model.bounds])
+                _slice_material_plate(executable, plate, settings, prepared, output_gcode, manual, bounds)
             else:
                 archive = output_gcode.with_name("plate.3mf")
                 cmd = [*modern_base, "--arrange", "0" if manual else "1", "--export-3mf", str(archive), str(prepared)]
@@ -8535,7 +8560,8 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
         source_path = file_disk_path(row)
         source_path_for_debug = source_path
         if ext == ".3mf":
-            model = slice_geometry.project_mesh(source_path, plate=payload.get("source_plate", 1))
+            model = slice_geometry.project_mesh(source_path, plate=payload.get("source_plate", 1),
+                                                source_model=payload.get("source_model"))
             if (payload.get("geometry") or {}).get("edits"):
                 payload["geometry"]["volume_counts"] = model.metadata["volume_counts"]
             source_path = workdir / "import.stl"
@@ -8626,6 +8652,7 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
 
         with closing(get_conn()) as db:
             db.execute("INSERT OR REPLACE INTO slice_artifacts VALUES (?,?)", (result_row["id"], artifact_digest))
+            printer_filaments.save(db, result_row["id"], payload.get("assignment"))
             db.commit()
         archived_path = _archive_completed_slice_output(output_path)
         if archived_path is not None:
@@ -8807,8 +8834,10 @@ def enqueue_slice_job(
     plate: Optional[dict] = None,
     geometry: Optional[dict] = None,
     source_plate: int = 1,
+    source_model: Optional[int] = None,
     private_filaments: Optional[dict] = None,
     filament_color: str = "",
+    assignment: Optional[dict] = None,
 ) -> Optional[str]:
     fid = int(file_id)
     job_id = secrets.token_hex(16)
@@ -8835,8 +8864,10 @@ def enqueue_slice_job(
         "plate": plate,
         "geometry": geometry,
         "source_plate": source_plate,
+        "source_model": source_model,
         "private_filaments": private_filaments,
         "filament_color": filament_color,
+        "assignment": assignment,
         "file_id": fid,
         "requested_by": str(requested_by or ""),
         "fast_slice": bool(fast_slice),
@@ -17913,7 +17944,9 @@ def _studio_plate_materials(path, plate, raw, machines, machine):
 
     paint = {}
     mesh = slice_geometry.project_mesh(path, paint, plate)
-    faces = set(paint.values())
+    faces = set()
+    for value in paint.values():
+        slice_paint.convert(value, used=faces)
     if len(paint) < len(mesh.faces):
         faces.add(1)
     roles = {}
@@ -17943,7 +17976,8 @@ def _studio_plate_materials(path, plate, raw, machines, machine):
         paint = {}
     else:
         roles = {}
-        paint = {face: remap[n] for face, n in paint.items() if remap[n] > 1}
+        paint = {face: value for face, n in paint.items()
+                 if (value := slice_paint.convert(n, palette=remap)) != 1}
         if len(paint) > 250000:
             raise error("Pladen har mere end 250.000 malede trekanter.")
 
@@ -18115,8 +18149,15 @@ def api_slice_preview(file_id, kind):
         return jsonify(ok=False, error="Vælg en 3MF-fil."), 400
     try:
         if kind == "plates":
-            return jsonify(ok=True, plates=[dict(name=g["name"], count=len(g["members"]))
-                                            for g in slice_geometry.plates(path)])
+            groups = slice_geometry.plates(path)
+            workspace = slice_project.manifest(path)
+            if workspace and len(workspace) != len(groups):
+                raise slice_geometry.ProjectError("Projektets plader passer ikke længere til modellerne.")
+            if workspace:
+                with closing(get_conn()) as conn:
+                    printer_filaments.load_project_spools(conn, row, int(current_user.id), workspace)
+            return jsonify(ok=True, workspace=workspace, plates=[dict(name=g["name"], count=len(g["members"]))
+                                                                 for g in groups])
         plate = int(request.args.get("plate", 1))
         if kind == "project":
             with closing(get_conn()) as conn:
@@ -18124,11 +18165,17 @@ def api_slice_preview(file_id, kind):
             return jsonify(ok=True, project=_import_studio_project(path, plate, private))
         if kind == "model":
             structure = []
-            data = slice_geometry.project_mesh(path, plate=plate, structure=structure).export(file_type="stl")
+            source_model = int(request.args["model"]) if "model" in request.args else None
+            paint = {} if source_model is not None else None
+            mesh = slice_geometry.project_mesh(path, plate=plate, structure=structure, paint=paint,
+                                               source_model=source_model)
+            if source_model is not None:
+                structure = dict(structure=structure, paint=slice_project.local_paint(path, plate, paint, len(mesh.faces)))
+            data = mesh.export(file_type="stl")
             response = send_file(io.BytesIO(data), mimetype="model/stl")
             # Keep large project structures out of HTTP headers.
             if request.args.get("structure") == "1":
-                metadata = json.dumps(structure).encode()
+                metadata = json.dumps(structure, separators=(",", ":")).encode()
                 response = app.response_class(len(metadata).to_bytes(4, "little") + metadata + data,
                                               mimetype="application/octet-stream")
             return response
@@ -19074,7 +19121,10 @@ def api_file_slice(file_id: int):
         return jsonify({"ok": False, "error": validation_error}), 400
 
     try:
-        plate = _prepare_plate(body, row, printer_profile, print_profile, filament_profile, process_overrides, private)
+        match = body.get("filament_match")
+        assignment = None
+        info = {} if match is not None else None
+        plate = _prepare_plate(body, row, printer_profile, print_profile, filament_profile, process_overrides, private, info)
         if not plate and printer_profile and filament_profile:
             machine_path, _, material_path = _resolve_selected_profile_jsons(
                 _resolve_bambustudio_executable(), printer_profile, print_profile,
@@ -19089,22 +19139,45 @@ def api_file_slice(file_id: int):
             if size and (nozzle_left_diameter != size[1] or
                          (nozzle_right_diameter and nozzle_right_diameter != size[1])):
                 raise ValueError("Dysevalg matcher ikke printerprofilen. Brug filamenterne til blandede diametre.")
+        source_model = body.get("source_model")
+        if source_model is not None and (ext != ".3mf" or type(source_model) is not int or not 1 <= source_model <= 32):
+            raise ValueError("Ugyldigt modelnummer.")
         source_plate = body.get("source_plate", 1)
         if type(source_plate) is not int or source_plate < 1:
             raise ValueError("Ugyldig plade.")
         geometry = slice_geometry.transform(body.get("geometry", {}))
         if geometry.get("edits") and ext != ".3mf":
             raise ValueError("Vælg en 3MF-fil for at ændre enkelte dele.")
+        if plate and "paint" in plate and (not isinstance(body.get("parts", []), list)
+                                           or len(plate["part_paint"]) != len(body.get("parts", []))):
+            raise ValueError("Der mangler maling for en af pladens modeller.")
         if "parts" in body:
-            if plate and not plate.get("roles"):
+            if plate and "paint" not in plate and not plate.get("roles"):
                 raise ValueError("Brug fordeling på samme model for at slice pladens dele sammen.")
             geometry["parts"] = _prepare_model_parts(body["parts"])
         if plate and plate.get("layout") and (geometry["x"] or geometry["y"]):
             raise ValueError("Brug X og Y i objektlisten. Nulstil modellens position først.")
         if (geometry["x"] or geometry["y"]) and plate and plate.get("extra"):
             raise ValueError("Flere separate objekter placeres automatisk. Nulstil X og Y.")
-        if geometry == slice_geometry.transform({}) and not (plate and plate.get("paint")):
+        if geometry == slice_geometry.transform({}) and not (plate and "paint" in plate):
             geometry = None
+        if match is not None:
+            model, _, size = printer_profile.removesuffix(" nozzle").rpartition(" ")
+            if not plate:
+                _slice_machine_catalog(_read_bambustudio_profiles(), info)
+            for name, profile in private.items():
+                info[name] = filament_profiles.describe(profile)
+            selected = plate["rows"] if plate else [dict(profile=filament_profile, color=color, diameter=size,
+                flow=(nozzle_right_flow if print_nozzle == "right" else nozzle_left_flow) or "standard", slot=1)]
+            materials = []
+            for item in selected:
+                pos = item.get("extruder")
+                side = {1: "left", 2: "right"}.get(pos, print_nozzle)
+                materials.append(dict(item, material=info.get(item["profile"], {}).get("material", ""), side=side))
+            with closing(get_conn()) as db:
+                assignment = printer_api.check_assignment(db, int(current_user.id), match, materials, model)
+    except printer_filaments.Changed as exc:
+        return jsonify(ok=False, error=str(exc), resync=True), 409
     except ValueError as exc:
         return jsonify(ok=False, error=str(exc)), 400
     if plate:
@@ -19218,8 +19291,10 @@ def api_file_slice(file_id: int):
         plate=plate,
         geometry=geometry,
         source_plate=source_plate,
+        source_model=source_model,
         private_filaments=private,
         filament_color=color.upper(),
+        assignment=assignment,
     )
     return jsonify(
         {
@@ -24366,6 +24441,7 @@ import sys
 import printer_api
 printer_api.register(sys.modules[__name__])
 filament_profiles.register(sys.modules[__name__])
+slice_project_api.register(sys.modules[__name__])
 
 from hub_session_guard import install as install_hub_session_guard
 app.extensions['hub_session_call'] = lambda *args, **kwargs: _hub_api(*args, **kwargs)

@@ -5,6 +5,9 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 
+import slice_paint
+from bambu_report import DIRECT, H2C
+
 ROLES = ("wall_filament", "sparse_infill_filament", "solid_infill_filament",
          "support_filament", "support_interface_filament")
 
@@ -182,13 +185,23 @@ def prepare(request, machine, machines, primary, process, overrides):
     info = machines[machine]
     slots = request.get("nozzle_slots")
     if slots is not None:
-        if (info["model"] != "Bambu Lab H3C" or not isinstance(slots, list) or not isinstance(rows, list)
+        if (info["model"] not in DIRECT or not isinstance(slots, list) or not isinstance(rows, list)
                 or len(slots) != len(rows) or any(type(n) is not int or not 1 <= n <= info["capacity"] for n in slots)
                 or len(set(slots)) != len(slots)):
-            raise ValueError("Vælg en unik H3C-dyse til hvert filament.")
+            raise ValueError("Vælg en unik dyse til hvert filament på magasinet.")
     minimum = 1 if "layout" in request or (slots and request.get("roles")) else 2
     if not isinstance(rows, list) or not minimum <= len(rows) <= 9:
         raise ValueError("Vælg mellem 2 og 9 filamenter.")
+    sides = request.get("extruders")
+    if sides is not None and (len(info["limits"]) != 2 or not isinstance(sides, list)
+                              or len(sides) != len(rows) or any(type(v) is not int or v not in (1, 2) for v in sides)):
+        raise ValueError("Vælg en gyldig ekstruder for hvert filament.")
+    hotends = request.get("hotends")
+    if hotends is not None and (info["model"] != H2C or not sides or not isinstance(hotends, list)
+                                or len(hotends) != len(rows) or any(
+                                    type(v) is not int or (v != 1 if ext == 1 else v != 0 and not 16 <= v <= 21)
+                                    for v, ext in zip(hotends, sides))):
+        raise ValueError("Ugyldig H2C-fordeling.")
     if process not in info["processes"]:
         raise ValueError("Vælg en kompatibel printprofil.")
     if set(overrides).intersection({"filament_map", "filament_map_mode", "filament_nozzle_map", "extruder_nozzle_slot",
@@ -207,7 +220,8 @@ def prepare(request, machine, machines, primary, process, overrides):
         if profile not in machines[variant]["filaments"]:
             raise ValueError(f"Vælg et kompatibelt filament til {size} mm.")
         if len(info.get("limits", [])) == 2:
-            right = bool(selected) or (len(rows) == 1 and request.get("side") == "right")
+            right = (sides[len(selected)] == 2 if sides else
+                     bool(selected) or (len(rows) == 1 and request.get("side") == "right"))
             allowed = machines[variant].get("filament_sides", {}).get(profile, 3)
             if not (allowed & (2 if right else 1)):
                 label = "højre" if right else "venstre"
@@ -220,22 +234,30 @@ def prepare(request, machine, machines, primary, process, overrides):
         item = dict(machine=variant, diameter=size, profile=profile, color=color, flow=flow)
         if slots:
             item["slot"] = slots[len(selected)]
+        if sides:
+            item["extruder"] = sides[len(selected)]
+        if hotends:
+            item["hotend"] = hotends[len(selected)]
         selected.append(item)
     if selected[0]["machine"] != machine or selected[0]["profile"] != primary:
         raise ValueError("Første filament skal matche printerens valgte profil.")
     if "layout" in request:
         import slice_objects
-        if request.get("paint") or request.get("roles"):
+        if "paint" in request or "part_paint" in request or request.get("roles"):
             raise ValueError("Vælg enten objekter, maling eller opgaver.")
         side = request.get("side", "left")
         if side not in ("left", "right"):
             raise ValueError("Vælg venstre eller højre dyse.")
+        if sides:
+            side = "left" if sides[0] == 1 else "right"
         return dict(rows=selected, roles=None, side=side, layout=slice_objects.prepare(request["layout"], len(rows)))
     paint = request.get("paint")
-    if paint is not None:
-        if not isinstance(paint, dict) or not paint or len(paint) > 250000 or request.get("roles") is not None:
-            raise ValueError("Mal mindst én flade. Grænsen er 250.000 trekanter.")
-        return dict(rows=selected, paint=paint, roles=None)
+    if paint is not None or "part_paint" in request:
+        others = request.get("part_paint", [])
+        if not isinstance(others, list) or not (paint or any(others)) or request.get("roles") is not None:
+            raise ValueError("Mal mindst én flade, eller vælg en anden fordeling.")
+        slice_paint.validate([paint, *others], len(rows))
+        return dict(rows=selected, paint=paint, part_paint=others, roles=None)
     roles = request.get("roles")
     if roles is not None:
         if not isinstance(roles, dict) or set(roles) != set(ROLES):
@@ -254,7 +276,8 @@ def routing(plan, machine):
     count = len(rows)
     interchangeable = max(limits) > 1
     ams = limits == [1]
-    if count > (4 if ams else sum(limits)):
+    explicit = "extruder" in rows[0]
+    if count > (9 if explicit else 4 if ams else sum(limits)):
         raise ValueError("For mange filamenter til denne dysekonfiguration.")
     # Studio numbers extruders from one and physical nozzle groups from zero.
     installed = [1] if ams else ([1, count - 1] if len(limits) == 2 else [count])
@@ -266,6 +289,28 @@ def routing(plan, machine):
         groups = [row["slot"] - 1 for row in rows]
     diameters = sizes[:sum(installed)]
     volumes = [flow_name(row.get("flow")) for row in rows]
+    physical_volumes = volumes[:len(diameters)]
+    if explicit and count > 1:
+        # Filament indices belong to the model. Studio's physical nozzle
+        # array is ordered by extruder, even when F1 uses the right nozzle.
+        extruders = [r["extruder"] for r in rows]
+        groups, right = [], {}
+        for i, (row, ext) in enumerate(zip(rows, extruders)):
+            if ext == 1:
+                groups.append(0)
+            else:
+                key = row.get("hotend", i if interchangeable else 0)
+                groups.append(right.setdefault(key, len(right) + 1))
+        if len(right) > limits[1]:
+            raise ValueError("Der er valgt for mange højre hotends.")
+        installed = [1, max(1, len(right))]
+        physical = {}
+        for group, size, volume in zip(groups, sizes, volumes):
+            if physical.setdefault(group, (size, volume)) != (size, volume):
+                raise ValueError("Filamenter på samme dyse skal have samme diameter og flow.")
+        # Keep a valid placeholder for an unused extruder. No filament maps to it.
+        physical_rows = [physical.get(g, (sizes[0], "Standard")) for g in range(sum(installed))]
+        diameters, physical_volumes = map(list, zip(*physical_rows))
     if any(v != "Standard" for v in volumes):
         supported = machine_flows(machine)
         for i, volume in enumerate(volumes):
@@ -287,11 +332,11 @@ def routing(plan, machine):
         "--filament-nozzle-map=" + csv(groups),
         "--filament-volume-map=" + csv(VOLUME_IDS[v] for v in volumes),
         "--extruder-nozzle-count=" + csv(installed),
-        "--extruder-nozzle-volume-type=" + csv(volumes[:len(diameters)]),
+        "--extruder-nozzle-volume-type=" + csv(physical_volumes),
         "--extruder-nozzle-diameter=" + csv(diameters),
     ]
     if any(v != "Standard" for v in volumes):
-        args.append("--nozzle-volume-type=" + csv(volumes[:len(limits)]))
+        args.append("--nozzle-volume-type=" + csv(physical_volumes[:len(limits)]))
     if len(set(sizes)) > 1:
         args += ["--multi-nozzle-diameter-mode", "--filament-diameter-map=" + ";".join(sizes)]
     if plan.get("layout"):
@@ -302,7 +347,7 @@ def routing(plan, machine):
             flows[side-1] = rows[0].get("flow", "standard")
             args = args[:1] + single_flow_args(machine, flows, side)
         args.append("--allow-multicolor-oneplate")
-    elif plan.get("paint"):
+    elif "paint" in plan:
         pass
     elif plan["roles"]:
         for key, number in plan["roles"].items():
@@ -330,7 +375,7 @@ def verify(archive, plan, machine, *, positioned=False):
             raise ValueError("Alle objekter skal kunne være på én plade.")
         objects = info.findall("plate/object")
         expected = len(plan["layout"]["objects"]) if plan.get("layout") else (
-            1 if plan["roles"] or plan.get("paint") else len(groups))
+            1 if plan["roles"] or "paint" in plan else len(groups))
         # With --arrange 0 Studio can omit the slice_info object list for
         # an already positioned STL. Verify the actual 3MF build in that case.
         if (positioned and not objects and expected == 1 and not plan.get("layout")

@@ -1,0 +1,427 @@
+/* Keep the original STL face order for raycasting, undo, 3MF and slicing.
+   A number covers one whole triangle. A string is a Studio paint_color tree. */
+window.slicePaint = (() => {
+  const edges = new WeakMap(), overlays = new WeakMap();
+  const maxFaces = 250000, maxDetail = 2500000;
+  const leaf = n => typeof n==="string" ? n : n<3 ? String(n*4) : (n-3).toString(16).toUpperCase()+"C";
+
+  function unpack(value, visit=n=>n) {
+    if (typeof value!=="string") return visit(value || 1);
+    let at = value.length;
+    const nibble=()=>parseInt(value[--at],16);
+    function read(depth) {
+      const node = nibble(), splits=node&3;
+      if (at<0 || depth>10) throw Error("Ugyldig farvemaling.");
+      if (!splits) return visit(node===12 ? 3+nibble() : node/4 || 1);
+      const children = [];
+      for (let n=splits;n>=0;n--) children[n]=read(depth+1);
+      return {node,children};
+    }
+    return read(0);
+  }
+  function pack(tree) {
+    if (typeof tree==="number") return tree;
+    const colors = tree.children.map(pack);
+    if (typeof colors[0]==="number" && colors.every(v=>v===colors[0])) return colors[0];
+    return colors.map(leaf).join("")+tree.node.toString(16).toUpperCase();
+  }
+  function reflect(tree,order=[2,1,0]) {
+    if (typeof tree==="number") return tree;
+    if (tree.node!==3) throw Error("Denne importerede detaljemaling kan ikke spejles uden farvetab.");
+    const middle=order.map((_,i)=>(order[(i+2)%3]+1)%3);
+    return {node:3,children:[...order.map(i=>reflect(tree.children[i],order)),reflect(tree.children[3],middle)]};
+  }
+  function remap(paint, numbers) {
+    const out={};
+    for (const [i,v] of Object.entries(paint)) {
+      const mapped=pack(unpack(v,n=>numbers[n] || 1));
+      if (mapped!==1) out[i]=mapped;
+    }
+    return out;
+  }
+
+  // Compact a painting for the print job only. Unused palette entries stay in
+  // the editor and project, and do not require a matching spool or a purge.
+  function plan(parts, rows) {
+    const used=new Set();
+    for (const part of parts) {
+      const values=Object.values(part.paint || {});
+      if (!part.faceCount) throw Error("Vent på, at modellerne er indlæst.");
+      if (values.length<part.faceCount) used.add(1);
+      for (const v of values) {
+        if (typeof v==="number") used.add(v);
+        else unpack(v,n=>used.add(n));
+      }
+    }
+    const numbers=[...used].sort((a,b)=>a-b);
+    if (numbers.some(n=>!rows[n-1])) throw Error("En farve mangler i filamentlisten.");
+    const lookup=Object.fromEntries(numbers.map((n,i)=>[n,i+1]));
+    return {numbers,layers:parts.map(p=>remap(p.paint || {},lookup))};
+  }
+  function split(a,b,c,node=3) {
+    const start=node>>2;
+    if (start===1) [a,b,c]=[b,c,a];
+    if (start===2) [a,b,c]=[c,a,b];
+    const bc=b.clone().lerp(c,.5);
+    if ((node&3)===1) return [[a,b,bc],[bc,c,a]];
+    const ab=a.clone().lerp(b,.5),ca=c.clone().lerp(a,.5);
+    if ((node&3)===2) return [[a,ab,ca],[ab,b,ca],[b,c,ca]];
+    return [[a,ab,ca],[ab,b,bc],[bc,c,ca],[ab,bc,ca]];
+  }
+
+  // STL is a triangle soup. Weld identical coordinates, then join only edges
+  // with two incident faces in the same 3MF volume. A shared point alone
+  // must never let a bucket spill into the next object.
+  function topology(position, structure) {
+    const cached=edges.get(position);
+    if (cached?.version===position.version) return cached.links;
+    const count=position.count, xyz=position.array;
+    const words=new Uint32Array(xyz.buffer,xyz.byteOffset,xyz.length);
+    const ids=new Uint32Array(count),links=new Int32Array(count).fill(-1);
+    const table=new Uint32Array(2**Math.ceil(Math.log2(count*1.6))),mask=table.length-1;
+    const volumes=structure?.flatMap(o=>o.ranges || []) || [];
+    const vertex=(i,k)=>xyz[3*i+k]===0 ? 0 : words[3*i+k];
+    const next=i=>i%3===2 ? i-2 : i+1;
+    function connect(begin,end) {
+      const start=begin*3,stop=end*3;
+      for (let i=start;i<stop;i++) {
+        const h=Math.imul(vertex(i,0),73856093)^Math.imul(vertex(i,1),19349663)^Math.imul(vertex(i,2),83492791);
+        let k=(h^(h>>>16)) & mask;
+        while (table[k]>start) {
+          const j=table[k]-1;
+          if (xyz[3*i]===xyz[3*j] && xyz[3*i+1]===xyz[3*j+1] && xyz[3*i+2]===xyz[3*j+2]) break;
+          k=(k+1)&mask;
+        }
+        if (table[k]<=start) table[k]=i+1;
+        ids[i]=table[k]-1;
+      }
+    }
+    if (volumes.length) for (const [,start,size] of volumes) connect(start,start+size);
+    else connect(0,count/3);
+    table.fill(0);
+    for (let i=0;i<count;i++) {
+      const a=ids[i], b=ids[next(i)];
+      if (a===b) continue;
+      let k=(Math.imul(Math.min(a,b),73856093)^Math.imul(Math.max(a,b),19349663)) & mask;
+      for (;;k=(k+1)&mask) {
+        if (!table[k]) { table[k]=i+1; break; }
+        const j=table[k]-1,c=ids[j],d=ids[next(j)];
+        if ((a!==c || b!==d) && (a!==d || b!==c)) continue;
+        if (links[j]===-1) {links[j]=i; links[i]=j;}
+        else if (links[j]>=0) {links[links[j]]=-2;links[j]=-2;}
+        break;
+      }
+    }
+    edges.set(position,{version:position.version,links});
+    return links;
+  }
+
+  function region(T,mesh,structure,paint,start,{mode,angle,protect}) {
+    const {position,normal}=mesh.geometry.attributes;
+    const links=topology(position,structure);
+    const seed=paint[start] || 1, useColor=mode==="fill" || (mode==="smart" && protect);
+    if (useColor && typeof seed==="string")
+      throw Error("Tryk på en ensfarvet flade, eller slå farvegrænser fra.");
+    const normals=new T.Matrix3().getNormalMatrix(mesh.matrixWorld);
+    const n=new T.Vector3(),m=new T.Vector3();
+    const read=(out,i)=>out.fromBufferAttribute(normal,i*3).applyMatrix3(normals).normalize();
+    const first=read(new T.Vector3(),start);
+    const threshold=Math.cos(angle*Math.PI/180)-1e-6;
+    const seen=new Uint8Array(position.count/3), queue=new Uint32Array(position.count/3);
+    seen[start]=1;
+    queue[0]=start;
+    let length=1;
+    for (let i=0;i<length;i++) {
+      const face=queue[i];
+      if (mode==="smart") read(n,face);
+      for (let k=face*3;k<face*3+3;k++) {
+        const edge=links[k];
+        if (edge<0) continue;
+        const other=Math.floor(edge/3);
+        if (seen[other] || (useColor && (paint[other] || 1)!==seed)) continue;
+        if (mode==="plane" && first.dot(read(m,other))<.9999) continue;
+        if (mode==="smart" && n.dot(read(m,other))<threshold) continue;
+        seen[other]=1;
+        queue[length++]=other;
+      }
+    }
+    return queue.subarray(0,length);
+  }
+
+  function dab(T, mesh, point, direction, values, {mode,radius,choice}) {
+    const height=mode==="height", limit=radius*radius;
+    const {position,normal}=mesh.geometry.attributes;
+    const normals=new T.Matrix3().getNormalMatrix(mesh.matrixWorld);
+    const near=new T.Vector3(),tri=new T.Triangle(), changes=new Map();
+    const delta=height ? p=>Math.abs(p.z-point.z)*2<=radius : p=>p.distanceToSquared(point)<=limit;
+    const minEdge=Math.min(.35,Math.max(.06,radius/8))**2;
+    let budget=400000;
+    function color(a,b,c,tree,depth) {
+      if (tree===choice) return tree;
+      if (height) {
+        if (Math.min(a.z,b.z,c.z)>point.z+radius/2 || Math.max(a.z,b.z,c.z)<point.z-radius/2) return tree;
+      } else {
+        if (Math.min(a.x,b.x,c.x)>point.x+radius || Math.max(a.x,b.x,c.x)<point.x-radius ||
+            Math.min(a.y,b.y,c.y)>point.y+radius || Math.max(a.y,b.y,c.y)<point.y-radius) return tree;
+        tri.a=a; tri.b=b; tri.c=c;
+        if (tri.closestPointToPoint(point,near).distanceToSquared(point)>limit) return tree;
+      }
+      if (delta(a) && delta(b) && delta(c)) return choice;
+      if (--budget<0) throw Error("Vælg en mindre pensel, eller mal området med spanden.");
+      const divided=typeof tree!=="number";
+      if (depth>=10 || (!divided &&
+          Math.max(a.distanceToSquared(b),b.distanceToSquared(c),c.distanceToSquared(a))<=minEdge)) {
+        return delta(near.copy(a).add(b).add(c).multiplyScalar(1/3)) ? choice : tree;
+      }
+      const node=tree.node || 3;
+      const children=split(a,b,c,node).map(([v,w,x],i)=>color(v,w,x,divided ? tree.children[i] : tree,depth+1));
+      return {node,children};
+    }
+    const a=new T.Vector3(),b=new T.Vector3(),c=new T.Vector3();
+    for (let i=0;i<position.count;i+=3) {
+      const old=values[i/3] || 1;
+      if (old===choice) continue;
+      if (mode==="brush" && near.fromBufferAttribute(normal,i).applyMatrix3(normals).dot(direction)>=0) continue;
+      a.fromBufferAttribute(position,i).applyMatrix4(mesh.matrixWorld);
+      b.fromBufferAttribute(position,i+1).applyMatrix4(mesh.matrixWorld);
+      c.fromBufferAttribute(position,i+2).applyMatrix4(mesh.matrixWorld);
+      // Quick rejection avoids decoding old brush strokes outside the dab.
+      if (Math.abs(point.z-a.z)>radius && Math.abs(point.z-b.z)>radius && Math.abs(point.z-c.z)>radius &&
+          (Math.min(a.z,b.z,c.z)>point.z || Math.max(a.z,b.z,c.z)<point.z)) continue;
+      const mirrored=mesh.userData.mirrored?.[i/3];
+      const input=unpack(old);
+      const output=color(a,b,c,mirrored ? reflect(input) : input,0);
+      const value=pack(mirrored ? reflect(output) : output);
+      if (value!==old) changes.set(i/3,value);
+    }
+    return changes;
+  }
+
+  function apply(T, mesh, part, values, ray, settings, ranges) {
+    const {choice,mode}=settings;
+    let changes, faces;
+    if (mode==="selection") {
+      const all=ranges || [[0,0,mesh.geometry.attributes.position.count/3]];
+      faces=(function*(){for (const [,start,count] of all) for (let i=start;i<start+count;i++) yield i;})();
+    } else {
+      const hit=ray.intersectObject(mesh,false)[0];
+      if (!hit) return false;
+      if (["brush","sphere","height"].includes(mode))
+        changes=dab(T,mesh,hit.point,ray.ray.direction,values,settings);
+      else if (mode==="face") faces=[hit.faceIndex];
+      else faces=region(T,mesh,part.structure,values,hit.faceIndex,settings);
+    }
+    const keys=Object.keys(values);
+    let total=keys.length, detail=0;
+    for (const key of keys) detail+=values[key].length || 0;
+    if (!changes) {
+      changes=new Map();
+      for (const i of faces) if ((values[i] || 1)!==choice) changes.set(i,choice);
+    }
+    for (const [i,v] of changes) {
+      total+=Number(v!==1)-Number(!!values[i]);
+      detail+=(v.length || 0)-(values[i]?.length || 0);
+      if (v.length>160000) throw Error("Der er for mange detaljer på denne trekant.");
+    }
+    if (total>maxFaces || detail>maxDetail) throw Error("For mange malede trekanter eller detaljer. Vælg et mindre område.");
+    for (const [i,v] of changes) {
+      if (v===1) delete values[i];
+      else values[i]=v;
+    }
+    // Let a continuous stroke start on paint of the same colour without
+    // stealing the gesture for orbit or committing an empty undo entry.
+    if (!changes.size && (mode==="brush" || mode==="sphere")) return "hit";
+    return !!changes.size;
+  }
+
+  // Draw only detailed triangles as a separate surface. Picking always uses
+  // the source mesh so that subdivision never invalidates a saved face ID.
+  function display(T,mesh,values,colors) {
+    const {geometry,material}=mesh;
+    const pos=geometry.attributes.position;
+    const current=overlays.get(mesh);
+    if (current) {
+      mesh.remove(current);
+      current.geometry.dispose();
+      current.material.dispose();
+      overlays.delete(mesh);
+    }
+    const palette=colors.map(hex=>new T.Color(hex));
+    const details=[];
+    if (values) {
+      if (!geometry.attributes.color) geometry.setAttribute("color",new T.BufferAttribute(new Float32Array(pos.count*3),3));
+      const layer=geometry.attributes.color;
+      for (let i=0;i<pos.count;i+=3) {
+        const value=values[i/3] || 1, col=palette[value-1] || palette[0];
+        if (typeof value==="string") details.push(i);
+        for (let j=i;j<i+3;j++) layer.setXYZ(j,col.r,col.g,col.b);
+      }
+      layer.needsUpdate=true;
+    }
+    if (material.vertexColors!==!!values) {
+      material.vertexColors=!!values;
+      material.needsUpdate=true;
+    }
+    material.color.set(values ? 0xffffff : colors[0]);
+    if (!details.length) return;
+    let size=0;
+    for (const i of details) unpack(values[i/3],()=>{size+=9;});
+    const vertices=new Float32Array(size),rgb=new Float32Array(size);
+    let at=0;
+    function write(a,b,c,tree) {
+      if (typeof tree==="number") {
+        const color=palette[tree-1] || palette[0];
+        for (const p of [a,b,c]) {
+          p.toArray(vertices,at);
+          color.toArray(rgb,at);
+          at+=3;
+        }
+      } else {
+        split(a,b,c,tree.node).forEach(([v,w,x],i)=>write(v,w,x,tree.children[i]));
+      }
+    }
+    const v=i=>new T.Vector3().fromBufferAttribute(pos,i);
+    for (const i of details) {
+      const tree=unpack(values[i/3]);
+      write(v(i),v(i+1),v(i+2),mesh.userData.mirrored?.[i/3] ? reflect(tree) : tree);
+    }
+    const detail=new T.BufferGeometry();
+    detail.setAttribute("position",new T.BufferAttribute(vertices,3));
+    detail.setAttribute("color",new T.BufferAttribute(rgb,3));
+    detail.computeVertexNormals();
+    const surface=new T.Mesh(detail,material.clone());
+    Object.assign(surface.material,{polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
+    mesh.add(surface);
+    overlays.set(mesh,surface);
+  }
+  return {apply,display,plan,remap};
+})();
+
+window.bindSlicePaint = function ({canvas,active,open,close,limit,add,change,undo,redo,clear,ready}) {
+  const el=id=>document.getElementById(id);
+  const tool=el("paintMode"), color=el("paintColor"), brush=el("paintBrush"), size=el("paintSize");
+  const palette=el("paintPalette"), message=el("paintMessage"), slider=el("paintAngle");
+  const radius=el("brushRadius"), whole=el("paintSelection");
+  tool.replaceChildren(...Array.from(brush.options,o=>o.cloneNode(true)));
+  let stroke,down;
+  const report=text=>{ message.hidden=!text;message.textContent=text; };
+  function updateTool() {
+    const height=tool.value==="height";
+    const sized=["brush","sphere","height"].includes(tool.value);
+    el("paintAngleRow").hidden=tool.value!=="smart";
+    el("paintSizeRow").hidden=el("paintRadiusRow").hidden=!sized;
+    el("paintSizeRow").querySelector("span").textContent=height?"Højde":"Radius";
+    el("paintRadiusRow").querySelector("span").textContent=height?"Højde i mm":"Radius i mm";
+    el("paintTip").textContent=height?"Tryk midt i båndet":tool.value==="sphere"?"Alle sider i kuglen":"Træk for at male";
+    report("");
+  }
+  function status(back,forward) {
+    el("paintBack").disabled=el("paintUndo").disabled=!back;
+    el("paintForward").disabled=el("paintRedo").disabled=!forward;
+  }
+  function mark() {
+    for (const b of palette.children) b.setAttribute("aria-pressed",String(b.value===color.value));
+  }
+  function render(rows, fragment) {
+    const selected=color.value;
+    color.replaceChildren();
+    palette.replaceChildren();
+    for (const [i,row] of rows.entries()) {
+      const n=String(i+1), short="F"+n;
+      const name=[short,row.profile.split(" @")[0],row.color.toUpperCase()].join(" · ");
+      color.add(new Option(name,n));
+      const b=document.createElement("button"),swatch=document.createElement("i");
+      b.type="button";b.value=n;b.title=name;
+      b.setAttribute("aria-label",name);
+      swatch.style.backgroundColor=row.color;
+      b.append(swatch,short);
+      b.onclick=()=>{color.value=n;mark();report("");};
+      palette.append(b);
+    }
+    color.value=selected && Number(selected)<=rows.length ? selected : rows.length>1 ? "2" : "1";
+    if (rows.length<2) color.value="";
+    mark();
+    whole.textContent=fragment?(fragment.startsWith("object-")?"Hele objektet":"Hele delen"):"Hele modellen";
+    whole.disabled=tool.disabled=rows.length<2;
+    el("paintAdd").disabled=rows.length>=limit();
+    report(rows.length<2?"Tilføj et filament med + eller vælg en spole i opsætningen.":"");
+  }
+  function paint(e,first,selection=false) {
+    if (!active() || !ready() || !color.value) return false;
+    const mode=selection?"selection":tool.value;
+    const mm=Math.max(.1,Math.min(200,radius.valueAsNumber || 3));
+    try {
+      const updated=change(e,first,{mode,choice:Number(color.value),angle:slider.valueAsNumber,
+        radius:mm,protect:el("paintProtect").checked});
+      if (updated) report("");
+      return updated;
+    } catch (problem) {
+      report(problem.message);
+      stroke=null;
+      return false;
+    }
+  }
+  slider.oninput=()=>{ el("paintDegrees").textContent=slider.value+"°"; };
+  radius.oninput=()=>{size.value=radius.value;};
+  size.oninput=()=>{radius.value=size.value;};
+  tool.onchange=()=>{brush.value=tool.value;updateTool();};
+  brush.onchange=()=>{tool.value=brush.value;updateTool();open();};
+  color.onchange=mark;
+  el("sliceToolPaintBtn").onclick=el("paintStart").onclick=open;
+  el("paintFinish").onclick=close;
+  el("paintBack").onclick=el("paintUndo").onclick=()=>{undo();report("");};
+  el("paintForward").onclick=el("paintRedo").onclick=()=>{redo();report("");};
+  el("paintClear").onclick=()=>{clear();report("");};
+  el("paintAdd").onclick=()=>{
+    add();
+    open();
+    color.value=String(color.options.length);
+    mark();
+    palette.scrollLeft=palette.scrollWidth;
+  };
+  whole.onclick=()=>paint(null,true,true);
+  canvas.addEventListener("pointerdown",e=>{
+    down=null;
+    if (!active() || !ready() || e.button!==0 || !e.isPrimary || !color.value) return;
+    if (!["brush","sphere"].includes(tool.value)) {
+      down={x:e.clientX,y:e.clientY,id:e.pointerId};
+      return;
+    }
+    // A stroke on empty space should orbit, just like a drag with the bucket.
+    const changed=paint(e,true);
+    if (!changed) return;
+    e.stopImmediatePropagation();
+    canvas.setPointerCapture(e.pointerId);
+    stroke={id:e.pointerId,x:e.clientX,y:e.clientY,recorded:changed===true};
+  },true);
+  canvas.addEventListener("pointermove",e=>{
+    if (down && Math.hypot(e.clientX-down.x,e.clientY-down.y)>5) down=null;
+    if (stroke?.id!==e.pointerId || !(e.buttons&1)) return;
+    e.stopImmediatePropagation();
+    const previous=stroke;
+    const dx=e.clientX-previous.x,dy=e.clientY-previous.y;
+    const steps=Math.min(8,Math.ceil(Math.hypot(dx,dy)/4));
+    for (let i=1;i<=steps && stroke;i++) {
+      const changed=paint({clientX:previous.x+dx*i/steps,clientY:previous.y+dy*i/steps},!stroke.recorded);
+      if (stroke && changed===true) stroke.recorded=true;
+    }
+    if (stroke) {stroke.x=e.clientX;stroke.y=e.clientY;}
+  },true);
+  canvas.addEventListener("pointerup",e=>{
+    if (down?.id===e.pointerId && Math.hypot(e.clientX-down.x,e.clientY-down.y)<5) paint(e,true);
+    down=stroke=null;
+  },true);
+  canvas.addEventListener("pointercancel",()=>{down=stroke=null;});
+  canvas.addEventListener("lostpointercapture",()=>{stroke=null;});
+  document.addEventListener("keydown",e=>{
+    if (!active() || !ready() || e.target.closest("input,select,textarea,[contenteditable],dialog")) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==="z") {
+      e.preventDefault();
+      if (e.shiftKey) redo(); else undo();
+    } else if (!e.metaKey && !e.ctrlKey && /^[1-9]$/.test(e.key) && Number(e.key)<=palette.children.length) {
+      palette.children[Number(e.key)-1].click();
+    }
+  });
+  updateTool();
+  return {render,status,report};
+};

@@ -8,6 +8,8 @@ from xml.etree import ElementTree as ET
 import numpy as np
 import trimesh
 
+import slice_paint
+
 UNITS = {"micron": .001, "millimeter": 1, "centimeter": 10, "meter": 1000,
          "inch": 25.4, "foot": 304.8}
 MAX_FACES = 1_000_000
@@ -88,7 +90,14 @@ def _groups(config):
     return result
 
 
-def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=None):
+def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=None, source_model=None):
+    """Read an entire printable plate or one original model from our editable 3MF.
+
+    In the editor only, recover the original local vertices. Its validated
+    placement and component edits are applied once by the stage or slicer.
+    """
+    if source_model is not None and (type(source_model) is not int or not 1 <= source_model <= 32):
+        raise ProjectError("Ugyldigt modelnummer på pladen.")
     config = _model_settings(path)
     groups = _groups(config)
     if first_nonempty:
@@ -103,6 +112,7 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
     parts = []
     remaining = MAX_FACES
     documents = {}
+    detail_left = slice_paint.MAX_DETAIL
     visits = 0
     with zipfile.ZipFile(path) as archive:
         if len(archive.infolist()) > 4096 or sum(i.file_size for i in archive.infolist()
@@ -138,7 +148,7 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
             return value or default
 
         def visit(item, parent, matrix, depth, color=1, volumes=None):
-            nonlocal remaining, visits
+            nonlocal remaining, visits, detail_left
             visits += 1
             if depth > 24 or visits > 4096:
                 raise ValueError("For mange komponenter i 3MF.")
@@ -147,7 +157,7 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
             obj = document(name)[1].get(item.get("objectid"))
             if obj is None:
                 raise ValueError("Manglende 3MF-objekt.")
-            placement = matrix @ _matrix(item)
+            placement = matrix if source_model is not None and depth <= 1 else matrix @ _matrix(item)
             oid = item.get("objectid")
             if depth == 0 and oid in settings:
                 color = extruder(settings[oid], 1)
@@ -177,20 +187,20 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
             if not len(f) or f.min() < 0 or f.max() >= len(v) or not np.isfinite(v).all():
                 raise ValueError("Ugyldige trekanter i 3MF.")
             if paint is not None:
+                mirrored = np.linalg.det(placement[:3, :3]) < 0
                 for index, face in enumerate(faces):
                     code = face.get("paint_color", "").upper()
-                    # Import only whole-triangle assignments. Never copy arbitrary
-                    # serialized subdivision trees to a new Studio project.
-                    value = color
-                    if code in ("4", "8"):
-                        value = int(code) // 4
-                    elif len(code) == 2 and code[1] == "C" and code[0] in "0123456789ABCDEF":
-                        value = 3 + int(code[0], 16)
-                    elif code not in ("", "0"):
-                        raise ProjectError(
-                            "Pladen har detaljeret farvemaling, som ikke kan overføres til hele trekanter. "
-                            "Brug Bambu Studio for at bevare farverne.")
-                    if value > 1:
+                    # Repeated component references may multiply a compact tree
+                    # from a small XML document far beyond the editing budget.
+                    if len(code) > 2:
+                        detail_left -= len(code)
+                        if detail_left < 0:
+                            raise ProjectError("3MF-projektet indeholder for meget detaljemaling.")
+                    try:
+                        value = slice_paint.convert(code or color, default=color, mirror=mirrored)
+                    except ValueError as exc:
+                        raise ProjectError(str(exc)) from exc
+                    if value != 1:
                         paint[str(first + index)] = value
             piece = trimesh.Trimesh(v, f, process=False)
             piece.apply_transform(placement)
@@ -214,6 +224,10 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
             if members is not None and (oid, index) not in members:
                 continue
             seen.add((oid, index))
+            if source_model is not None:
+                obj = settings.get(oid)
+                if obj is None or obj.find(f"metadata[@key='fjord3d_model'][@value='{source_model}']") is None:
+                    continue
             if item.get("printable", "1").lower() not in {"0", "false"}:
                 if structure is not None:
                     name = part_name(settings.get(oid), f"Objekt {len(structure)+1}")
@@ -234,15 +248,15 @@ def load(path):
     return trimesh.load(str(path), file_type="stl", force="mesh", process=False)
 
 
-def arrange(mesh, params, angles, bed):
+def placement(mesh, params, angles, bed):
     # Keep the original file's pivot when a child moves. Recentring the
     # resulting bounding box would also move every unselected sibling.
     mesh.apply_translation(-mesh.bounds.mean(axis=0))
     basis = np.diag([params[k] / 100 for k in ("sx", "sy", "sz")] + [1.])
     for angle, axis in zip(angles, np.eye(3)):
         basis = trimesh.transformations.rotation_matrix(math.radians(angle), axis) @ basis
-    mesh.apply_transform(basis)
-    low, high = mesh.bounds
+    points = trimesh.transform_points(mesh.vertices, basis)
+    low, high = points.min(axis=0), points.max(axis=0)
     span = high - low
     if not np.isfinite(span).all() or np.any(span < .001):
         raise ValueError("Modellen har ugyldige dimensioner.")
@@ -250,6 +264,15 @@ def arrange(mesh, params, angles, bed):
     if bed is not None:
         size = np.array(bed)
         offset = offset + size / 2
+    translation = [*(offset - (low[:2] + high[:2]) / 2), params.get("z", 0) - low[2]]
+    return basis, translation
+
+
+def arrange(mesh, params, angles, bed):
+    basis, translation = placement(mesh, params, angles, bed)
+    mesh.apply_transform(basis)
+    reflected = np.linalg.det(basis[:3, :3]) < 0
+    reversed_parts = set()
     if params.get("edits"):
         # Ranges always come from the server's 3MF traversal, never from a client.
         counts = params.get("volume_counts") or mesh.metadata.get("volume_counts", [])
@@ -269,8 +292,15 @@ def arrange(mesh, params, angles, bed):
             mesh.vertices[vertices] = trimesh.transform_points(mesh.vertices[vertices], matrix)
             if np.linalg.det(matrix[:3, :3]) < 0:
                 mesh.faces[span_faces] = mesh.faces[span_faces, ::-1]
-    mesh.apply_translation([*(offset - (low[:2] + high[:2]) / 2), params.get("z", 0) - low[2]])
+                reversed_parts.add(part)
+    if reversed_parts:
+        mesh.metadata["mirrored_ranges"] = [(starts[i], starts[i+1]) for i in range(len(counts))
+                                              if (i in reversed_parts) != reflected]
+    elif reflected:
+        mesh.metadata["mirrored_ranges"] = [(0, len(mesh.faces))]
+    mesh.apply_translation(translation)
     if bed is not None:
+        size = np.array(bed)
         lo, hi = mesh.bounds
         if np.any(lo[:2] < -.001) or np.any(hi[:2] > size + .001) or lo[2] < -.001:
             raise ValueError("Modellen ligger uden for printpladen eller under den.")
@@ -282,7 +312,8 @@ def combine_parts(primary, parts, bed):
     total = len(primary.faces)
     for i, item in enumerate(parts, 2):
         source = Path(item["path"])
-        mesh = project_mesh(source, plate=item["source_plate"]) if source.suffix.lower() == ".3mf" else load(source)
+        mesh = (project_mesh(source, plate=item["source_plate"], source_model=item.get("source_model"))
+                if source.suffix.lower() == ".3mf" else load(source))
         total += len(mesh.faces)
         if total > 4 * MAX_FACES:
             raise ValueError("Der er for mange trekanter på pladen. Flyt en del til en ny plade.")
@@ -292,18 +323,20 @@ def combine_parts(primary, parts, bed):
             raise ValueError(f"Del {i} overlapper en anden del. Vælg Arrangér under Objekter.")
         bounds.append((lo, hi))
         meshes.append(mesh)
-    return trimesh.util.concatenate(meshes)
+    combined = trimesh.util.concatenate(meshes)
+    counts, reversed_ranges = [], []
+    offset = 0
+    for part in meshes:
+        counts.append(len(part.faces))
+        reversed_ranges.extend((a + offset, b + offset) for a, b in part.metadata.get("mirrored_ranges", []))
+        offset += counts[-1]
+    combined.metadata.update(part_counts=counts, mirrored_ranges=reversed_ranges, part_bounds=bounds)
+    return combined
 
 
-def painted_project(mesh, assignments, count, path):
-    """Studio encodes an unsplit triangle in one or two reversed hex nibbles."""
-    colors = {}
-    for index, value in assignments.items():
-        if not index.isdecimal() or len(index) > 8 or int(index) >= len(mesh.faces):
-            raise ValueError("Farvevalget passer ikke til modellen.")
-        if type(value) is not int or not 1 <= value <= count:
-            raise ValueError("Ugyldigt malingsfilament.")
-        colors[int(index)] = value
+def painted_project(mesh, assignments, count, path, other_parts=()):
+    """Pass only normalized per-face assignments and printable geometry to Studio."""
+    colors = slice_paint.merge(mesh, [assignments, *other_parts], count)
     mesh.merge_vertices()
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -320,6 +353,6 @@ def painted_project(mesh, assignments, count, path):
             model.write(b'</vertices><triangles>')
             for i, (a, b, c) in enumerate(mesh.faces):
                 color = colors.get(i, 1)
-                code = str(color * 4) if color < 3 else f"{color-3:X}C"
+                code = slice_paint.code(color) if type(color) is int else color
                 model.write(f'<triangle v1="{a}" v2="{b}" v3="{c}" paint_color="{code}"/>'.encode())
             model.write(b'</triangles></mesh></object></resources><build><item objectid="1"/></build></model>')
