@@ -50,6 +50,41 @@ def test_plate_names_round_trip_in_manifest_and_studio_metadata(tmp_path):
             project.prepare([dict(PLATE, name=invalid)], CATALOG, BEDS, INFO)
 
 
+def test_large_editor_archive_reuses_objects_and_invalidates_on_replace(tmp_path, monkeypatch):
+    # A model partition can occupy more than 36 small build plates. Exercise
+    # the complete editor path with a real multi-object 3MF and local painting.
+    def make(radius):
+        items = project.prepare([PLATE]*37, CATALOG, BEDS, INFO)
+        path = tmp_path / "source.stl"
+        trimesh.creation.icosphere(subdivisions=3, radius=radius).export(path)
+        for plate in items:
+            plate["models"][0]["path"] = str(path)
+        archive = tmp_path / "new.3mf"
+        project.export(items, archive)
+        return archive.replace(tmp_path / "large.3mf")
+
+    reads = []
+    read = geometry._read_model
+
+    def trace(*args):
+        reads.append(args[1])
+        return read(*args)
+
+    monkeypatch.setattr(geometry, "_read_model", trace)
+    path = make(4)
+    with zipfile.ZipFile(path) as archive:
+        assert archive.getinfo("3D/3dmodel.model").file_size > 1_000_000
+    for plate in (1, 37, 17):
+        structure, colors = [], {}
+        mesh = geometry.project_mesh(path, plate=plate, source_model=1, structure=structure, paint=colors)
+        assert np.allclose(mesh.extents, [8]*3)
+        assert colors and structure[0]["name"] == FIRST["name"]
+    assert len(reads) == 1
+    make(6)
+    assert np.allclose(geometry.project_mesh(path, plate=37, source_model=1).extents, [12]*3)
+    assert len(reads) == 2
+
+
 def test_reopen_without_originals(tmp_path):
     other = dict(FIRST, file_id=48, name="Anden", geometry=dict(x=-24), paint={"4": 2})
     path = write(tmp_path, [dict(PLATE, models=[FIRST, other]), dict(PLATE, models=[]),
@@ -168,7 +203,7 @@ def test_validate_paint_trees_and_offsets(tmp_path):
 
 
 def test_project_limits_and_untrusted_metadata(tmp_path):
-    for plates in ([], [PLATE]*37, [dict(PLATE, models=[])], [dict(PLATE, models=[FIRST]*33)],
+    for plates in ([], [PLATE]*(project.MAX_PLATES+1), [dict(PLATE, models=[])], [dict(PLATE, models=[FIRST]*33)],
                    [dict(PLATE, process="unknown")], [dict(PLATE, rows=[dict(ROWS[0], profile="../../test")])],
                    [dict(PLATE, models=[dict(FIRST, file_id=True)])],
                    [dict(PLATE, models=[dict(FIRST, rotation={"x": float("nan")})])]):

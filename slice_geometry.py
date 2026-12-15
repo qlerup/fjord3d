@@ -1,7 +1,10 @@
 """Import printable 3MF geometry without forwarding uploaded scripts to Studio."""
 import math
+import os
 import posixpath
+import threading
 import zipfile
+import zlib
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -13,6 +16,8 @@ import slice_paint
 UNITS = {"micron": .001, "millimeter": 1, "centimeter": 10, "meter": 1000,
          "inch": 25.4, "foot": 304.8}
 MAX_FACES = 1_000_000
+MAX_PLATES = 144
+MAX_MODELS = 256
 
 
 def transform(raw):
@@ -90,6 +95,59 @@ def _groups(config):
     return result
 
 
+def _read_model(archive, member):
+    raw = archive.read(member)
+    if b"<!DOCTYPE" in raw or b"\0" in raw:
+        raise ValueError("Ugyldig 3MF XML.")
+    root = ET.fromstring(raw)
+    return root, {o.get("id"): o for o in root.findall("{*}resources/{*}object")}
+
+
+class _PackedObjects:
+    """Keep independent XML fragments instead of a large live vertex tree."""
+
+    def __init__(self, objects):
+        self.data = {key: zlib.compress(ET.tostring(value, encoding="utf-8"), 1)
+                     for key, value in objects.items()}
+
+    def get(self, key):
+        data = self.data.get(key)
+        return ET.fromstring(zlib.decompress(data)) if data else None
+
+
+_editor_lock = threading.Lock()
+_editor_snapshot = None
+
+
+def _editor_document(archive, member):
+    # The editor requests one model per HTTP call. A split project may have
+    # hundreds. Share only the last large, immutable document in this process.
+    # File access is still checked for every request. Use the already opened
+    # descriptor to invalidate the snapshot even on atomic replacement.
+    global _editor_snapshot
+    info = archive.getinfo(member)
+    if info.file_size < 1_000_000 or not archive.filename:
+        return _read_model(archive, member)
+    st = os.fstat(archive.fp.fileno())
+    key = (archive.filename, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns,
+           info.filename, info.CRC)
+    with _editor_lock:
+        if _editor_snapshot and _editor_snapshot[0] == key:
+            return _editor_snapshot[1]
+        root, objects = _read_model(archive, member)
+        items = root.findall("{*}build/{*}item")
+        if not 8 <= len(objects) <= 4096 or len(items) > 4096:
+            return root, objects
+        header = ET.Element("model", unit=root.get("unit", "millimeter"))
+        build = ET.SubElement(header, "build")
+        for item in items:
+            ET.SubElement(build, "item", item.attrib)
+        packed = _PackedObjects(objects)
+        if sum(map(len, packed.data.values())) <= 32 * 1024**2:
+            _editor_snapshot = key, (header, packed)
+        return header, packed
+
+
 def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=None, source_model=None):
     """Read an entire printable plate or one original model from our editable 3MF.
 
@@ -124,12 +182,8 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
             if name not in documents:
                 if name not in names:
                     raise ValueError("Manglende 3MF-model.")
-                raw = archive.read(names[name])
-                if b"<!DOCTYPE" in raw or b"\0" in raw:
-                    raise ValueError("Ugyldig 3MF XML.")
-                root = ET.fromstring(raw)
-                objects = {o.get("id"): o for o in root.findall("{*}resources/{*}object")}
-                documents[name] = root, objects
+                read = _editor_document if name == main and source_model is not None else _read_model
+                documents[name] = read(archive, names[name])
             return documents[name]
 
         settings = {obj.get("id"): obj for obj in config.findall("object")}

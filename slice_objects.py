@@ -35,7 +35,7 @@ def prepare(layout, count):
                          orient=item.get("orient") is True, params=params))
         if item.get("source_model") is not None:
             rows[-1]["source_model"] = number("source_model", 1, 32, integer=True)
-            rows[-1]["source_plate"] = number("source_plate", 1, 36, integer=True)
+            rows[-1]["source_plate"] = number("source_plate", 1, geometry.MAX_PLATES, integer=True)
     if {r["filament"] for r in rows} != set(range(1, count+1)):
         raise ValueError("Tildel hvert filament mindst ét objekt.")
     return dict(manual=layout["manual"], objects=rows)

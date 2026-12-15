@@ -27,8 +27,8 @@ import slicer_options as options
 MANIFEST = "Metadata/fjord3d.json"
 SCHEMA = 1
 MAX_META = 4_000_000
-MAX_PLATES = 36
-MAX_MODELS = 128
+MAX_PLATES = geometry.MAX_PLATES
+MAX_MODELS = geometry.MAX_MODELS
 STUDIO = options.STUDIO["version"].lstrip("v")
 IDENTITY = "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"
 ERROR = geometry.ProjectError
@@ -146,7 +146,7 @@ def _expand_layout(item):
 
 def _plates(raw):
     if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_PLATES:
-        raise ERROR("Et projekt kan indeholde 1–36 plader.")
+        raise ERROR(f"Et projekt kan indeholde 1–{MAX_PLATES} plader.")
     plates, count = [], 0
     for item in raw:
         setup = _preset(item)
@@ -176,7 +176,7 @@ def _plates(raw):
 def prepare(raw, machines, beds, info):
     """Resolve all preset references against this account's installed profiles."""
     if not isinstance(raw, list) or len(raw) > MAX_PLATES:
-        raise ERROR("Vælg højst 36 plader.")
+        raise ERROR(f"Vælg højst {MAX_PLATES} plader.")
     raw = [_expand_layout(item) for item in raw]
     plates = _plates(raw)
     for plate, item in zip(plates, raw):
