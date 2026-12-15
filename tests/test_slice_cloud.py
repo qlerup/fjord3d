@@ -13,7 +13,7 @@ import pytest
 import bambu_cloud as cloud
 import studio_bridge
 from studio_service.calibrations import table
-from studio_service.presets import is_preset_question
+from studio_service.presets import classify_labels, is_preset_question
 
 
 class User(UserMixin):
@@ -270,6 +270,11 @@ def test_only_the_complete_studio_preset_question_is_accepted():
     assert not is_preset_question(question.replace("from", "to"))
     assert not is_preset_question("Synchronization")
     assert not is_preset_question("Send print job")
+    assert classify_labels([]) == "missing"
+    assert classify_labels(["Yes", "No"]) == "missing"
+    assert classify_labels(["Synchronization", *question.splitlines(), "Yes", "No"]) == "match"
+    assert classify_labels([question.replace("personal", "per\u200bsonal")]) == "match"
+    assert classify_labels([question, "Delete local settings"]) == "different"
 
 
 def test_studio_profile_progress_is_scoped_to_the_session(service, monkeypatch):

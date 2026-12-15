@@ -13,6 +13,8 @@ from PIL import Image, ImageChops, ImageGrab, ImageOps
 from Xlib import X, XK, error
 from Xlib.ext import xtest
 
+from presets import is_preset_question
+
 
 HISTORY = "Flow Dynamics Calibration Result"
 PROFILE_WINDOWS = ("Synchronization", "Loading")
@@ -111,6 +113,40 @@ def click_unchanged(screen, before, image, box, x, y):
     screen.sync()
 
 
+def preset_prompt_matches(image):
+    # Some Studio builds expose no usable text via AT-SPI. The English
+    # dialog still renders the question next to the 64px information icon.
+    try:
+        state = subprocess.check_output(["/usr/bin/python3", "/service/presets.py"],
+                                        timeout=2, stderr=subprocess.DEVNULL, text=True).strip()
+    except (OSError, subprocess.SubprocessError):
+        state = "missing"
+    if state == "match":
+        return True
+    if state == "different":
+        return False
+    body = image.crop((104, 7, image.width - 4, image.height - 35))
+    text = " ".join(entry[0] for entry in words(body, psm=6))
+    return is_preset_question(text)
+
+
+def preset_yes_button(image):
+    # This specific MsgDialog has two 58x24 controls with 20px spacing.
+    # Require the green primary control and verify the Yes/No order.
+    w, h = image.size
+    primary = image.crop((w - 157, h - 31, w - 117, h - 13)).convert("RGB")
+    green = sum(1 for r, g, b in primary.get_flattened_data() if g > 120 and g > r * 1.6 and g > b * 1.2)
+    if green < 440:
+        return False
+    yes = words(primary, reverse=True)
+    if len(yes) == 1 and yes[0][0] == "Yes" and yes[0][3] >= 50:
+        return True
+    # Small white-on-green text is sometimes unreadable. The adjacent No
+    # label is drawn on white and can independently confirm the layout.
+    no = words(image.crop((w - 79, h - 31, w - 39, h - 13)))
+    return len(no) == 1 and no[0][0] == "No" and no[0][3] >= 50
+
+
 def profile_step(screen):
     """One bounded login step. Never answer other notices or press a default key."""
     before = active(screen)
@@ -120,23 +156,19 @@ def profile_step(screen):
     if not (400 <= w <= 900 and 100 <= h <= 300 and 0 <= x <= 1280-w and 0 <= y <= 900-h):
         raise NavigationError("profiles")
     box = x, y, x + w, y + h
+    # X11 announces the modal before its first draw.
+    time.sleep(.15)
     image = crop(box)
-    # Check the whole accessible message, including any lines below the fold.
-    result = subprocess.run(["/usr/bin/python3", "/service/presets.py"], timeout=4,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if result.returncode:
+    if not preset_prompt_matches(image):
         raise NavigationError("profiles")
-    # MsgDialog has two 58x24 buttons with 20px spacing in this Studio build.
-    button = image.crop((w - 157, h - 31, w - 117, h - 13))
-    labels = words(button, reverse=True)
-    if len(labels) != 1 or labels[0][0] != "Yes" or labels[0][3] < 50:
-        raise NavigationError("profiles")
+    if not preset_yes_button(image):
+        raise NavigationError("profile_button")
     click_unchanged(screen, before, image, box, w - 137, h - 22)
     for _ in range(10):
         time.sleep(.1)
         if active(screen)[0] != "Synchronization":
             return "profiles"
-    raise NavigationError("profiles")
+    raise NavigationError("changed")
 
 
 def nav_tab(screen, label):

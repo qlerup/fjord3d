@@ -155,6 +155,7 @@ def _studio_action(owner, view, action, body):
             "select": "Kontrollér den valgte printer i Bambu-panelet, og vælg Flow Dynamics.",
             "login": "Log ind via Forbind Bambu først.",
             "profiles": "Bambus spørgsmål om profiler kunne ikke genkendes. Åbn Bambu-panelet for at fortsætte.",
+            "profile_button": "Bambus Ja-knap kunne ikke genkendes. Åbn Bambu-panelet for at fortsætte.",
             "install": "Åbn Bambu-panelet for at afslutte installationen af netværkspluginet.",
             "side": "Den valgte dyse er ikke tilgængelig på printeren.",
             "window": "Afslut den åbne dialog i Bambu-panelet, og prøv igen.",
