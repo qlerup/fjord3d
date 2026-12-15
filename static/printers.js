@@ -3,7 +3,7 @@ window.initPrinters = function ({file, open, materials, showSetup, pickModels, u
   const el = id => document.getElementById(id);
   const panel = el("printerPanel"), page = el("tab-printers"), dock = el("printerDock");
   const picker = el("lanSerial"), grid = el("lanCards"), message = el("lanMessage");
-  const start = el("lanStart"), wide = matchMedia("(min-width:1001px)");
+  const start = el("lanStart"), all = el("lanAll");
   const allOption = new Option("", "");
   let allPrinters = false;
   const compact = matchMedia("(max-width:880px)"), resultActions = el("openLayers").parentElement;
@@ -77,7 +77,7 @@ window.initPrinters = function ({file, open, materials, showSetup, pickModels, u
     toast.className = "btn";
     toast.type = "button";
     toast.textContent = printer.name+" · "+message;
-    toast.onclick = () => { select(printer.serial); open(); showCard(printer.serial); toast.remove(); };
+    toast.onclick = () => { open(); select(printer.serial); showCard(printer.serial); toast.remove(); };
     el("printerAlerts").append(toast);
     setTimeout(() => toast.remove(), 12000);
     if (system && window.Notification?.permission === "granted") {
@@ -96,7 +96,7 @@ window.initPrinters = function ({file, open, materials, showSetup, pickModels, u
   const setup = window.initPrinterSetup({el, call, note, paired(p) {
     offer = false;
     invalidateList();
-    allPrinters = false;
+    allPrinters = !slicer && !cards.has(p.serial) && printers.length>0;
     selected = p.serial;
     calibration.forget(p.serial);
     cards.get(p.serial)?.destroy();
@@ -114,8 +114,8 @@ window.initPrinters = function ({file, open, materials, showSetup, pickModels, u
   const review = window.initPrinterPrint({el, call, note, select, devices, label, setup, refresh,
     job(p) {
       pending.set(p.serial, "Printeren accepterede printstart. Følg jobbet her.");
-      select(p.serial);
       open();
+      select(p.serial);
       showCard(p.serial);
       cards.get(p.serial)?.poll();
     }});
@@ -126,11 +126,14 @@ window.initPrinters = function ({file, open, materials, showSetup, pickModels, u
     spools.sync();
     sync();
   }
+  all.onclick = () => {
+    allPrinters = true;
+    sync();
+    cards.get(selected)?.action("choose").focus();
+  };
   picker.onchange = () => {
     if (!picker.value && allOption.parentElement===picker) {
-      allPrinters=true;
-      sync();
-      panel.scrollIntoView({block:"start"});
+      all.click();
       return;
     }
     select(picker.value);
@@ -158,31 +161,33 @@ window.initPrinters = function ({file, open, materials, showSetup, pickModels, u
   compact.addEventListener("change", syncResultActions);
   function sync() {
     syncResultActions();
-    // Keep a single printer in the slicer. A phone can also monitor all
-    // paired devices at once without changing the printer used for slicing.
-    const stackable = !slicer && !wide.matches && printers.length>1;
-    if (!stackable) {
-      allOption.remove();
+    const multiple = !slicer && printers.length>1;
+    if (!multiple) {
       allPrinters=false;
+      allOption.remove();
     } else if (allOption.parentElement!==picker) {
       allOption.textContent=tr("Alle printere");
       picker.add(allOption);
     }
     picker.hidden = !printers.length || allPrinters;
     picker.value = selected;
-    const single = slicer || (!wide.matches && !allPrinters) || printers.length===1;
+    const single = !allPrinters;
+    all.hidden = !multiple || allPrinters;
     grid.classList.toggle("single", single);
     const active=cards.get(selected)?.node;
     const choice=active?.querySelector(".lan-identity") || start;
     if (picker.parentElement!==choice) choice.append(picker);
     panel.classList.toggle("has-choice", printers.length>1 && !allPrinters);
     for (const [serial,c] of cards) {
+      const {name,model} = c.printer;
+      const duplicate = allPrinters && printers.some(p=>p.serial!==serial && p.name===name);
+      c.field("model").textContent = [name!==model && model, duplicate && "SN · "+serial.slice(-6)].filter(Boolean).join(" · ");
       c.node.hidden = single && serial !== selected;
-      c.action("choose").hidden=!allPrinters && serial===selected;
+      c.action("choose").hidden = single;
+      c.node.querySelector(".lan-monitor").inert = allPrinters;
       c.sync();
     }
   }
-  wide.addEventListener("change",sync);
   function loading(active) {
     picker.disabled = printers.length<2;
     for (const id of ["lanLoading","printerLoad"]) {
@@ -206,6 +211,8 @@ window.initPrinters = function ({file, open, materials, showSetup, pickModels, u
     listRequest = call("list").then(data => {
       if (id !== generation) return false;
       if (!Array.isArray(data.printers)) throw new Error("Kunne ikke læse printerlisten.");
+      if (dashboard && !slicer && data.printers.length>1 &&
+          (printers.length<2 || !data.printers.some(p=>p.serial===selected))) allPrinters=true;
       printers = data.printers;
       for (const [serial, c] of cards) {
         const updated = printers.find(p => p.serial === serial);
@@ -330,6 +337,7 @@ window.initPrinters = function ({file, open, materials, showSetup, pickModels, u
       retry = setTimeout(() => { retry = null; syncVideo(); }, frames ? 300 : Math.min(30000, 1500*2**failures));
     }
     function syncVideo() {
+      if (allPrinters && requested) return stop(true);
       if (node.hidden || !visible()) { if (controller || retry || url) stop(); return; }
       if (requested && !controller && !retry) stream();
     }
@@ -380,9 +388,12 @@ window.initPrinters = function ({file, open, materials, showSetup, pickModels, u
     const camera = showCamera(card);
     overview.init(card);
     field("name").textContent = printer.name;
-    field("model").textContent = printer.model || "";
     field("identity").textContent = [printer.model, serial].filter(Boolean).join(" · ");
-    action("choose").onclick=()=>{select(serial);showCard(serial);};
+    action("choose").onclick=()=>{
+      select(serial);
+      all.focus({preventScroll:true});
+      showCard(serial);
+    };
     action("slice").onclick=()=>{
       if (slicer) {
         if (spools.usePrinter(printer)) showSetup();
@@ -445,7 +456,12 @@ window.initPrinters = function ({file, open, materials, showSetup, pickModels, u
       }
       previous = r;
     }
+    function describeCard() {
+      const job = ticket ? [field("job").textContent,field("state").textContent,field("percent").textContent] : [];
+      action("choose").setAttribute("aria-label",[label(printer),field("online").textContent,...job].filter(Boolean).join(" · "));
+    }
     function syncCard() {
+      describeCard();
       node.classList.toggle("selected", serial === selected);
       const slice = action("slice");
       slice.hidden = printer.unavailable || !printer.model || !pickModels;
@@ -492,6 +508,7 @@ window.initPrinters = function ({file, open, materials, showSetup, pickModels, u
         overview.sync(card, true);
       } finally {
         loading = false;
+        describeCard();
         if (needed() && !operating) timer = setTimeout(poll, ticket && visible() && !node.hidden ? 6000 : 20000);
       }
     }
@@ -549,6 +566,7 @@ window.initPrinters = function ({file, open, materials, showSetup, pickModels, u
   return {
     spools,
     dashboard(value) {
+      if (value && !dashboard && !slicer) allPrinters = true;
       dashboard = value;
       if (value && !slicer) { page.append(panel); refresh(); }
       sync();

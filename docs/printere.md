@@ -16,7 +16,7 @@ På pc'en kan du gå til **Device** i Bambu Studio, vælge printeren under **Oth
 
 ## Printeroverblik på telefon og computer
 
-Åbn **Printere** i Fjord3D eller **Printer** i sliceren. De to steder viser samme panel. Har du flere printere, kan du trykke på navnet for at skifte. Vælg **Alle printere** på telefonen for at se kortene under hinanden. Tryk på **Vælg** på et kort for at gå tilbage til én printer. På en stor skærm står kortene ved siden af hinanden. På telefonen kan du skifte tilbage til **Objekter** eller **Opsætning** uden at lukke modellen.
+Åbn **Printere** i Fjord3D eller **Printer** i sliceren. De to steder viser samme panel. Har du flere printere, starter **Printere** med ét kort pr. printer. Tryk på et kort for at åbne printeren eller **Alle printere** for at vende tilbage. Sliceren viser altid den valgte printer. Tryk på printernavnet for at skifte. Under **Printerstyring → Dyser** kan du se placering og diameter for hver dyse, printeren registrerer. På telefonen kan du skifte tilbage til **Objekter** eller **Opsætning** uden at lukke modellen.
 
 - Tryk på kameraikonet ved printernavnet eller stryg til venstre på printerbilledet for at åbne **Livekamera**. Tryk på printerikonet eller stryg til højre for at lukke videoen. Kameraet kræver LAN Only Liveview.
 - Du kan se op til to temperaturer ved siden af printeren. Resten vises under **Printerstyring**. Tryk på en temperatur for at se målt værdi og måltemperatur i °C. En streg betyder, at printeren ikke har sendt en måling. **Dyser** viser også hotends i magasinet, når printeren rapporterer dem.

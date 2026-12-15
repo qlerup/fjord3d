@@ -19,11 +19,13 @@
     <p>Forbind din Bambu Lab-printer på lokalnetværket. Du kan stadig slice uden en printer.</p>
     <button type="button" class="btn primary" id="lanAddFirst">{{ icon("plus") }} Forbind printer</button>
   </div>
+  <button type="button" class="btn" id="lanAll" hidden>{{ icon("next") }} Alle printere</button>
   <div id="lanCards"></div>
 </div>
 
 <template id="lanCard">
   <article class="lan-card">
+    <button type="button" data-do="choose" hidden>{{ icon("next") }}</button>
     <section class="lan-monitor">
       <div class="lan-hero" aria-label="Printer og kamera">
         <header class="lan-head">
@@ -31,7 +33,6 @@
             <h2><span data-field="name" data-i18n-ignore></span>{{ icon("next") }}</h2>
             <div><span class="lan-indicator" data-field="online">Forbinder…</span><span data-field="model" data-i18n-ignore></span></div>
           </div>
-          <button type="button" class="btn small" data-do="choose">Vælg {{ icon("next") }}</button>
           <div class="lan-live" role="group" aria-label="Visning">
             <button type="button" class="btn small" data-do="product" aria-pressed="true" aria-label="Printer" title="Printer">{{ icon("printer3d") }}<span>Printer</span></button>
             <button type="button" class="btn small" data-do="camera" aria-pressed="false" aria-label="Livekamera" title="Livekamera">{{ icon("camera") }}<span>Livekamera</span></button>
@@ -79,9 +80,7 @@
       <div class="lan-tiles">
         <button type="button" data-do="tools">
           <span>Dyser {{ icon("next") }}</span>
-          <img data-field="toolArt" alt="" hidden>
-          <small data-field="tools"></small>
-          <b data-field="toolSize"></b>
+          <span class="lan-nozzles" data-field="tools"></span>
         </button>
         <div class="lan-extra" data-field="extraGauges" hidden></div>
         <button type="button" data-do="light" role="switch" aria-label="Kammerlys" aria-checked="false">

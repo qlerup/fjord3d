@@ -20,6 +20,7 @@ from PIL import Image
 def block_network(*args):
     raise AssertionError("Printer network disabled")
 bambu_lan.connect = block_network
+bambu_lan.discover = lambda: []
 bambu_lan.certificates = lambda host: {"8883":"a"*64, "990":"b"*64, "322":"c"*64}
 lamps = {}
 def simulate(p, command=None):
@@ -1037,7 +1038,9 @@ def check_printer_overview(page):
     expect(page.locator(".lan-gauge")).to_have_count(4)
     expect(page.locator(".lan-product .lan-gauge")).to_have_count(2)
     expect(page.locator(".lan-controls .lan-gauge")).to_have_count(2)
-    expect(page.locator(".lan-controls [data-field=toolArt]")).to_be_visible()
+    expect(page.locator(".lan-nozzle img:visible")).to_have_count(2)
+    expect(page.locator(".lan-nozzle small")).to_have_text(["Venstre", "Højre"])
+    expect(page.locator(".lan-nozzle b")).to_have_text(["0.4 mm", "0.4 mm"])
     expect(page.locator(".lan-gauge").first).to_contain_text("Venstre")
     expect(page.locator('.lan-gauge[data-symbol="heat"]')).to_contain_text("56°")
     expect(page.locator('.lan-gauge[data-symbol="chamber"]')).to_contain_text("31°")
@@ -1195,6 +1198,9 @@ def check_printers(page):
     page.click("#lanConnect")
     wizard(page,"READYTEST","H3C")
     expect(page.locator(".lan-card .online")).to_have_count(3)
+    expect(page.locator("[data-do=choose]:visible")).to_have_count(3)
+    expect(page.locator(".lan-controls:visible")).to_have_count(0)
+    page.click(".lan-card.selected [data-do=choose]")
     page.set_viewport_size(dict(width=320,height=660))
     expect(page.locator(".lan-card:visible")).to_have_count(1)
     expect(page.locator(".lan-card.selected .lan-job")).to_contain_text("Klar til print")
@@ -1218,6 +1224,8 @@ def check_printers(page):
     expect(page.locator("#lanStart")).to_be_in_viewport()
     page.select_option("#lanSerial","READYTEST")
     page.set_viewport_size(dict(width=1420,height=880))
+    expect(page.locator(".lan-card:visible")).to_have_count(1)
+    page.click("#lanAll")
     expect(page.locator(".lan-card:visible")).to_have_count(3)
     def offline(route):
         if route.request.post_data_json["serial"]=="READYTEST":
@@ -1231,6 +1239,7 @@ def check_printers(page):
     expect(page.locator(".lan-card .online")).to_have_count(2)
     expect(page.locator("#lanSerial")).to_have_value("READYTEST")
     assert_fit(page,["#printerPanel","#lanCards"])
+    page.click(".lan-card.selected [data-do=choose]")
     # Selecting a dashboard printer must also choose its physical device and matching profile.
     page.click(".lan-card.selected [data-do=slice]")
     page.locator("#pickerList .picker-row").filter(has_text="Test.stl").first.click()

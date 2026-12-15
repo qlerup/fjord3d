@@ -166,16 +166,25 @@ window.initPrinterOverview = function ({el, uiIcon, tr, inSlicer, showSetup, can
     // reporting just the bed and chamber. Additional sensors go in controls.
     renderGauges(card,card.field("gauges"),list.slice(0,2));
     renderGauges(card,card.field("extraGauges"),list.slice(2));
-    const tools=r.nozzles || [];
-    const diameters=[...new Set(tools.map(t=>t.diameter).filter(Boolean))];
-    const mounted=tools.filter(t=>t.physical<16);
-    card.field("toolSize").textContent=diameters.length ? diameters.join(" / ")+" mm" :
-      tools.length>1 ? tools.length+" "+tr("dyser") : tr("Vis detaljer");
-    let summary="";
-    if (tools.length>2 && mounted.length===1) summary=toolName(mounted[0]);
-    else if (tools.length===1) summary=tools[0].flow || "";
-    else if (diameters.length===1 && tools.every(t=>t.diameter===diameters[0])) summary=tools.length+" "+tr("dyser");
-    card.field("tools").textContent=summary;
+    const tools=[...(r.nozzles || [])];
+    if (tools.length===2 && tools.every(t=>t.position<2)) tools.sort((a,b)=>b.position-a.position);
+    const target=card.field("tools");
+    const labels=tools.map(t=>[toolName(t), t.diameter ? t.diameter+" mm" : "—",
+      t.position>=16 && t.physical<16 ? tr("Monteret") : ""]);
+    const key=JSON.stringify(labels);
+    if (card.toolKey===key) return;
+    card.toolKey=key;
+    target.replaceChildren();
+    if (!labels.length) target.append(create("small","",tr("Ingen dysedata fra printeren.")));
+    for (const [name,size,mounted] of labels) {
+      const item=create("span","lan-nozzle");
+      const image=create("img");
+      image.alt="";
+      picture(image,"/api/slice/lan/art/hotend.png");
+      item.append(image,create("small","",name),create("b","",size));
+      if (mounted) item.append(create("small","lan-mounted",mounted));
+      target.append(item);
+    }
   }
   function printJob(card,r) {
     const {node,field,action}=card;
@@ -336,7 +345,6 @@ window.initPrinterOverview = function ({el, uiIcon, tr, inSlicer, showSetup, can
     if (visible && !card.artRequested) {
       const {printer,field}=card;
       if (printer.model) picture(field("illustration"),"/api/slice/lan/art/"+encodeURIComponent(printer.model)+".png?v=2");
-      if (!printer.unavailable) picture(field("toolArt"),"/api/slice/lan/art/hotend.png");
       card.artRequested=true;
     }
     if (detail?.card!==card) return;
