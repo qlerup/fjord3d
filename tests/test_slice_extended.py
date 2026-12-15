@@ -210,6 +210,31 @@ def test_3mf_image_only_fallback_keeps_transparent_margins(tmp_path):
         assert image.getpixel((60, 60)) == (66, 143, 191, 255)
 
 
+def test_3mf_fallback_skips_empty_plates(tmp_path):
+    import app
+    from PIL import Image
+
+    source = tmp_path / "large.3mf"
+    output = tmp_path / "fallback.png"
+    empty = io.BytesIO()
+    Image.new("RGBA", (128, 128), (250, 250, 250, 0)).save(empty, "PNG")
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr("Metadata/plate_1.png", empty.getvalue())
+        archive.writestr("Metadata/plate_1_small.png", empty.getvalue())
+    assert not app._write_3mf_embedded_thumbnail(source, output, size_px=120)
+    assert not output.exists()
+    second = Image.new("RGBA", (128, 128))
+    second.paste("#428fbf", (10, 4, 26, 36))
+    preview = io.BytesIO()
+    second.save(preview, "PNG")
+    with zipfile.ZipFile(source, "a") as archive:
+        archive.writestr("Metadata/plate_2.png", preview.getvalue())
+    assert app._write_3mf_embedded_thumbnail(source, output, size_px=120)
+    with Image.open(output) as image:
+        assert image.getpixel((60, 60)) == (66, 143, 191, 255)
+        assert image.getbbox() == (36, 13, 83, 107)
+
+
 def test_independent_3mf_component_under_a_transformed_parent(tmp_path):
     import numpy as np
 

@@ -200,13 +200,9 @@
 .file-grid .file-preview {grid-column:1/-1; aspect-ratio:1.35; width:100%; background:#ecf0f3; isolation:isolate}
 .file-card .file-preview>img,.file-card .file-preview>video {object-fit:contain; position:absolute; inset:0}
 .file-grid .file-card .file-preview>.mesh-thumb,.file-info-preview>.mesh-thumb {
-  filter:url(#mesh-preview) saturate(.67) contrast(1.12) drop-shadow(0 9px 5px #1e324423);
-  transition:transform .28s;
+  filter:drop-shadow(0 8px 5px #1e324426);
 }
 .file-grid .file-card .file-preview:has(.mesh-thumb) {background:radial-gradient(ellipse at 50% 30%,#f7f8fa,#e9edf2)}
-.file-grid .file-card .file-preview>.project-thumb,.file-info-preview>.project-thumb {
-  filter:saturate(.67) contrast(1.12) drop-shadow(0 9px 5px #1e324423);
-}
 .file-grid .file-preview>.file-ext-badge {left:12px; top:12px; right:auto; background:#ffffffec; color:#465167; border:1px solid #dfe4ea; box-shadow:none; border-radius:6px; min-width:0; padding:5px 7px; font-size:10px; font-weight:690; letter-spacing:.04em}
 .file-grid .file-info-btn {left:auto; top:8px; right:8px; background:#ffffffed; color:var(--quiet); border:1px solid #19263710; width:30px; height:30px; border-radius:8px; padding:0}
 .file-grid .file-info-btn:hover {background:var(--ink); color:#fff}

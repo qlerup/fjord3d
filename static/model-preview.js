@@ -85,10 +85,10 @@ window.initModelPreview = function ({ modules, grid, fileById, formatSize, selec
     if (native(file)) object.rotateOnWorldAxis(new T.Vector3(1,0,0), Math.PI/2);
     object.traverse(node => {
       if (!node.isMesh) return;
-      if (!native(file)) {
+      if (!thumbnail && !native(file)) {
         for (const material of [].concat(node.material || [])) material.dispose();
         node.material = new T.MeshStandardMaterial({
-          color:thumbnail ? 0x8299b6 : 0xf46c36, side:T.DoubleSide, roughness:.64, metalness:.025,
+          color:0xf46c36, side:T.DoubleSide, roughness:.64, metalness:.025,
           flatShading:!node.geometry.attributes.normal
         });
       }
@@ -106,15 +106,8 @@ window.initModelPreview = function ({ modules, grid, fileById, formatSize, selec
     return { model, size, span };
   }
 
-  function lights(T, scene, thumbnail) {
-    const sky = new T.HemisphereLight(0xfffbf6,0xc0cce2,1.56);
-    sky.position.set(0,0,1);
-    const key = new T.DirectionalLight(0xfff8ec,2.1);
-    key.position.set(-2.2,-3.3,5);
-    const edge = new T.DirectionalLight(0xe4eeff,1.65);
-    edge.position.set(2.5,3.8,2.1);
-    scene.add(sky, key, edge);
-    if (thumbnail) return;
+  function lights(T, scene) {
+    window.FjordTurntable.light(T,scene);
     // Cast a soft contact shadow almost straight down to keep the silhouette clear.
     const overhead = new T.DirectionalLight(0xffffff,.12);
     scene.add(overhead, overhead.target);
@@ -169,17 +162,41 @@ window.initModelPreview = function ({ modules, grid, fileById, formatSize, selec
     return can;
   }
 
-  function sceneFor(lib, data, thumbnail, signal) {
+  function rotateCard(lib, data, signal) {
+    const pixels = Math.max(256, Math.min(640, 2 * canvas.parentElement.clientHeight));
+    const {scene,draw} = window.FjordTurntable.create(lib.THREE, renderer, data.model, pixels);
+    let frame, last = 0, angle = 0;
+    function tick(now) {
+      if (signal.aborted) return;
+      if (document.hidden || !canvas.isConnected || !hovered?.matches(":hover") || selecting() ||
+          grid.classList.contains("library-list") || document.querySelector("dialog[open],.modal:not(.hidden)")) {
+        stopHover();
+        return;
+      }
+      if (last) angle += .94*Math.min((now-last)/1000,.06);
+      last = now;
+      draw(angle);
+      frame = requestAnimationFrame(tick);
+    }
+    signal.addEventListener("abort",() => {
+      cancelAnimationFrame(frame);
+      disposeTree(scene);
+      renderer.renderLists.dispose();
+    },{once:true});
+    frame = requestAnimationFrame(tick);
+  }
+
+  function sceneFor(lib, data, signal) {
     const T = lib.THREE, {model, size, span} = data;
     const scene = new T.Scene();
     scene.add(model);
     const camera = new T.OrthographicCamera(-1,1,1,-1,.01,100);
     camera.up.set(0,0,1);
-    const shadow = lights(T, scene, thumbnail);
-    renderer.shadowMap.enabled = !thumbnail;
+    const shadow = lights(T, scene);
+    renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = T.VSMShadowMap;
     renderer.shadowMap.autoUpdate = false;
-    const controls = thumbnail ? null : new lib.OrbitControls(camera, canvas);
+    const controls = new lib.OrbitControls(camera, canvas);
     if (controls) {
       controls.enableDamping = false;
       controls.screenSpacePanning = true;
@@ -193,7 +210,7 @@ window.initModelPreview = function ({ modules, grid, fileById, formatSize, selec
     const axes = [...el("modelAxes").children];
     const axisVectors = [new T.Vector3(1,0,0),new T.Vector3(0,1,0),new T.Vector3(0,0,1)];
     const direction = new T.Vector3();
-    let radius = 1, frame = 0, last = 0, animate = thumbnail, can = null, showingCan = false;
+    let radius = 1, frame = 0, last = 0, animate = false, can = null, showingCan = false;
     let width = 0, height = 0, view = "iso", wireframe = false;
     const keys = new Set();
 
@@ -211,7 +228,7 @@ window.initModelPreview = function ({ modules, grid, fileById, formatSize, selec
     function render() {
       if (signal.aborted || !width || !height) return;
       renderer.render(scene,camera);
-      if (!thumbnail) drawAxes();
+      drawAxes();
     }
     function schedule() {
       if (!frame && !document.hidden && !signal.aborted) frame = requestAnimationFrame(tick);
@@ -219,15 +236,10 @@ window.initModelPreview = function ({ modules, grid, fileById, formatSize, selec
     function tick(now) {
       frame = 0;
       if (signal.aborted || document.hidden) return;
-      if (thumbnail && (!canvas.isConnected || !hovered?.matches(":hover") || selecting() ||
-          grid.classList.contains("library-list") || document.querySelector("dialog[open],.modal:not(.hidden)"))) {
-        stopHover();
-        return;
-      }
       const dt = last ? Math.min((now-last)/1000,.06) : 0;
       last = now;
       if (animate) {
-        direction.subVectors(camera.position,target).applyAxisAngle(camera.up,dt*(thumbnail ? .94 : .55));
+        direction.subVectors(camera.position,target).applyAxisAngle(camera.up,dt*.55);
         camera.position.copy(target).add(direction);
         camera.lookAt(target);
       }
@@ -265,13 +277,13 @@ window.initModelPreview = function ({ modules, grid, fileById, formatSize, selec
       const orbit = Math.hypot(dimensions.x,dimensions.y);
       const w = animate ? orbit : extent(horizontal);
       const h = animate ? orbit*Math.hypot(vertical.x,vertical.y) + Math.abs(vertical.z)*dimensions.z : extent(vertical);
-      const room = thumbnail ? .84 : Math.max(.54,Math.min(.78,1-146/height));
-      const half = Math.max(h/room, w/((thumbnail ? .88 : .84)*aspect),radius*.18)*.5;
+      const room = Math.max(.54,Math.min(.78,1-146/height));
+      const half = Math.max(h/room, w/(.84*aspect),radius*.18)*.5;
       Object.assign(camera,{left:-half*aspect, right:half*aspect, top:half, bottom:-half});
       camera.updateProjectionMatrix();
     }
     function resize() {
-      const box = thumbnail ? canvas.parentElement : pane;
+      const box = pane;
       if (!box || signal.aborted) return;
       width = Math.max(1,box.clientWidth);
       height = Math.max(1,box.clientHeight);
@@ -291,10 +303,8 @@ window.initModelPreview = function ({ modules, grid, fileById, formatSize, selec
     }
     function fit(name) {
       view = name || view;
-      if (!thumbnail) {
-        spinModel(false);
-        selectView(view);
-      }
+      spinModel(false);
+      selectView(view);
       if (showingCan) {
         const [x,y]=orientation[view];
         const right=new T.Vector3(-y,x,0).normalize();
@@ -304,7 +314,7 @@ window.initModelPreview = function ({ modules, grid, fileById, formatSize, selec
       }
       target.copy(center);
       camera.zoom = 1;
-      direction.set(...(thumbnail ? [1,-.78,.565] : orientation[view])).normalize();
+      direction.set(...orientation[view]).normalize();
       camera.position.copy(target).addScaledVector(direction,radius*6);
       camera.lookAt(target);
       controls?.update();
@@ -336,12 +346,6 @@ window.initModelPreview = function ({ modules, grid, fileById, formatSize, selec
       keys.clear();
       if (!document.hidden && animate) { last = 0; schedule(); }
     },{signal});
-    if (thumbnail) {
-      measure();
-      fit("iso");
-      schedule();
-      return;
-    }
     controls.addEventListener("change", render);
     controls.addEventListener("start",() => { spinModel(false); help.open = false; });
     canvas.addEventListener("pointermove", e => {
@@ -426,7 +430,8 @@ window.initModelPreview = function ({ modules, grid, fileById, formatSize, selec
         pane.setAttribute("aria-busy","false");
         el("modelHint").textContent = "";
       }
-      sceneFor(lib,data,thumbnail,signal);
+      if (thumbnail) rotateCard(lib,data,signal);
+      else sceneFor(lib,data,signal);
     } catch (error) {
       if (signal.aborted) return;
       if (thumbnail) { stopHover(); return; }

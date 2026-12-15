@@ -236,7 +236,7 @@ try:
 except Exception:
     THUMB_MESH_RENDER_MAX_BYTES = 512 * 1024 * 1024
 THUMB_MESH_RENDER_MAX_BYTES = max(0, min(50 * 1024 * 1024 * 1024, THUMB_MESH_RENDER_MAX_BYTES))
-THUMB_RENDER_STYLE_VERSION = "10"
+THUMB_RENDER_STYLE_VERSION = "11"
 FOLDER_PREVIEW_THUMB_LIMIT = 4
 THREEMF_THUMBNAIL_MAX_IMAGE_BYTES = 32 * 1024 * 1024
 LYS_MANIFEST_READ_BYTES = 2 * 1024 * 1024
@@ -8957,7 +8957,16 @@ def _write_embedded_image_thumbnail(image_data: bytes, output_png: Path, *, size
         with Image.open(io.BytesIO(image_data)) as src_img:
             img = ImageOps.exif_transpose(src_img)
             img = img.convert("RGBA")
-            img = ImageOps.contain(img, (safe_size_px, safe_size_px), method=resampling)
+            side = safe_size_px
+            if transparent:
+                # A 3MF can have a valid but fully transparent PNG for an empty plate.
+                # Let the caller try the next plate before accepting the preview.
+                bounds = img.getbbox()
+                if not bounds:
+                    return False
+                img = img.crop(bounds)
+                side = round(safe_size_px * .78)
+            img = ImageOps.contain(img, (side, side), method=resampling)
             background = (0, 0, 0, 0) if transparent else (15, 23, 33, 255)
             canvas = Image.new("RGBA", (safe_size_px, safe_size_px), background)
             offset = ((safe_size_px - img.width) // 2, (safe_size_px - img.height) // 2)
@@ -9338,13 +9347,35 @@ def _ensure_preview_glb_for_row(file_row: sqlite3.Row) -> Optional[Path]:
     return preview_path if preview_path.exists() else None
 
 
+def _turntable_available() -> bool:
+    return (Image is not None and Path("/usr/bin/xvfb-run").is_file()
+            and (ROOT_DIR / "static/vendor/three/build/three.module.min.js").is_file()
+            and Path("/usr/lib/python3/dist-packages/gi").is_dir())
+
+
+def _render_turntable_frame(triangles: Any, output_png: Path, size: int) -> None:
+    import numpy as np
+
+    # Only send numeric vertex data to the offline browser, never the upload or app secrets.
+    # Supersample before downscaling, including the alpha channel along thin edges.
+    pixels = min(2048, size * 2)
+    with tempfile.TemporaryDirectory(prefix="fjord-frame-") as work:
+        result = subprocess.run(
+            ["/usr/bin/xvfb-run", "-a", "timeout", "-k", "2s", "25s", "/usr/bin/python3",
+             "-I", str(ROOT_DIR / "thumbnail_frame.py"), str(pixels)],
+            input=np.asarray(triangles, dtype="<f4").tobytes(), capture_output=True,
+            env={"PATH": os.defpath, "HOME": work, "XDG_CACHE_HOME": work, "LANG": "C.UTF-8",
+                 "LIBGL_ALWAYS_SOFTWARE": "1", "LP_NUM_THREADS": "2"},
+            timeout=32, check=True,
+        )
+    with Image.open(io.BytesIO(result.stdout)) as frame:
+        if frame.size != (pixels, pixels) or not frame.getbbox():
+            raise ValueError("Empty turntable frame")
+        frame.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS).save(output_png, "PNG")
+
+
 def _render_triangles_thumbnail(triangles: Any, output_png: Path, *, size_px: int) -> None:
     import numpy as np
-    import matplotlib
-
-    matplotlib.use("Agg")
-    from matplotlib import pyplot as plt
-    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
     triangles = np.asarray(triangles, dtype=float)
     if triangles.ndim != 3 or triangles.shape[1:] != (3, 3) or len(triangles) == 0:
@@ -9366,6 +9397,19 @@ def _render_triangles_thumbnail(triangles: Any, output_png: Path, *, size_px: in
         raise RuntimeError("Mesh is empty")
 
     safe_size_px = max(96, int(size_px or THUMB_SIZE_PX))
+    if _turntable_available():
+        try:
+            _render_turntable_frame(triangles, output_png, safe_size_px)
+            return
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            app.logger.warning("Could not capture first turntable frame: %s", exc)
+
+    # Development hosts without Studio's browser runtime can still generate previews.
+    import matplotlib
+    matplotlib.use("Agg")
+    from matplotlib import pyplot as plt
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
     fig = plt.figure(figsize=(safe_size_px / 100.0, safe_size_px / 100.0), dpi=100)
     ax = fig.add_subplot(111, projection="3d")
     fig.patch.set_facecolor("none")
@@ -9522,6 +9566,10 @@ def _render_mesh_thumbnail(mesh_path: Path, output_png: Path, *, size_px: int, f
         faces = faces[::step]
 
     triangles = verts[faces]
+    if mesh_path.suffix.lower() in {".glb", ".gltf"}:
+        # Match the Y-up to Z-up rotation applied by the browser viewer.
+        triangles = triangles[:, :, [0, 2, 1]]
+        triangles[:, :, 1] *= -1
     _render_triangles_thumbnail(triangles, output_png, size_px=size_px)
 
 
@@ -9637,7 +9685,10 @@ def _process_thumbnail_for_file_id(file_id: int) -> None:
 
     _set_file_thumbnail_state(int(file_id), "processing", thumb_rel=existing_rel, error="")
     try:
-        rel_name = _generate_thumbnail_file(row, detailed=False)
+        # A single full-resolution capture avoids starting a second browser and
+        # briefly showing a mesh with sampled-out triangles for small uploads.
+        complete = ext in {".stl", ".obj", ".3mf", ".glb", ".gltf"} and _turntable_available()
+        rel_name = _generate_thumbnail_file(row, detailed=complete)
         if _thumbnail_cancel_requested(int(file_id)):
             if rel_name and rel_name != existing_rel:
                 _safe_remove_thumbnail(rel_name)
@@ -9650,7 +9701,7 @@ def _process_thumbnail_for_file_id(file_id: int) -> None:
             is_large_stl = ext == ".stl" and _mesh_render_source_exceeds_limit(file_disk_path(row))
         except Exception:
             is_large_stl = False
-        if not is_large_stl:
+        if not complete and not is_large_stl:
             enqueue_thumbnail_detail(int(file_id))
     except ThumbnailSkipped as exc:
         if _thumbnail_cancel_requested(int(file_id)):
@@ -11910,11 +11961,23 @@ def migrate_thumbnail_render_style_if_needed() -> None:
     current = str(get_setting("thumb_render_style_version", "") or "").strip()
     if current == THUMB_RENDER_STYLE_VERSION:
         return
-    if current == "9":
-        # Only 3MF needs rebuilding. Serve the existing thumbnail until the worker replaces it.
+    if current in {"9", "10"}:
+        # Keep serving existing images. Version 10 already rendered the meshes,
+        # but an empty first plate could leave a completely transparent fallback.
         with closing(get_conn()) as conn:
-            conn.execute("""UPDATE files SET thumb_status='queued'
-                            WHERE lower(ext)='.3mf' AND thumb_status='ready'""")
+            rows = conn.execute("""SELECT id, thumb_rel FROM files
+                                   WHERE lower(ext)='.3mf' AND thumb_status='ready'""").fetchall()
+            rebuild = []
+            for row in rows:
+                if current == "10" and Image is not None:
+                    try:
+                        with Image.open(_thumbnail_abs_path_from_rel(row["thumb_rel"])) as image:
+                            if image.getbbox():
+                                continue
+                    except (OSError, ValueError, Image.DecompressionBombError):
+                        pass
+                rebuild.append((row["id"],))
+            conn.executemany("UPDATE files SET thumb_status='queued' WHERE id=? AND thumb_status='ready'", rebuild)
             conn.commit()
         set_setting("thumb_render_style_version", THUMB_RENDER_STYLE_VERSION)
         return

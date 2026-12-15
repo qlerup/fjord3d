@@ -95,7 +95,7 @@
   function filePreviewHtml(file) {
     const displayName = fileDisplayName(file);
     if (file.thumb_url) {
-      return `<img src="${esc(file.thumb_url)}" alt="${esc(displayName)}" loading="lazy">`;
+      return `<img class="${file.is_3d_openable ? "mesh-thumb" : ""}" src="${esc(file.thumb_url)}" alt="${esc(displayName)}" loading="lazy">`;
     }
     if (file.external_cover_url) {
       return `<img src="${esc(file.external_cover_url)}" alt="${esc(displayName || "Link")}" loading="lazy" decoding="async">`;

@@ -54,6 +54,7 @@
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='vendor/tus.min.js', v=app_build) if local_tus else 'https://cdn.jsdelivr.net/npm/tus-js-client@4.2.3/dist/tus.min.js' }}" crossorigin="anonymous"></script>
+<script src="{{ url_for('static', filename='model-turntable.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='model-preview.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='shared.js', v=app_build) }}"></script>
 {% endblock %}

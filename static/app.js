@@ -4313,7 +4313,7 @@
   }
 
   function meshThumbnailClass(file) {
-    return [".stl", ".obj"].includes(fileNormalizedExt(file)) ? "mesh-thumb" :
+    return [".stl", ".obj", ".glb", ".gltf"].includes(fileNormalizedExt(file)) ? "mesh-thumb" :
       fileNormalizedExt(file) === ".3mf" ? "mesh-thumb project-thumb" : "";
   }
 

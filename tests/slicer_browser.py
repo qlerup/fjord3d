@@ -294,11 +294,32 @@ def check_library_previews(page):
 
 def check_model_viewer(page):
     """Use one real WebGL context for the rotating card and the full dialog."""
+    from io import BytesIO
+    from PIL import Image, ImageChops, ImageStat
+
     stl = page.locator('.file-card[data-file-id="1"] .file-preview')
     canvas = stl.locator("canvas.model-turntable")
+    page.mouse.move(2, 2)
+    stl.locator("img").evaluate("img => img.decode()")
+    poster = Image.open(BytesIO(stl.screenshot())).convert("RGB")
+    # Freeze just the first frame to compare the actual server PNG with WebGL at card size.
+    page.evaluate("""() => {
+        const build = window.FjordTurntable.create;
+        window.FjordTurntable.create = (...args) => {
+            window.FjordTurntable.create = build;
+            const frame = build(...args);
+            const draw = frame.draw;
+            frame.draw = angle => draw(window.playTurntable ? angle : 0);
+            return frame;
+        };
+    }""")
     stl.hover()
     expect(canvas).to_be_visible(timeout=12000)
+    frozen = Image.open(BytesIO(stl.screenshot())).convert("RGB")
+    error = ImageStat.Stat(ImageChops.difference(poster, frozen)).mean
+    assert max(error) < 3, error
     first = canvas.screenshot()
+    page.evaluate("window.playTurntable = true")
     page.wait_for_timeout(350)
     assert first != canvas.screenshot()
     page.mouse.move(2, 2)

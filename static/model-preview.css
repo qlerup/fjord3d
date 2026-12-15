@@ -88,7 +88,8 @@ body:has(#modelModal[open]) {overflow:hidden}
 #modelModal[data-state=ready] .model-status,#modelModal[data-state=error] .model-loader,
 #modelModal:not([data-state=ready]) :is(.model-tools,.model-help,.model-views,#modelAxes,.model-bottom,#threeCanvas) {display:none}
 #modelModal:not([data-state=ready]) .model-stage {grid-row:2/4}
-.file-preview>.model-turntable {position:absolute; inset:0; width:100%; height:100%; pointer-events:none; filter:drop-shadow(0 8px 5px #1e324426)}
+.shared-wrap .file-preview>img.mesh-thumb {object-fit:contain; filter:drop-shadow(0 8px 5px #1e324426)}
+.file-preview>.model-turntable {position:absolute; inset:0; width:100%; height:100%; object-fit:contain; pointer-events:none; filter:drop-shadow(0 8px 5px #1e324426)}
 .file-preview:has(>.model-turntable)>img {visibility:hidden}
 @media (max-width:900px) {
   #modelSourceUnits span {display:none}

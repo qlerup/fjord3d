@@ -145,3 +145,41 @@ def test_preview_migration_only_requeues_ready_3mf(library):
         conn.commit()
         app.migrate_thumbnail_render_style_if_needed()
         assert conn.execute("SELECT thumb_status FROM files WHERE id=1").fetchone()[0] == "ready"
+
+
+def test_preview_migration_repairs_blank_3mf_without_rerendering_visible_models(library, tmp_path, monkeypatch):
+    from PIL import Image
+
+    monkeypatch.setattr(app, "THUMBS_DIR", tmp_path)
+    app.set_setting("thumb_render_style_version", "10")
+    Image.new("RGBA", (128, 128)).save(tmp_path / "empty.png")
+    Image.new("RGBA", (128, 128), "#428fbf").save(tmp_path / "visible.png")
+    with closing(app.get_conn()) as conn:
+        conn.executemany("UPDATE files SET ext='.3mf',thumb_status='ready',thumb_rel=? WHERE id=?",
+                         [("empty.png", 1), ("visible.png", 2), ("missing.png", 3)])
+        conn.commit()
+        app.migrate_thumbnail_render_style_if_needed()
+        assert [tuple(row) for row in conn.execute(
+            "SELECT thumb_status,thumb_rel FROM files WHERE id IN (1,2,3) ORDER BY id"
+        )] == [("queued", "empty.png"), ("ready", "visible.png"), ("queued", "missing.png")]
+    assert app.get_setting("thumb_render_style_version") == app.THUMB_RENDER_STYLE_VERSION
+
+
+def test_uploaded_model_is_captured_at_full_size_without_a_second_render(library, monkeypatch):
+    captured = []
+    queued = []
+
+    def capture(row, *, detailed):
+        captured.append((row["id"], detailed))
+        return "809.png"
+
+    monkeypatch.setattr(app, "_turntable_available", lambda: True)
+    monkeypatch.setattr(app, "_generate_thumbnail_file", capture)
+    monkeypatch.setattr(app, "enqueue_thumbnail_detail", queued.append)
+    with closing(app.get_conn()) as conn:
+        conn.execute("UPDATE files SET ext='.stl',thumb_status='queued' WHERE id=809")
+        conn.commit()
+        app._process_thumbnail_for_file_id(809)
+        row = conn.execute("SELECT thumb_rel,thumb_status FROM files WHERE id=809").fetchone()
+        assert tuple(row) == ("809.png", "ready")
+    assert captured == [(809, True)] and not queued

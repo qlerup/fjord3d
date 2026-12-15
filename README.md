@@ -63,7 +63,7 @@ Hub administrators can require a fresh email update. Opening or returning to an 
 
 - 3D thumbnails in the file grid for `.glb`, `.gltf`, `.stl`, `.obj`, `.step`, `.stp`, `.3mf`, `.lys`
 - Open an STL, OBJ, self-contained GLB/GLTF or unsliced 3MF file to inspect it. Use the view buttons, zoom, auto-rotation, wireframe and dimensions, or compare the model to a 122 × 66 mm can. STL and OBJ measurements use the selected unit.
-- On a desktop, hover over a model card to rotate it. One shared canvas renders on demand for supported files up to 16 MiB. Reduced motion, data saving, touch and list views keep the static image.
+- On upload, the Docker worker uses Studio’s WebKitGTK runtime to save the first frame of the same Three.js turntable used by the library. It renders numeric geometry offline with a software GPU. A desktop browser can start rotating from that same view on hover. One shared canvas renders on demand for supported files up to 16 MiB. Reduced motion, data saving, touch and list views keep the static image.
 - 3MF thumbnails and the viewer use the first plate with printable geometry. The thumbnail worker falls back to the embedded image when it cannot read the mesh. Existing 3MF thumbnails refresh in the background.
 
 ### Slicer integration (Bambu Studio)

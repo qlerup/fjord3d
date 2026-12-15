@@ -305,6 +305,9 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*
 
 FROM studio-base AS web
+# Use the existing WebKitGTK and Xvfb runtime to capture the first WebGL frame offline.
+RUN apt-get update && apt-get install -y --no-install-recommends python3-gi gir1.2-webkit2-4.1 \
+    && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install -U pip setuptools wheel \
