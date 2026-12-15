@@ -151,8 +151,11 @@ def main():
             payload, _ = app._resolve_effective_slicer_profile_payload(
                 app._resolve_bambustudio_executable(), str(path), "machine")
             width, depth = app._extract_printer_bed_size_mm(payload)
-            assert profiles["printer_beds"][name] == {"width_mm": width, "depth_mm": depth}, name
-        print(len(machines), "build plates verified")
+            height = float(payload["printable_height"])
+            assert profiles["printer_beds"][name] == {
+                "width_mm": width, "depth_mm": depth, "height_mm": height,
+            }, name
+        print(len(machines), "build volumes verified")
         cases = []
         dual = {"Bambu Lab H2D", "Bambu Lab H2D Pro", "Bambu Lab H2C", "Bambu Lab X2D"}
         if args.group in ("all","single"):
