@@ -93,6 +93,11 @@
       <p class="lan-help">Printerens certifikat er dens digitale fingeraftryk. Vi viser det, inden vi sender LAN-koden. Ved senere forbindelser afviser Fjord3D et ændret fingeraftryk.</p>
     </section>
     <section hidden>
+      <p class="lan-busy" id="lanContact" role="status">Kontakter printer…</p>
+      <strong id="lanTarget" data-i18n-ignore></strong>
+      <p id="lanContactHelp" hidden>Tjek IP-adresse, LAN Only og serverens adgang til printerens netværk.</p>
+    </section>
+    <section hidden>
       <div class="lan-checks" id="lanChecks" aria-live="polite"></div>
       <label id="lanManual" hidden>Printermodel
         <select id="lanModel" class="select" data-i18n-ignore>

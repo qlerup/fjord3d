@@ -4,9 +4,9 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
   const steps = [...form.querySelectorAll("section")];
   const retry = el("lanRetry");
   const next = el("lanNext"), back = el("lanBack"), verified = el("lanVerified");
-  const names = ["Forbind printer", "Indstil printeren", "Find forbindelsen", "Test forbindelse", "Gem forbindelsen"];
+  const DETAILS = 2, CONTACT = 3, TEST = 4, SAVE = 5;
+  const names = ["Forbind printer", "Indstil printeren", "Find forbindelsen", "Kontakt", "Test forbindelse", "Gem forbindelsen"];
   const checks = [
-    ["contact", "Kontakt", "Tjek IP-adresse, LAN Only og serverens adgang til printerens netværk."],
     ["auth", "Godkendelse", "Tjek den aktuelle Access Code og Developer Mode."],
     ["status", "Printerstatus", "Kontrollér printerens serienummer og Developer Mode."],
     ["camera", "Kamera", "Kamera er valgfrit."],
@@ -140,15 +140,17 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
     generation++;
     step = n;
     steps.forEach((s,i) => { s.hidden = n !== i; });
-    el("lanStep").textContent = `Trin ${n+1} af 5`;
+    el("lanStep").hidden = !!previous;
+    el("lanStep").textContent = `Trin ${n+1} af ${steps.length}`;
     el("lanSetupTitle").textContent = previous ? "Test forbindelse" : !n && editing ? "Redigér printer" : names[n];
     note(el("lanProblem"));
     back.hidden = !n || !!previous;
-    retry.hidden = n !== 3 || !ticket;
+    retry.hidden = n !== TEST || !ticket;
+    next.hidden = n === CONTACT;
     next.disabled = false;
-    next.textContent = previous ? "Luk" : ["Næste","Næste","Tjek certifikat","Test forbindelse","Gem forbindelse"][n];
+    next.textContent = previous ? "Luk" : ["Næste","Næste","Tjek certifikat","Prøv igen","Test forbindelse","Gem forbindelse"][n];
     el("lanReadOnly").hidden = !!previous;
-    el("lanTrust").hidden = n !== 3 || !!previous || !pins || !!ticket;
+    el("lanTrust").hidden = n !== TEST || !!previous || !pins || !!ticket;
     if (n === 1) {
       const model = editing?.model || "Bambu Lab-printer";
       el("lanGuide").textContent = `På skærmen på din ${model}`;
@@ -156,7 +158,7 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
         ? "På H2D kan kontakten hedde Developer Mode (only for 3D printing). Begge valg ligger på LAN Only-siden. Rul ned, hvis du ikke ser dem."
         : "Menuen varierer med model og firmware. Se også under Settings → Network → LAN Only. Hvis Developer Mode eller Liveview mangler, så brug testen til at se, hvad printeren tillader. Kameraet er valgfrit.";
     }
-    if (n === 2) {
+    if (n === DETAILS) {
       el("lanDiscovery").hidden = !!editing;
       if (!editing) {
         if (!host.value && !serial.value) discover();
@@ -167,7 +169,7 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
         }
       }
     }
-    if (n === 4) {
+    if (n === SAVE) {
       el("lanSummary").textContent = `${ticket.model} · ${ticket.serial}`;
       const missing = checks.filter(([k]) => ticket.checks[k] === false).map(([,label]) => label);
       el("lanCapabilities").textContent = missing.length ?
@@ -187,8 +189,8 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
   }
   function valid() {
     const d = details();
-    if (step === 3 && !el("lanManual").hidden && !d.model) return "Vælg printermodel, og test igen.";
-    if (step === 2) {
+    if (step === TEST && !el("lanManual").hidden && !d.model) return "Vælg printermodel, og test igen.";
+    if (step === DETAILS) {
       if (!d.host && !editing) return "Angiv printerens lokale IP-adresse.";
       if (!/^[A-Z0-9]{8,32}$/.test(d.serial)) return "Tjek serienummeret på printeren.";
       if ((code.value || !editing) && !/^[A-Za-z0-9]{6,32}$/.test(code.value)) return "Indtast den aktuelle LAN-kode.";
@@ -200,11 +202,12 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
     el("lanModel").value = "";
     probeFailed = false;
     verified.checked = false;
-    show(3);
-    const id = generation, d = details();
-    renderChecks();
-    busy(true);
-    next.textContent = "Kontakter printer…";
+    const d = details();
+    el("lanTarget").textContent = [d.host, d.serial].filter(Boolean).join(" · ");
+    el("lanContact").hidden = false;
+    el("lanContactHelp").hidden = true;
+    show(CONTACT);
+    const id = generation;
     try {
       const data = await call("probe", d);
       if (generation !== id) return;
@@ -212,19 +215,16 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
       el("lanPins").textContent = Object.entries(pins).map(([k, v]) =>
         ({"8883":"Status","990":"Filkanal","322":"Kamera"})[k]+" · "+v.match(/.{1,4}/g).join(" ")).join("\n");
       el("lanChanged").hidden = !data.changed;
-      el("lanTrust").hidden = false;
       el("lanVerifyText").textContent = `Jeg har kontrolleret IP og serienummer på printeren (${d.serial}) og godkender certifikaterne.`;
-      renderChecks({contact:true});
-      busy(false);
-      next.textContent = "Test forbindelse";
+      renderChecks();
+      show(TEST);
       next.disabled = true;
     } catch (e) {
       if (generation !== id) return;
-      probeFailed = true;
-      renderChecks({contact:false});
+      el("lanContact").hidden = true;
+      el("lanContactHelp").hidden = false;
+      next.hidden = false;
       problem(e.message);
-      busy(false);
-      next.textContent = "Prøv igen";
     }
   }
   verified.onchange = () => { next.disabled = !verified.checked; };
@@ -242,7 +242,7 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
     busy(true);
     next.textContent = "Tester forbindelse…";
     el("lanTrust").hidden = true;
-    renderChecks(previous ? {} : {contact:true}, true);
+    renderChecks({}, true);
     try {
       const result = previous ? await call("retest", {serial:d.serial}) :
         await call("test", {...d, pins, verified:verified.checked, code:code.value});
@@ -268,7 +268,7 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
       retry.hidden = !previous;
       next.textContent = previous ? "Luk" : "Prøv igen";
       probeFailed = true;
-      renderChecks({contact:false});
+      el("lanChecks").replaceChildren();
       problem(e.message);
     }
   }
@@ -291,23 +291,23 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
     }
   }
   back.onclick = () => {
-    if (step === 4) { show(3); next.textContent = "Næste"; renderChecks(ticket.checks); return; }
+    if (step === SAVE) { show(TEST); next.textContent = "Næste"; renderChecks(ticket.checks); return; }
     discard(ticket);
     ticket = pins = null;
     verified.checked = false;
     busy(false);
-    show(step-1);
+    show(step === TEST ? DETAILS : step-1);
   };
-  form.onsubmit = e => { e.preventDefault(); if (step < 3) next.click(); };
+  form.onsubmit = e => { e.preventDefault(); if (step <= DETAILS) next.click(); };
   next.onclick = () => {
     const msg = valid();
     if (msg) return problem(msg);
     note(el("lanProblem"));
     if (previous) return box.close();
-    if (step < 2) return show(step+1);
-    if (step === 2 || step === 3 && probeFailed) return probe();
-    if (step === 3) return ticket ? show(4) : test();
-    if (step === 4) return save();
+    if (step < DETAILS) return show(step+1);
+    if (step === DETAILS || step === CONTACT || (step === TEST && probeFailed)) return probe();
+    if (step === TEST) return ticket ? show(SAVE) : test();
+    if (step === SAVE) return save();
   };
   return function start(printer, retest = false) {
     reset();
@@ -319,7 +319,7 @@ window.initPrinterSetup = function ({call, paired, note, el}) {
     box.showModal();
     if (retest) {
       previous = printer;
-      show(3);
+      show(TEST);
       test();
     } else show(0);
   };
