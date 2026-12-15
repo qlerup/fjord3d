@@ -122,6 +122,23 @@ def test_unpainted_faces_inherit_roles(tmp_path):
         assert b'key="solid_infill_filament" value="2"' in archive.read("Metadata/model_settings.config")
 
 
+@pytest.mark.parametrize("painted", [False, True])
+def test_read_in_lib3mf(tmp_path, painted):
+    reader_lib = pytest.importorskip("lib3mf")
+    obj = FIRST if painted else dict(FIRST, paint={})
+    path = write(tmp_path, [dict(PLATE, models=[obj])])
+    model = reader_lib.get_wrapper().CreateModel()
+    reader = model.QueryReader("3mf")
+    # Studio requires an unqualified paint_color on painted triangles. Other
+    # projects should also open in the 3MF Consortium's strict reader.
+    reader.SetStrictModeActive(not painted)
+    reader.ReadFromFile(str(path))
+    assert model.GetMeshObjects().Count() == model.GetBuildItems().Count() == 1
+    assert model.GetBaseMaterialGroups().Count() == 1
+    if not painted:
+        assert reader.GetWarningCount() == 0
+
+
 def test_validate_paint_trees_and_offsets(tmp_path):
     for i in range(1, 19):
         assert paint.convert(paint.code(i)) == i
@@ -163,6 +180,23 @@ def test_tower_shared_area_and_clearance():
     assert x >= 35 and x+60 <= 315 and y >= 10 and y+55 <= 310
     other = project.tower_position(bed, cfg, [(x, x+60, y, y+55)])
     assert abs(other[0]-x) > 60 or abs(other[1]-y) > 55
+
+
+def test_saved_tower_avoids_moved_component(tmp_path):
+    source = write(tmp_path, [PLATE])
+    shift = [1, 0, 0, -140, 0, 1, 0, 110, 0, 0, 1, 0]
+    moved = dict(FIRST, source_model=1, geometry=dict(edits=[dict(part=0, matrix=shift)]), rotation={})
+    items = project.prepare([dict(PLATE, models=[moved])], CATALOG, BEDS, INFO)
+    items[0]["models"][0]["path"] = str(source)
+    path = tmp_path / "moved.3mf"
+    project.export(items, path, studio=dict(default_wipe_tower_pos="0x1", prime_tower_width="60"))
+    mesh = geometry.project_mesh(path)
+    assert np.allclose(mesh.bounds.mean(axis=0), [35, 270, 2])
+    with zipfile.ZipFile(path) as archive:
+        settings = json.loads(archive.read("Metadata/project_settings.config"))
+    x, y = [float(settings["wipe_tower_" + axis][0]) for axis in "xy"]
+    (a, c), (b, d) = mesh.bounds[:, :2]
+    assert x+60 < a or b < x or y+60 < c or d < y
 
 
 def test_save_in_library_permissions_reopen_and_rollback(tmp_path, monkeypatch):

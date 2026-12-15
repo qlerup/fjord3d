@@ -30,6 +30,8 @@ Tryk på disketteikonet **Gem projekt**, vælg et navn og en mappe, og gem. **He
 
 Fjord3D husker egne pladeindstillinger og bruger de installerede profiler. I Bambu Studio gælder første plades printer og proces som projektets udgangspunkt. Kontrollér dem ved blandede plader. Foretrukne AMS-pladser er knyttet til din konto og printerforbindelse. Filen indeholder ingen LAN-koder eller serienumre fra forbindelsen. En `.gcode.3mf` er den særskilte printfil, der laves ved slicing.
 
+Brug Fjord3D eller Bambu Studio for at bevare penselstrøg og farveskift inde i en trekant. Filen indeholder almindelig 3MF-geometri og grundfarver. På malede flader bruger Bambu Studio også feltet `paint_color`. Andre programmer kan springe detaljerne over, og strenge 3MF-læsere kan afvise det ekstra felt.
+
 ## Hvis en funktion mangler
 
 | Resultat | Hvad du kan gøre |

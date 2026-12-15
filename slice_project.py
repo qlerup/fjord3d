@@ -388,9 +388,6 @@ def _model_resources(stream, config, build, sheet, plate, model, number, serial,
         basis, offset = geometry.placement(mesh, model["geometry"], list(model["rotation"].values()), None)
     basis[:3, 3] = np.asarray(offset) + origin
     points = trimesh.transform_points(mesh.vertices, basis)[:, :2] - origin[:2]
-    low, high = points.min(axis=0), points.max(axis=0)
-    w, d = budget["bed"]
-    budget["boxes"].append((low[0]+w/2, high[0]+w/2, low[1]+d/2, high[1]+d/2))
     edits = {item["part"]: item["matrix"] for item in model["geometry"].get("edits", [])}
     mapping = dict(enumerate(plate["palette"], 1))
     colors = paint.merge(mesh, [model["paint"]], len(mapping), palette=mapping)
@@ -401,6 +398,11 @@ def _model_resources(stream, config, build, sheet, plate, model, number, serial,
             local = np.eye(4)
             if index in edits:
                 local[:3, :] = np.array(edits.pop(index)).reshape(3, 4)
+                # The tower and automatic arrangement must see the same
+                # component placement as the 3MF reader, including child edits.
+                vertices = np.unique(mesh.faces[first:first+size].ravel())
+                moved = trimesh.transform_points(mesh.vertices[vertices], basis @ local)
+                points[vertices] = moved[:, :2] - origin[:2]
             vid = str(next(serial))
             _volume(stream, mesh, first, size, vid, _text(label, 240), default, colors)
             parts.append((vid, label, local, size))
@@ -428,13 +430,17 @@ def _model_resources(stream, config, build, sheet, plate, model, number, serial,
             _metadata(sub, "matrix", IDENTITY)
             ET.SubElement(sub, "mesh_stat", face_count=str(size))
         stream.write(ET.tostring(components, encoding="utf-8"))
-        ET.SubElement(build, "item", objectid=oid, transform=_matrix(basis), printable="1")
+        # Studio treats missing printable as true. The core schema has no such attribute.
+        ET.SubElement(build, "item", objectid=oid, transform=_matrix(basis))
         item = ET.SubElement(sheet, "model_instance")
         _metadata(item, "object_id", oid)
         _metadata(item, "instance_id", 0)
         _metadata(item, "identify_id", oid)
     if edits:
         raise ERROR("En ændret del findes ikke længere på pladen.")
+    low, high = points.min(axis=0), points.max(axis=0)
+    w, d = budget["bed"]
+    budget["boxes"].append((low[0]+w/2, high[0]+w/2, low[1]+d/2, high[1]+d/2))
 
 
 def _arrange_assembly(groups, boxes, bed):
