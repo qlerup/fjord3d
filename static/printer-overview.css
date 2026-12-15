@@ -1,294 +1,197 @@
-/* The same #printerPanel moves between the main view and the slicer dock. */
-#printerPanel, #lanDetail {
-  --night:#0e1012; --tile:#1c1f22; --raised:#2b2e32; --silver:#abb0b7;
-  --hair:#ffffff16; --lit:#4de282; --warm:#ffbe69; --alert:#ff8b82;
-  color-scheme:dark; color:#f6f7f9; font-size:14px; line-height:1.4;
-  font-variant-numeric:tabular-nums; overflow-wrap:anywhere; accent-color:var(--lit)
-}
-.main:has(#tab-printers:not(.hidden)), #printer-workspace.workspace-panel {
-  background:#0e1012; padding:0; scrollbar-gutter:auto; scrollbar-color:#62656a #0e1012
-}
-#tab-printers.tab-section {min-width:0; padding:0}
-#printerPanel {container:dashboard / inline-size; width:100%; max-width:1380px; margin:auto}
-#lanCards {display:grid; grid-template-columns:minmax(0,1fr); align-items:start; gap:16px}
+/* One panel moves between the library and the slicer. Size it to the
+   available column and let each view keep its own navigation and theme. */
+#printer-workspace.workspace-panel {padding:14px; background:var(--bg); scrollbar-gutter:auto}
+#printerPanel {container:dashboard / inline-size; width:100%; max-width:1370px; margin-inline:auto; scroll-margin-top:var(--gutter)}
+#lanStart {margin-bottom:16px}
+#lanTools {display:flex; align-items:center; gap:7px; flex:none}
+#lanTools button {min-width:40px; min-height:40px}
+#lanNotices>* {margin:0 0 14px}
+#lanNotices .slice-result-actions {gap:6px; flex-wrap:wrap}
+#lanNotices .slice-result-actions .btn {min-height:40px; white-space:normal; line-height:1.3}
+#lanPlan {width:100%}
+.lan-empty {display:grid; justify-items:center; gap:12px; text-align:center}
+.lan-empty>.ui-icon {color:var(--accent); width:40px; height:40px; margin-top:14px}
+.lan-empty p {max-width:42ch; color:var(--quiet); margin-bottom:6px}
+.lan-empty .btn {margin-bottom:14px}
+#lanCards {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); align-items:start; gap:18px}
+#lanCards.single {grid-template-columns:minmax(0,1fr)}
 .lan-card {
   container:printer / inline-size; min-width:0; display:grid; grid-template-columns:minmax(0,1fr);
-  align-content:start; padding:0 15px 20px; scroll-margin-top:12px;
-  background:linear-gradient(#393c42,#282b30 120px,#15171a 245px,var(--night) 335px) var(--night)
+  gap:14px; scroll-margin-top:12px; font-variant-numeric:tabular-nums
 }
-:is(#printerPanel,#lanDetail) :is(h1,h2,h3,p) {margin:0; color:inherit; line-height:1.25; letter-spacing:-.025em}
-:is(#printerPanel,#lanDetail) :is(h1,h2) {font-size:22px; font-weight:690}
-:is(#printerPanel,#lanDetail) h3 {font-size:18px; font-weight:680}
-:is(#printerPanel,#lanDetail) :where(button:not(.btn),summary) {
-  display:flex; align-items:center; justify-content:center; gap:7px; color:inherit; line-height:1.25;
-  min-height:42px; min-width:0; background:none; border:0; padding:0; border-radius:12px;
-  -webkit-tap-highlight-color:transparent; touch-action:manipulation
+.lan-monitor,.lan-materials,.lan-options {
+  --pad:clamp(12px,4cqi,20px);
+  min-width:0; padding:var(--pad); background:var(--panel); border:1px solid var(--border); border-radius:15px
 }
-:is(#printerPanel,#lanDetail) :where(button,summary):active:not(:disabled) {opacity:.76}
-:is(#printerPanel,#lanDetail) :focus-visible,.lan-identity:has(select:focus-visible) {
-  outline:2px solid var(--lit); outline-offset:2px
+.lan-card :where(button:not(.btn),summary) {
+  padding:0; background:none; color:inherit; border:0; border-radius:8px; text-align:left
 }
-#printerPanel .lan-note:not(:empty) {background:#123a29; color:#b3f6cc; margin-top:10px}
-#printerPanel .lan-note.error:not(:empty) {color:#ffd0c7; background:#442726}
-#lanNotices:not(:has(#lanPlan:not([hidden]),#lanMessage:not(:empty),#lanLoading:not([hidden]),.slice-result-actions)),
-#lanDetail [hidden],.lan-card .lan-actions:not(:has(> :not([hidden]))) {display:none}
-#lanNotices {padding:2px 15px 12px}
-#lanNotices .slice-result-actions {margin-top:10px; gap:6px}
-#lanNotices .slice-result-actions .btn {padding:8px; min-height:40px; font-size:12px; line-height:1.3}
-#lanNotices :is(#openLayers,#sliceResultDownloadLink) {background:var(--raised); border:0; color:inherit}
-#lanNotices #resultLan {background:var(--lit); border:0; color:#062313}
-#lanLoading {color:var(--silver); padding-top:12px}
-#lanStart {padding:15px}
-.lan-head {
-  position:sticky; top:0; z-index:3; margin:0 -15px; padding:14px 12px 10px 16px;
-  background:#393c42
-}
-#lanStart {position:static; margin:0; background:var(--night)}
-.lan-identity {position:relative; min-width:0; border-radius:6px}
-.lan-identity h2,.lan-identity>div,.lan-indicator,#lanTools {display:flex; align-items:center; gap:6px}
-.lan-identity h2>span,.lan-identity [data-field=model],.lan-job-info strong,.lan-spool b {
-  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0
-}
-.lan-identity h2 .ui-icon {display:none; width:17px; height:17px; transform:rotate(90deg)}
+.lan-monitor {container:monitor / inline-size}
+.has-choice #lanCards:not(.single) .selected .lan-monitor {border-color:var(--orange)}
+.lan-card small,.lan-sub,.lan-muted {font-size:12px; color:var(--muted)}
+.lan-muted,.lan-card .lan-note:not(:empty) {margin-top:10px}
+.lan-hero {touch-action:pan-y pinch-zoom}
+.lan-device,.lan-thumb {display:grid; place-items:center; color:var(--muted)}
+.lan-device {flex:none; width:62px; height:62px; overflow:clip}
+.lan-device img {transform:scale(1.2)}
+.lan-device img,.lan-thumb img {width:100%; height:100%; object-fit:contain; min-height:0; min-width:0}
+.lan-device>.ui-icon,.lan-thumb>.ui-icon {width:32px; height:32px}
+:is(.lan-device,.lan-thumb):has(img:not([hidden]))>.ui-icon {display:none}
+.lan-identity {position:relative; flex:1; min-width:0; border-radius:6px}
+.lan-identity h2,.lan-identity>div,.lan-indicator {display:flex; align-items:center; gap:6px}
+.lan-identity h2>span,.lan-job-info strong,.lan-spool b {min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.lan-identity h2 .ui-icon {display:none; width:16px; height:16px; transform:rotate(90deg)}
 .has-choice .selected .lan-identity h2 .ui-icon {display:block}
-.lan-identity>div {font-size:13px; font-weight:480; color:#d5d9de; margin-top:2px}
-.lan-identity [data-field=model]:not(:empty)::before {content:"·"; margin-right:6px}
-.lan-indicator {flex:none}
-.lan-indicator::before {content:""; width:7px; height:7px; border-radius:50%; background:var(--warm)}
-.lan-indicator.online::before {background:var(--lit); box-shadow:0 0 7px #48ef8344}
-.lan-indicator.offline::before {background:var(--alert)}
-#lanSerial {position:absolute; inset:0; opacity:0; width:100%; height:100%; font-size:16px}
+.lan-identity>div {margin-top:4px; flex-wrap:wrap; gap:2px 9px; color:var(--muted); font-size:12px}
+.lan-indicator {font-weight:600; color:var(--quiet); white-space:nowrap}
+.lan-indicator::before {content:""; width:7px; height:7px; border-radius:50%; background:var(--muted)}
+.lan-indicator.online::before {background:var(--ok)}
+.lan-indicator.offline::before {background:var(--danger)}
+#lanSerial {position:absolute; inset:0; width:100%; height:100%; opacity:0; font-size:16px}
 #lanSerial:disabled {pointer-events:none}
-#lanTools {gap:1px; flex:none}
-#lanTools button {min-width:42px}
-#lanTools .ui-icon {width:20px; height:20px}
-#lanTools span {display:none}
-#printerPanel [data-do=choose] {padding:0 10px; background:#ffffff0e}
-#printerPanel :is(#lanAddFirst,#lanPlan),#lanDetailDone {
-  background:var(--lit); color:#062313; font-weight:680; padding:0 16px
+.lan-identity:has(select:focus-visible) {outline:3px solid var(--orange); outline-offset:3px}
+.lan-live {display:flex; flex:none}
+.lan-live .btn {min-height:40px}
+.lan-live .btn:first-child {border-radius:9px 0 0 9px}
+.lan-live .btn:last-child {border-radius:0 9px 9px 0; margin-left:-1px}
+.lan-live .btn[aria-pressed=true] {background:var(--tint); border-color:var(--line); color:var(--accent)}
+.lan-gauges:not(:empty) {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,74px),1fr));
+  margin-top:12px; background:var(--panel-2); border-radius:10px
 }
-#lanPlan {width:100%; margin-top:10px}
-.lan-empty {display:grid; justify-items:center; text-align:center; gap:12px; padding:50px 18px; background:radial-gradient(ellipse at center top,#31373e,transparent 71%)}
-.lan-empty-art {position:relative; padding:20px 10px; color:var(--lit)}
-.lan-empty-art .ui-icon {width:65px; height:65px; stroke-width:1.05}
-.lan-empty-art .ui-icon:first-child {position:absolute; right:-8px; top:6px; width:25px; height:25px; transform:rotate(38deg); stroke-width:1.7}
-#printerPanel .lan-empty p {max-width:40ch; line-height:1.55; color:var(--silver); margin-bottom:9px}
+.lan-card .lan-gauge {padding:9px 1px; text-align:center; font-size:14px; line-height:1.3}
+.lan-gauge>span {display:flex; justify-content:center; align-items:center; gap:4px; margin-bottom:3px; font-size:12px; color:var(--quiet)}
+.lan-symbol .ui-icon {width:15px; height:15px; vertical-align:text-bottom}
+.lan-gauge small:not(:empty) {margin-left:3px; color:var(--quiet); font-size:11px}
+.lan-hero .lan-view {margin-top:12px; width:100%}
 
-/* Device image, readings and opt-in camera share a stable viewport. */
-.lan-monitor,.lan-telemetry,.lan-controls,.lan-materials,.lan-service {min-width:0}
-.lan-hero {
-  height:clamp(171px,56cqi,285px); position:relative; isolation:isolate; touch-action:pan-y pinch-zoom;
-  user-select:none; -webkit-user-select:none; display:grid; place-items:center
-}
-.lan-product,.lan-hero .lan-view {position:absolute; inset:0; width:100%; height:100%}
-.lan-product {display:grid; place-items:center}
-.lan-device {position:absolute; inset:0; display:grid; place-items:center}
-.lan-device::before {content:""; position:absolute; inset:0; background:radial-gradient(ellipse at 50% 40%,#c9d1db33,transparent 62%)}
-.lan-device img {position:absolute; width:100%; height:113%; object-fit:contain; filter:drop-shadow(0 11px 11px #0007)}
-.lan-device>.ui-icon {width:90px; height:90px; stroke-width:.9; color:#ccd4db}
-.lan-device:has(img:not([hidden]))>.ui-icon,.lan-thumb:has(img:not([hidden]))>.ui-icon {display:none}
-.lan-gauges {position:absolute; bottom:10%; inset-inline:0; display:flex; justify-content:space-between; pointer-events:none}
-#printerPanel .lan-gauge {
-  display:grid; grid-template-columns:auto auto; align-items:baseline; gap:0 3px; pointer-events:auto;
-  min-width:clamp(75px,26cqi,100px); max-width:32%; background:#111316d9; border:1px solid #ffffff24;
-  border-radius:15px; padding:6px 8px; box-shadow:0 2px 7px #0002
-}
-#printerPanel .lan-gauge>span {grid-column:1/-1; display:flex; gap:3px; align-items:center; justify-content:center;
-  color:#c2c7ce; font-size:11px; font-weight:530; line-height:1.25}
-.lan-symbol {display:inline-flex}
-.lan-gauge .ui-icon {width:13px; height:13px}
-.lan-gauge b {font-weight:655; font-size:17px; letter-spacing:-.035em}
-.lan-gauge small {font-size:12px; color:var(--silver)}
-.lan-gauge small:empty {display:none}
-.lan-live {display:flex; justify-content:center; gap:3px; width:fit-content; margin:9px auto 13px;
-  padding:3px; border-radius:30px; background:#08090b80; border:1px solid #ffffff0f}
-#printerPanel .lan-live button {min-height:36px; border-radius:22px; padding:0 15px; font-size:13px;
-  font-weight:600; color:var(--silver)}
-#printerPanel .lan-live [aria-pressed=true] {background:#313438; color:#fff; box-shadow:0 1px 5px #0003}
-.lan-live [aria-pressed=true] .ui-icon {color:var(--lit)}
-.lan-live .ui-icon {width:16px; height:16px}
-#printerPanel .lan-camera-help {text-align:center; padding:0 10px 12px}
-.lan-hero .lan-view {background:#07080a; border-radius:16px}
-.lan-hero .lan-view .lan-actions {justify-content:flex-end; bottom:8px; gap:5px}
-.lan-hero .lan-view .btn {padding:0; width:40px; min-height:40px; border-radius:50%}
-.lan-hero .lan-view .btn span {position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%)}
-
-/* Job card */
-.lan-job,.lan-unit,.lan-manage,#printerPanel .lan-tiles button,#printerPanel [data-do=library] {
-  background:var(--tile); border-radius:16px
-}
-.lan-job {padding:12px}
-#printerPanel .lan-job-main {display:grid; width:100%; line-height:1.4; text-align:left;
-  grid-template-columns:clamp(60px,21cqi,98px) minmax(0,1fr); align-items:center; gap:12px}
-.lan-thumb {
-  display:grid; place-items:center; aspect-ratio:1; position:relative; overflow:hidden; border-radius:9px;
-  color:#ccd2d9; background:linear-gradient(145deg,#45484d,#26292d)
-}
-.lan-thumb .ui-icon {width:52%; height:52%; stroke-width:1.35}
-.lan-thumb img {position:absolute; width:100%; height:100%; object-fit:contain}
-.lan-job-info strong {display:block; font-size:16px; letter-spacing:-.014em; font-weight:645; margin-bottom:5px}
-.lan-job-info b {font-size:20px; letter-spacing:-.04em; font-weight:655}
-.lan-job-info [data-field=state] {color:var(--lit); font-size:13px; font-weight:590}
-.lan-job:is([data-state=PAUSE],[data-state=PAUSED]) [data-field=state] {color:var(--warm)}
-.lan-job[data-state=FAILED] [data-field=state] {color:var(--alert)}
-.lan-job[data-state=IDLE] [data-field=state],.lan-card small,.lan-sub,#printerPanel .lan-muted,#lanDetail .lan-muted {font-size:13px; color:var(--silver)}
-.lan-job [data-field=percent]:empty {display:none}
+/* Job details and controls */
+.lan-job {margin-top:16px; padding-top:16px; border-top:1px solid var(--border)}
+.lan-job-main {display:grid; width:100%; grid-template-columns:clamp(60px,22cqi,90px) minmax(0,1fr); align-items:center; gap:12px}
+.lan-thumb {aspect-ratio:1; background:var(--panel-3); border-radius:10px; overflow:hidden}
+.lan-job-info {display:grid; grid-template-columns:minmax(0,1fr); gap:5px}
+.lan-job-info strong {font-size:16px; letter-spacing:-.02em}
+.lan-job-info [data-field=state] {font-size:13px; font-weight:600; color:var(--accent)}
+.lan-job[data-state=IDLE] [data-field=state] {color:var(--muted); font-weight:480}
+.lan-job[data-state=FAILED] [data-field=state] {color:var(--danger)}
+.lan-job-info .lan-between {gap:4px; flex-wrap:wrap}
 .lan-job progress {
-  display:block; appearance:none; -webkit-appearance:none; width:100%; border:0; height:6px;
-  margin:2px 0 6px; border-radius:5px; background:#373b3f; color:var(--lit); accent-color:currentColor
+  display:block; appearance:none; border:0; border-radius:5px; background:var(--panel-3);
+  width:100%; height:6px; color:var(--orange); accent-color:var(--accent)
 }
-.lan-job progress::-webkit-progress-bar {border-radius:5px; background:#3a3e42}
-.lan-job progress::-webkit-progress-value {border-radius:5px; background:currentColor}
-.lan-job progress::-moz-progress-bar {border-radius:5px; background:currentColor}
-.lan-job:is([data-state=PAUSE],[data-state=PAUSED]) progress {color:var(--warm)}
-.lan-job[data-state=FAILED] progress {color:var(--alert)}
-.lan-sub {flex-wrap:wrap; gap:1px 8px; font-size:12px}
-.lan-run {margin-top:11px}
-#printerPanel :is(.lan-run,.lan-service) button,#lanDetailSetup {
-  flex:1 1 auto; background:var(--raised); padding:0 11px; font-size:14px; font-weight:600
-}
-#printerPanel [data-do=stop],#printerPanel [data-do=forget] {color:var(--alert)}
-#printerPanel [data-do=changes] {color:var(--lit)}
+.lan-job progress::-webkit-progress-bar {border-radius:5px; background:var(--panel-3)}
+.lan-job progress::-webkit-progress-value {border-radius:5px; background:var(--orange)}
+.lan-job progress::-moz-progress-bar {border-radius:5px; background:var(--orange)}
+.lan-run:has(button:not([hidden])) {margin-top:14px}
+.lan-run .btn {flex:1}
+.lan-section-title,.lan-unit-head,.lan-detail-row {display:flex; justify-content:space-between; align-items:center; gap:10px}
+.lan-section-title h3,.lan-section-title button,.lan-humidity {display:flex; align-items:center; gap:7px}
+.lan-section-title {margin-block:-5px 6px}
+.lan-section-title h3 {font-size:17px}
+.lan-section-title h3 .ui-icon {color:var(--quiet)}
+.lan-section-title button {color:var(--accent); font-size:13px; font-weight:620; gap:3px; min-height:38px}
+.lan-section-title button .ui-icon,.lan-card .ui-icon:last-child:not(:only-child) {width:16px; height:16px}
 
-/* Readings and light control */
-.lan-section-title,.lan-unit-head,.lan-detail-row,#lanDetail header,#lanDetail footer {
-  display:flex; align-items:center; justify-content:space-between; gap:9px
+/* Use the slot addresses and colours reported by the printer. */
+.lan-unit {container:ams / inline-size}
+.lan-unit+.lan-unit {margin-top:14px}
+.lan-unit-head {margin-bottom:7px; font-size:13px; color:var(--quiet)}
+.lan-humidity {gap:4px; font-size:12px}
+.lan-spools {display:grid; grid-template-columns:repeat(var(--count),minmax(0,1fr)); gap:7px; margin-inline:auto}
+.lan-spools:has(+.lan-spools) {width:calc(var(--count) * 20%); margin-bottom:7px}
+.lan-card .lan-spool {
+  display:flex; flex-direction:column; align-items:center; gap:4px; min-width:0;
+  padding:7px 2px; border-radius:10px; border:1px solid var(--border); font-size:12px; text-align:center
 }
-.lan-section-title {margin:9px 0 1px}
-#printerPanel .lan-section-title button {color:var(--silver); font-size:14px; gap:2px; padding-left:8px}
-.lan-section-title .ui-icon,.lan-tiles .ui-icon,.lan-service .ui-icon {width:16px; height:16px}
-.lan-tiles {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px}
-#printerPanel .lan-tiles button {
-  position:relative; flex-direction:column; align-items:flex-start; text-align:left; gap:4px; padding:12px;
-  min-height:70px; line-height:1.28; overflow:hidden
-}
-.lan-tiles button>span {display:flex; align-items:center; justify-content:space-between;
-  width:100%; gap:4px; color:var(--silver); font-size:14px; font-weight:520}
-.lan-tiles b {font-weight:655; font-size:17px; letter-spacing:-.02em}
-#printerPanel [data-do=tools] {grid-row:span 2; justify-content:flex-start}
-.lan-tiles [data-do=tools] b {margin-top:auto; font-size:20px}
-.lan-tiles [data-do=tools] img {position:absolute; height:62%; width:39%; right:5%; bottom:10%; object-fit:contain; filter:drop-shadow(0 6px 5px #0005)}
-.lan-tiles [data-do=tools]:has(img:not([hidden])) :is(b,small) {max-width:60%}
-.lan-tiles [data-field=heat] {font-size:14px; font-weight:600; line-height:1.4; text-wrap:balance}
-.lan-tiles [data-do=heat]:has(+[hidden]) {grid-row:span 2}
-.lan-tiles [data-do=light] b {padding-right:44px}
-.lan-tiles [data-do=light] span {justify-content:start; gap:5px}
-.lan-tiles [aria-checked=true] .ui-icon {color:var(--warm)}
-.lan-tiles [role=switch] i {position:absolute; right:12px; bottom:12px; width:38px; height:23px; border-radius:20px; background:#494c52}
-.lan-tiles [role=switch] i::before {content:""; display:block; width:19px; height:19px; margin:2px; background:white;
-  border-radius:50%; box-shadow:0 1px 3px #0003}
-.lan-tiles [aria-checked=true] i {background:#27bb63}
-.lan-tiles [aria-checked=true] i::before {transform:translateX(15px)}
-@media (prefers-reduced-motion:no-preference) {
-  .lan-tiles i::before {transition:transform .16s}
-}
-
-/* Direct racks are staggered. Conventional AMS units use one row each. */
-.lan-ams,.lan-service,.lan-connection {display:grid; grid-template-columns:minmax(0,1fr); gap:10px}
-.lan-unit {container-type:inline-size; padding:11px 10px 12px}
-.lan-unit-head {margin:0 4px 10px; font-size:14px}
-.lan-unit-head b {font-weight:615}
-.lan-humidity {display:inline-flex; align-items:center; gap:3px; font-size:13px; color:#ccd4dc}
-.lan-humidity .ui-icon {width:15px; height:15px; color:#6fbcff}
-.lan-spools {display:grid; grid-template-columns:repeat(var(--count),minmax(0,1fr)); gap:6px; margin:auto;
-  width:min(100%,calc(var(--count) * 90px))}
-.lan-spools:has(+.lan-spools) {width:min(calc(var(--count) * 90px),calc(var(--count) * 20cqi)); margin-bottom:8px}
-#printerPanel .lan-spool {
-  --spool:#92989e; position:relative; display:grid; grid-template-columns:minmax(0,1fr);
-  place-items:center; align-content:start; gap:4px; padding:5px 3px 4px; background:#0e1012;
-  color:#e7e9ed; border:1px solid #383b40; border-radius:10px; margin-bottom:24px
-}
-.lan-slot {font-size:11px; font-weight:620; line-height:1.2; color:#c8cbd0; align-self:start; justify-self:start;
-  padding:1px 5px; background:#26292e; border-radius:7px; max-width:100%}
-.lan-spool b {max-width:100%; font-size:12px; font-weight:520; padding:1px 0}
+.lan-slot {display:flex; align-items:center; gap:2px; font-weight:640; color:var(--quiet)}
+.lan-slot .ui-icon {display:none; width:13px; height:13px; stroke-width:2.5}
+.is-loaded .lan-slot .ui-icon {display:block}
 .lan-reel {
-  display:grid; place-items:center; position:relative; width:min(92%,50px); aspect-ratio:1; border-radius:50%;
-  border:2px solid #70757c; background:conic-gradient(var(--spool) var(--level),#393c40 0);
-  box-shadow:inset 0 1px 4px #0005,0 1px 3px #0008
+  display:grid; place-items:center; width:clamp(26px,10cqi,38px); aspect-ratio:1; border-radius:50%;
+  border:1px solid #171d2824; background:conic-gradient(var(--spool,var(--muted)) var(--level),var(--panel-3) 0);
+  box-shadow:inset 0 0 0 2px var(--spool)
 }
-.lan-reel::before,.lan-reel::after {content:""; position:absolute; border-radius:50%}
-.lan-reel::before {inset:0; background:linear-gradient(115deg,#ffffff30 0%,transparent 35%,#0001 68%,#fff2);
-  box-shadow:inset 0 0 0 2px #ffffff18}
-.lan-reel::after {inset:29%; border:2px solid #75787e; background:#0c0e0f; box-shadow:0 0 0 2px #1117}
-.no-level:not(.no-roll) .lan-reel {border-style:dashed}
-.no-level:not(.no-roll) .lan-reel::after {
-  content:"?"; inset:25%; color:#ddd; font-size:11px; display:grid; place-items:center
+.lan-reel::after {content:""; width:34%; aspect-ratio:1; border-radius:50%; background:var(--panel); box-shadow:0 0 0 1px #171d2826}
+.lan-spool b {max-width:100%}
+.lan-spool small {line-height:1.25}
+.lan-spool.no-roll {background:var(--panel-2); color:var(--muted)}
+.no-level .lan-reel {background:var(--panel-2); box-shadow:inset 0 0 0 5px var(--spool)}
+.no-roll .lan-reel {border:1px dashed var(--line); background:none; box-shadow:none}
+.no-roll .lan-reel::after {display:none}
+.lan-spool.is-loaded {border-color:var(--orange); background:var(--tint)}
+.is-loaded .lan-slot {color:var(--accent)}
+.lan-card .lan-spool:only-child {
+  display:grid; grid-template-columns:auto auto minmax(0,1fr) auto; gap:10px; padding:9px 12px; text-align:left
 }
-.lan-feed {position:absolute; top:100%; display:grid; justify-items:center; color:#a9adb2}
-.lan-feed::before {content:""; display:block; width:3px; height:10px; background:var(--spool)}
-.lan-feed .ui-icon {width:15px; height:15px}
-#printerPanel .is-loaded {border-color:var(--spool); box-shadow:0 0 0 1px var(--spool)}
-.is-loaded .lan-slot,.is-loaded .lan-feed {color:var(--lit)}
-.is-loaded .lan-feed::before {width:5px}
-.no-roll .lan-reel {border:1px dashed #575a5e; background:#282b2e; box-shadow:none}
-.no-roll .lan-reel::before {display:none}
-.no-roll .lan-reel::after {inset:29% 48%; border:none; background:#76797d; transform:rotate(15deg); box-shadow:none}
-.no-roll b {color:#989ea6}
-.no-roll .lan-feed::before {background:linear-gradient(#888e96 60%,transparent 61%) top/3px 6px}
-#printerPanel [data-do=library],#printerPanel .lan-manage>summary {
-  width:100%; text-align:left; justify-content:flex-start; min-height:50px; padding:10px 13px;
-  gap:9px; font-size:15px; font-weight:555; list-style:none
-}
-:is([data-do=library],.lan-manage>summary) .ui-icon:last-child {margin-left:auto; color:var(--silver)}
-.lan-manage summary::-webkit-details-marker {display:none}
-.lan-manage[open] summary .ui-icon:last-child {transform:rotate(90deg)}
-#printerPanel [data-do=library] {margin-top:10px}
-.lan-service {margin-top:14px}
-.lan-connection {border-top:1px solid var(--hair); padding:12px 14px; font-size:13px}
-.lan-service .lan-tick {color:inherit}
-.lan-service .lan-tick input {accent-color:var(--lit)}
-.lan-service>small {text-align:center; font-size:12px}
+.lan-materials [data-do=library] {width:100%; margin-top:16px; font-size:13px}
 
-/* Live details, including the same spool shortcut in slicer setup. */
-#lanDetail {
-  border:none; width:min(440px,calc(100vw - 24px)); max-width:none; max-height:min(85dvh,780px); padding:0;
-  background:var(--tile); border-radius:22px; box-shadow:0 24px 70px #0005
+.lan-tiles button,.lan-manage summary {
+  display:flex; width:100%; align-items:center; gap:9px; min-height:46px; font-size:14px; font-weight:590
 }
-#lanDetail[open] {display:grid; grid-template-rows:auto minmax(0,1fr) auto; grid-template-columns:minmax(0,1fr)}
-#lanDetail::backdrop {background:#040608a8}
-#lanDetail header {padding:17px 13px 15px 20px; border-bottom:1px solid var(--hair)}
-#lanDetail small {display:block; color:var(--silver); font-weight:580; font-size:13px; margin-bottom:4px}
-#lanDetailClose {min-width:42px}
-#lanDetailBody {padding:5px 20px 12px; overflow-y:auto; overscroll-behavior:contain}
+.lan-tiles .ui-icon,.lan-manage .ui-icon {color:var(--muted)}
+.lan-tiles button>span:first-of-type {margin-right:auto}
+.lan-tiles small {font-weight:490}
+.lan-tiles [data-do=tools]>span:last-of-type {text-align:right}
+.lan-tiles b {margin-left:5px; font-size:13px}
+.lan-tiles [role=switch] i {padding:3px; flex:none; width:38px; border-radius:20px; background:var(--muted)}
+.lan-tiles [role=switch] i::before {content:""; display:block; width:17px; height:17px; border-radius:50%; background:white}
+.lan-tiles [aria-checked=true] i {background:var(--accent)}
+.lan-tiles [aria-checked=true] i::before {margin-left:auto}
+.lan-service>.lan-actions:has(button:not([hidden])) {padding-block:8px 14px}
+.lan-service .btn {flex:1; min-height:38px}
+.lan-manage summary {list-style:none}
+.lan-manage summary::-webkit-details-marker {display:none}
+.lan-manage summary .ui-icon:last-child {margin-left:auto}
+.lan-manage[open] summary .ui-icon:last-child {transform:rotate(90deg)}
+.lan-connection {display:grid; gap:10px; color:var(--quiet); padding-bottom:12px}
+.lan-service>small {display:block; text-align:right; margin-top:4px}
+
+/* The same dialog shell, typography and buttons as pairing and spool setup. */
+/* Read-only details can follow rotation without waiting for keyboard events. */
+#lanDetail {--lan-height:100dvh; --lan-offset:0px}
+#lanDetailBody {gap:0; padding-block:10px}
 #lanDetailBody:focus-visible {outline-offset:-2px}
-#lanDetail #lanDetailBody h3 {font-size:15px; color:var(--lit); margin:16px 0 4px}
-#lanDetail .lan-muted,#printerPanel .lan-muted {padding:12px 0; line-height:1.5}
+#lanDetailBody h3 {font-size:15px; color:var(--text); margin:12px 0 4px}
+#lanDetailBody .lan-muted {padding-bottom:10px}
 .lan-detail-row {min-height:44px; padding:10px 0}
-.lan-detail-row+.lan-detail-row {border-top:1px solid var(--hair)}
-.lan-detail-row span {color:#cad0d6}
-.lan-detail-row b {font-weight:605; text-align:right; max-width:62%}
-.lan-detail-row .lan-color {border-color:#fff5; margin:0 7px 2px 0}
-#lanDetail footer {border-top:1px solid var(--hair); padding:14px 18px}
+.lan-detail-row+.lan-detail-row {border-top:1px solid var(--border)}
+.lan-detail-row b {font-weight:605; text-align:right; max-width:62%; color:var(--text)}
+.lan-detail-row .lan-color {margin:0 7px 2px 0}
 #lanDetailDone {margin-left:auto}
+
 @media (hover:hover) {
-  #printerPanel :is(button,summary):hover:enabled,#printerPanel summary:hover,#lanDetail button:hover {filter:brightness(1.16)}
-  #lanTools button:hover,#lanDetailClose:hover {background:#ffffff14}
+  .lan-gauge:hover,.lan-spool:hover {background:var(--panel-3)}
+  .lan-section-title button:hover,.lan-job-main:hover strong,.lan-tiles button:hover,.lan-manage summary:hover {color:var(--accent)}
 }
-@container printer (max-width:335px) {
-  #printerPanel .lan-live button {font-size:12px; padding:0 10px; white-space:nowrap; gap:4px}
-  #printerPanel .lan-gauge {padding:6px; min-width:71px}
-  .lan-gauge b {font-size:15px}
-  .lan-gauge small {font-size:11px}
-  #printerPanel .lan-tiles button {padding:10px}
-  .lan-tiles button>span,.lan-tiles [data-field=heat] {font-size:13px}
-  .lan-tiles [data-do=light] b {font-size:15px}
-  .lan-tiles [role=switch] i {right:9px; bottom:9px}
-  .lan-spools {gap:3px}
-  .lan-unit {padding-inline:6px}
-  .lan-slot,.lan-spool b {font-size:10px}
-  .lan-thumb {align-self:start}
-  #lanTools button {min-width:38px}
-  #printerPanel .lan-identity h2 {font-size:20px}
-  .lan-identity>div {font-size:12px}
+@container dashboard (max-width:535px) {
+  #lanTools span {display:none}
+  #lanTools button {width:40px; padding:0}
 }
-@media (max-width:1000px) {
-  .main:has(#tab-printers:not(.hidden)) {
-    height:100dvh; overflow-y:auto; scroll-padding:75px 0 calc(74px + env(safe-area-inset-bottom))
+@container monitor (max-width:530px) {
+  .lan-live .btn span {display:none}
+  .lan-live .btn {width:40px; padding:0}
+}
+@container monitor (max-width:384px) {
+  .lan-head:has([data-do=choose]:not([hidden])) {
+    display:grid; grid-template-columns:auto minmax(0,1fr) auto; row-gap:6px
   }
-  #tab-printers.tab-section {padding-bottom:calc(78px + env(safe-area-inset-bottom))}
-  body:has(#tab-printers:not(.hidden)) .mobile-bottom-nav {background:#191b1e; border-color:#303237}
-  body:has(#tab-printers:not(.hidden)) .mobile-bottom-nav .mobile-nav-item {background:none; color:#a9afb6}
-  body:has(#tab-printers:not(.hidden)) .mobile-bottom-nav .mobile-nav-item.active {color:#4de282}
+  .lan-device,.lan-identity {grid-row:1/3}
+  .lan-live {grid-area:1/3}
+  .lan-card [data-do=choose] {grid-area:2/3; padding-inline:7px; min-height:38px}
+}
+@container monitor (max-width:310px) {
+  .lan-card .lan-head {gap:7px}
+  .lan-device {width:44px; height:52px}
+  .lan-identity h2 {font-size:17px}
+  .lan-gauges:not(:empty) {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .lan-job-main {gap:9px}
+  .lan-job-info strong {font-size:14px}
+}
+@container ams (max-width:310px) { .lan-spools {gap:4px} }
+@container dashboard (min-width:735px) {
+  #lanCards.single .lan-card {grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); align-items:start; gap:18px}
+  #lanCards.single .lan-materials {grid-column:2; grid-row:1/3}
+  #lanCards.single .lan-options {grid-column:1}
 }
 @media (max-width:880px) {
   /* Keep the same WebGL scene mounted while the printer fills the phone. */
@@ -297,46 +200,4 @@
   }
   .slice-studio-layout:has(#printer-workspace:not(.hidden)) .slice-studio-stage {visibility:hidden; pointer-events:none}
   .slice-studio-sidebar:has(#printer-workspace:not(.hidden)) {grid-area:1/1}
-  .workspace-tabs:has([data-workspace=printer][aria-selected=true]),
-  .slice-studio-layout:has(#printer-workspace:not(.hidden)) + .slice-studio-footer {
-    background:#191c22; border-color:#30333a; --quiet:#c8cbd0; --muted:#a9afb6;
-    --text:#f6f7fa; --panel-2:#25282d; --border:#34373e
-  }
-  .workspace-tabs:has([data-workspace=printer][aria-selected=true]) button[aria-selected=true] {color:#4de282}
-  .workspace-tabs [data-workspace=printer][aria-selected=true]::after {background:#4de282}
-  .slice-studio-layout:has(#printer-workspace:not(.hidden)) + .slice-studio-footer #sliceModalCancelBtn {
-    background:#25282d; border-color:#373b44; color:#f6f7fa
-  }
-}
-@media (max-width:540px) {
-  #lanDetail {width:100%; margin:auto 0 0; border-radius:22px 22px 0 0}
-  #lanDetail footer {padding-bottom:calc(15px + env(safe-area-inset-bottom))}
-}
-@media (min-width:1001px) {
-  #tab-printers.tab-section {padding:20px}
-  #tab-printers #lanCards {grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr))}
-  #tab-printers .lan-card {border-radius:18px; border:1px solid var(--hair)}
-  #tab-printers .lan-head {border-radius:17px 17px 0 0}
-  #tab-printers .lan-card.selected:not(:only-child) {border-color:#67ea9966}
-}
-@container dashboard (min-width:680px) {
-  #lanCards.single .lan-card {
-    grid-template-columns:minmax(0,1fr) minmax(0,1fr); grid-template-rows:auto auto 1fr;
-    column-gap:24px; padding:0 22px 20px; background:linear-gradient(#202327,var(--night) 440px);
-  }
-  #lanCards.single .lan-card .lan-head {grid-column:1/-1; margin-inline:-22px; padding:18px 22px; background:#202327}
-  #lanCards.single .lan-card .lan-monitor {grid-column:1; grid-row:2}
-  #lanCards.single .lan-card .lan-telemetry {display:block; grid-column:2; grid-row:2/4}
-  #lanCards.single .lan-card .lan-service {grid-column:1; grid-row:3; align-self:start}
-  #lanCards.single .lan-card .lan-hero {height:clamp(196px,27cqi,344px)}
-}
-@container dashboard (min-width:795px) {
-  #lanCards.single .lan-card #lanTools span {display:inline; margin-right:12px}
-  #lanCards.single .lan-card #lanTools button {padding:0 10px}
-}
-
-@media (max-height:500px) {
-  #printerPanel #lanCards .lan-head {padding-block:5px}
-  #printerPanel #lanCards .lan-hero {height:clamp(128px,calc(100dvh - 202px),225px)}
-  #printerPanel .lan-device img {height:100%}
 }

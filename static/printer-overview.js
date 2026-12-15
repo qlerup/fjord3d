@@ -106,8 +106,9 @@ window.initPrinterOverview = function ({el, uiIcon, tr, inSlicer, showSetup, can
           btn.classList.toggle("no-level",s.remaining==null);
           btn.style.setProperty("--level",(s.remaining ?? 100)+"%");
           if (s.color) btn.style.setProperty("--spool",s.color);
-          btn.querySelector(".lan-slot").textContent=s.short;
+          btn.querySelector(".lan-slot span").textContent=s.short;
           btn.querySelector("b").textContent=material(s);
+          btn.querySelector("small").textContent=s.remaining!=null ? s.remaining+" %" : s.material ? "?" : "";
           const desc=combine(s.label,material(s),s.color,s.material && s.remaining==null ?
             tr("Ukendt restmængde") : s.remaining!=null && s.remaining+" %",
             s.route,s.loaded && tr("I brug"));
@@ -135,7 +136,7 @@ window.initPrinterOverview = function ({el, uiIcon, tr, inSlicer, showSetup, can
   }
   function gauges(card,r) {
     const {measurements,bed,chamber}=temperatures(r);
-    const list=[...measurements,bed,chamber].filter(([,n,t])=>n!=null || t!=null).slice(0,2);
+    const list=[...measurements,bed,chamber].filter(([,n,t])=>n!=null || t!=null);
     const target=card.field("gauges");
     for (const [i,[name,current,goal,symbol]] of list.entries()) {
       let button=target.children[i];
@@ -156,14 +157,14 @@ window.initPrinterOverview = function ({el, uiIcon, tr, inSlicer, showSetup, can
     while (target.children.length>list.length) target.lastElementChild.remove();
     const tools=r.nozzles || [];
     const diameters=[...new Set(tools.map(t=>t.diameter).filter(Boolean))];
-    card.field("toolSize").textContent=diameters.length===1 ? diameters[0]+" mm" :
-      tools.length ? tools.length+" "+tr("dyser") : temp(r.nozzle);
     const mounted=tools.filter(t=>t.physical<16);
-    card.field("tools").textContent=tools.length>2 && mounted.length===1 ? toolName(mounted[0]) :
-      diameters.length>1 ? diameters.join(" / ")+" mm" :
-      tools.length>1 ? tools.length+" "+tr("dyser") : tools[0]?.flow || tr("Vis detaljer");
-    const info=[bed,chamber,...measurements].filter(([,n])=>n!=null).slice(0,2);
-    card.field("heat").textContent=info.map(([label,n])=>label+" "+temp(n)).join(" · ") || "—";
+    card.field("toolSize").textContent=diameters.length ? diameters.join(" / ")+" mm" :
+      tools.length>1 ? tools.length+" "+tr("dyser") : tr("Vis detaljer");
+    let summary="";
+    if (tools.length>2 && mounted.length===1) summary=toolName(mounted[0]);
+    else if (tools.length===1) summary=tools[0].flow || "";
+    else if (diameters.length===1 && tools.every(t=>t.diameter===diameters[0])) summary=tools.length+" ×";
+    card.field("tools").textContent=summary;
   }
   function printJob(card,r) {
     const {node,field,action}=card;
@@ -301,7 +302,7 @@ window.initPrinterOverview = function ({el, uiIcon, tr, inSlicer, showSetup, can
   function init(card) {
     const {printer,action,field}=card;
     field("illustration").alt=printer.model || "";
-    for (const mode of ["job","details","heat","tools","filaments"]) action(mode).onclick=()=>open(card,mode);
+    for (const mode of ["job","details","tools","filaments"]) action(mode).onclick=()=>open(card,mode);
     action("library").onclick=()=>el(inSlicer() ? "editFilaments" : "settingsFilaments").click();
   }
   function update(card,r) {
@@ -324,7 +325,6 @@ window.initPrinterOverview = function ({el, uiIcon, tr, inSlicer, showSetup, can
     if (visible && !card.artRequested) {
       const {printer,field}=card;
       if (printer.model) picture(field("illustration"),"/api/slice/lan/art/"+encodeURIComponent(printer.model)+".png");
-      if (!printer.unavailable) picture(field("toolArt"),"/api/slice/lan/art/hotend.png");
       card.artRequested=true;
     }
     if (detail?.card!==card) return;

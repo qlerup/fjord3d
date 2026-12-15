@@ -901,6 +901,7 @@ def check_printer_overview(page):
     expect(page.locator('[data-field=layer]')).to_have_text("Lag 5 / 9")
     expect(page.locator('[data-field=eta]')).to_have_text("1 t 16 min tilbage")
     page.click("[data-do=job]")
+    expect(page.locator("#lanDetail.lan-modal")).to_be_visible()
     expect(page.locator("#lanDetailBody")).to_contain_text("Testjob")
     page.click("#lanDetailDone")
     lamp = page.locator('.lan-tiles [role=switch]')
@@ -910,17 +911,21 @@ def check_printer_overview(page):
             lamp.click()
         assert command.value.ok and command.value.request.post_data_json["action"] == "light-" + mode
         expect(lamp).to_have_attribute("aria-checked", enabled)
-    expect(page.locator(".lan-gauge")).to_have_count(2)
+    expect(page.locator(".lan-gauge")).to_have_count(4)
     expect(page.locator(".lan-gauge").first).to_contain_text("Venstre")
+    expect(page.locator('.lan-gauge[data-symbol="heat"]')).to_contain_text("56°")
+    expect(page.locator('.lan-gauge[data-symbol="chamber"]')).to_contain_text("31°")
     page.locator(".lan-gauge").first.click()
     expect(page.locator("#lanDetailBody")).to_contain_text("56° / 60°")
     expect(page.locator("#lanDetailBody")).to_contain_text("31° / 0°")
     page.click("#lanDetailClose")
     expect(page.locator(".lan-ams .lan-spool")).to_have_count(8)
     expect(page.locator(".lan-spool.no-roll")).to_have_count(5)
+    expect(page.locator('.lan-spool[data-slot="0/0"] small')).to_have_text("74 %")
     for w,h in ((320,568),(844,390),(390,844)):
         page.set_viewport_size(dict(width=w, height=h))
-        assert_fit(page, ["#printer-workspace","#printerPanel",".lan-card",".lan-job",".lan-spools"])
+        assert_fit(page, ["#printer-workspace","#printerPanel","#lanStart",".lan-card",
+                          ".lan-card .lan-head",".lan-gauges",".lan-job",".lan-spools",".lan-options"])
         expect(page.locator(".slice-studio-stage")).to_be_hidden()
     page.click('.lan-spool[data-slot="0/0"]')
     expect(page.locator("#lanDetailTitle")).to_contain_text("A1")
@@ -940,9 +945,21 @@ def check_printer_overview(page):
 
 def check_printers(page):
     """The picker is driven by successful list results, independently of status."""
+    # Moving the panel must leave the app's navigation, active colour and
+    # slicer actions consistent with the neighbouring tabs.
+    def css(selector, prop):
+        return page.locator(selector).evaluate("(e,p) => getComputedStyle(e).getPropertyValue(p)", prop)
+
     page.click("#lanLater")
+    tabs = css(".workspace-tabs", "background-color")
+    active = css('.workspace-tabs [aria-selected="true"]', "color")
+    footer = css(".slice-studio-footer", "background-color")
     page.click('[data-workspace="printer"]')
     expect(page.locator("#lanEmpty")).to_be_visible()
+    expect(page.locator(".workspace-tabs")).to_have_css("background-color", tabs)
+    expect(page.locator('[data-workspace="printer"]')).to_have_css("color", active)
+    expect(page.locator(".slice-studio-footer")).to_have_css("background-color", footer)
+    expect(page.locator("#printerPanel")).to_have_css("color-scheme", css("html", "color-scheme"))
     expect(page.locator("#lanAsk")).to_be_hidden()
     page.click("#lanConnect")
     page.fill("#lanName","Annuller")
@@ -981,7 +998,11 @@ def check_printers(page):
     expect(page.locator("#lanConfirmText")).to_contain_text("Testjob")
     page.click("#lanDecline")
     page.click("#sliceModalCloseBtn")
+    nav = css("#mobileBottomNav", "background-color")
+    accent = css("#mobileBottomNav .active", "color")
     page.click('[data-mobile-action="printers"]')
+    expect(page.locator("#mobileBottomNav")).to_have_css("background-color", nav)
+    expect(page.locator('[data-mobile-action="printers"]')).to_have_css("color", accent)
     expect(page.locator("#newUploadsOverlay")).to_be_hidden()
     assert page.locator("#tab-printers #printerPanel").evaluate("node=>node===window.qaPrinterPanel")
     page.click('.lan-spool[data-slot="0/3"]')
@@ -1051,6 +1072,8 @@ def check_printers(page):
     assert_fit(page, ["#lanCards",".lan-card.selected",".lan-card.selected .lan-unit"])
     page.select_option("#lanSerial", label="Alle printere")
     expect(page.locator(".lan-card:visible")).to_have_count(3)
+    assert_fit(page, [".lan-card .lan-head",".lan-card .lan-indicator"])
+    expect(page.locator(".lan-card .lan-indicator").first).to_have_css("white-space","nowrap")
     with page.expect_response("**/api/slice/lan/list"):
         page.click("#lanRefresh")
     expect(page.locator(".lan-card:visible")).to_have_count(3)
@@ -1059,6 +1082,7 @@ def check_printers(page):
     expect(page.locator("#lanSerial")).to_have_value("READYTEST")
     page.select_option("#lanSerial","TESTPRINTER")
     expect(page.locator(".lan-card:visible [data-field=name]")).to_have_text("Værksted 2")
+    expect(page.locator("#lanStart")).to_be_in_viewport()
     page.select_option("#lanSerial","READYTEST")
     page.set_viewport_size(dict(width=1420,height=880))
     expect(page.locator(".lan-card:visible")).to_have_count(3)

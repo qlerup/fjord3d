@@ -18,10 +18,11 @@ På pc'en kan du gå til **Device** i Bambu Studio, vælge printeren under **Oth
 
 Åbn **Printere** i Fjord3D eller **Printer** i sliceren. De to steder viser samme panel. Har du flere printere, kan du trykke på navnet for at skifte. Vælg **Alle printere** på telefonen for at se kortene under hinanden. Tryk på **Vælg** på et kort for at gå tilbage til én printer. På en stor skærm står kortene ved siden af hinanden. På telefonen kan du skifte tilbage til **Objekter** eller **Opsætning** uden at lukke modellen.
 
-- Stryg til venstre på printerbilledet eller tryk på **Livekamera**. Stryg til højre eller tryk på **Printer** for at lukke videoen. Kameraet kræver LAN Only Liveview.
+- Tryk på kameraikonet ved printernavnet eller stryg til venstre på printerbilledet for at åbne **Livekamera**. Tryk på printerikonet eller stryg til højre for at lukke videoen. Kameraet kræver LAN Only Liveview.
 - Tryk på en temperatur for at se målt værdi og måltemperatur i °C. En streg betyder, at printeren ikke har sendt en måling. **Dyser** viser også hotends i magasinet, når printeren rapporterer dem.
 - Tryk på printkortet for at se hele jobnavnet. Kortet viser fremdrift, lag og resterende tid, når printeren melder dem. Et miniaturebillede kræver, at printeren melder den samme printfil tilbage, som Fjord3D har sendt fra din konto, og at du stadig har adgang til den. Andre job vises med et symbol.
-- Under **Filament** kan du trykke på en spole for at se materiale, farve, restmængde og tilknyttet dyse. Et spørgsmålstegn på en spole betyder, at restmængden er ukendt. **Tom** betyder, at printeren har meldt pladsen tom. **Ukendt** betyder, at materialet mangler i svaret. På H3C vises lige og ulige pladser i to rækker. En ekstern spole vises som **EXT**.
+- Under **Filament** viser et flueben og en orange ramme, hvilke spoler printeren har ført frem til en dyse. Procenttallet viser, hvor meget der er tilbage på spolen. Et spørgsmålstegn betyder, at restmængden er ukendt. Tryk på en spole for at se materiale, farve og tilknyttet dyse.
+- **Tom** betyder, at printeren har meldt pladsen tom. **Ukendt** betyder, at materialet mangler i svaret. På H3C vises lige og ulige pladser i to rækker. En ekstern spole vises som **EXT**.
 - Hvis printeren også er valgt til slicing, kan du fra en spoles detaljer vælge **Vis i opsætning**. Du vælger selv, om spolen skal bruges til modellen. **Filamentbibliotek** åbner dine profiler.
 
 ## Vælg spoler og dyser

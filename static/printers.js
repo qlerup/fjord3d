@@ -3,7 +3,7 @@ window.initPrinters = function ({file, open, materials, showSetup, uiIcon}) {
   const el = id => document.getElementById(id);
   const panel = el("printerPanel"), page = el("tab-printers"), dock = el("printerDock");
   const picker = el("lanSerial"), grid = el("lanCards"), message = el("lanMessage");
-  const start = el("lanStart"), tools = el("lanTools"), wide = matchMedia("(min-width:1001px)");
+  const start = el("lanStart"), wide = matchMedia("(min-width:1001px)");
   const allOption = new Option("", "");
   let allPrinters = false;
   const compact = matchMedia("(max-width:880px)"), resultActions = el("openLayers").parentElement;
@@ -17,7 +17,9 @@ window.initPrinters = function ({file, open, materials, showSetup, uiIcon}) {
     current:() => selected, loaded:() => listRequest || Promise.resolve(true)});
   function showCard(serial) {
     requestAnimationFrame(() => {
-      if (visible() && selected === serial) cards.get(serial)?.node.scrollIntoView({block:"start"});
+      if (!visible() || selected !== serial) return;
+      const target = grid.classList.contains("single") ? panel : cards.get(serial)?.node;
+      target?.scrollIntoView({block:"start"});
     });
   }
   const tr = t => window.Fjord3DI18n?.translateText(t) || t;
@@ -168,11 +170,8 @@ window.initPrinters = function ({file, open, materials, showSetup, uiIcon}) {
     const single = slicer || (!wide.matches && !allPrinters) || printers.length===1;
     grid.classList.toggle("single", single);
     const active=cards.get(selected)?.node;
-    const toolbar=allPrinters ? start : active?.querySelector(".lan-head") || start;
     const choice=active?.querySelector(".lan-identity") || start;
-    if (tools.parentElement!==toolbar) toolbar.append(tools);
     if (picker.parentElement!==choice) choice.append(picker);
-    start.hidden=!!active && !allPrinters;
     panel.classList.toggle("has-choice", printers.length>1 && !allPrinters);
     for (const [serial,c] of cards) {
       c.node.hidden = single && serial !== selected;
@@ -336,7 +335,7 @@ window.initPrinters = function ({file, open, materials, showSetup, uiIcon}) {
     action("hide").onclick = () => { stop(true); still.focus({preventScroll:true}); };
     let touch;
     hero.addEventListener("pointerdown",e=>{
-      touch=e.isPrimary && e.button===0 && !e.target.closest("button") ?
+      touch=e.isPrimary && e.button===0 && !e.target.closest("button,select") ?
         {id:e.pointerId,x:e.clientX,y:e.clientY} : null;
       if (touch && e.isTrusted) hero.setPointerCapture(e.pointerId);
     });
@@ -484,7 +483,7 @@ window.initPrinters = function ({file, open, materials, showSetup, uiIcon}) {
       removed = true;
       overview.sync(card, false);
       camera.stop(true);
-      if (node.contains(picker)) start.append(picker,tools);
+      if (node.contains(picker)) start.append(picker);
       clearTimeout(timer);
       node.remove();
     }

@@ -1,14 +1,14 @@
 <div id="printerAlerts" role="status" aria-live="polite"></div>
 
-<dialog id="lanDetail" aria-labelledby="lanDetailTitle">
+<dialog id="lanDetail" class="lan-modal" aria-labelledby="lanDetailTitle">
   <header>
     <div><small id="lanDetailPrinter" data-i18n-ignore></small><h2 id="lanDetailTitle"></h2></div>
-    <button type="button" id="lanDetailClose" aria-label="Luk">{{ icon("x") }}</button>
+    <button type="button" class="icon-btn" id="lanDetailClose" aria-label="Luk">{{ icon("x") }}</button>
   </header>
-  <div id="lanDetailBody" tabindex="0"></div>
+  <div id="lanDetailBody" class="lan-body" tabindex="0"></div>
   <footer>
-    <button type="button" id="lanDetailSetup">{{ icon("spool") }} Vis i opsætning {{ icon("next") }}</button>
-    <button type="button" id="lanDetailDone">Færdig</button>
+    <button type="button" class="btn" id="lanDetailSetup">{{ icon("spool") }} Vis i opsætning {{ icon("next") }}</button>
+    <button type="button" class="btn primary" id="lanDetailDone">Færdig</button>
   </footer>
 </dialog>
 
