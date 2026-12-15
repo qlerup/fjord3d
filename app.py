@@ -9353,17 +9353,30 @@ def _turntable_available() -> bool:
             and Path("/usr/lib/python3/dist-packages/gi").is_dir())
 
 
+# Multiple process presets can use identical geometry. Retain only the encoded
+# images and digests, never the original files, identities or triangle buffers.
+_TURNTABLE_FRAMES: dict[tuple[int, bytes], bytes] = {}
+_TURNTABLE_LOCK = threading.Lock()
+
+
 def _render_turntable_frame(triangles: Any, output_png: Path, size: int) -> None:
     import numpy as np
 
     # Only send numeric vertex data to the offline browser, never the upload or app secrets.
     # Supersample before downscaling, including the alpha channel along thin edges.
     pixels = min(2048, size * 2)
+    vertices = np.asarray(triangles, dtype="<f4").tobytes()
+    key = (size, hashlib.sha256(vertices).digest())
+    with _TURNTABLE_LOCK:
+        cached = _TURNTABLE_FRAMES.get(key)
+    if cached is not None:
+        output_png.write_bytes(cached)
+        return
     with tempfile.TemporaryDirectory(prefix="fjord-frame-") as work:
         result = subprocess.run(
             ["/usr/bin/xvfb-run", "-a", "timeout", "-k", "2s", "25s", "/usr/bin/python3",
              "-I", str(ROOT_DIR / "thumbnail_frame.py"), str(pixels)],
-            input=np.asarray(triangles, dtype="<f4").tobytes(), capture_output=True,
+            input=vertices, capture_output=True,
             env={"PATH": os.defpath, "HOME": work, "XDG_CACHE_HOME": work, "LANG": "C.UTF-8",
                  "LIBGL_ALWAYS_SOFTWARE": "1", "LP_NUM_THREADS": "2"},
             timeout=32, check=True,
@@ -9371,7 +9384,15 @@ def _render_turntable_frame(triangles: Any, output_png: Path, size: int) -> None
     with Image.open(io.BytesIO(result.stdout)) as frame:
         if frame.size != (pixels, pixels) or not frame.getbbox():
             raise ValueError("Empty turntable frame")
-        frame.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS).save(output_png, "PNG")
+        encoded = io.BytesIO()
+        frame.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS).save(encoded, "PNG")
+    png = encoded.getvalue()
+    output_png.write_bytes(png)
+    if len(png) <= 512 * 1024:
+        with _TURNTABLE_LOCK:
+            _TURNTABLE_FRAMES[key] = png
+            if len(_TURNTABLE_FRAMES) > 16:
+                _TURNTABLE_FRAMES.pop(next(iter(_TURNTABLE_FRAMES)))
 
 
 def _render_triangles_thumbnail(triangles: Any, output_png: Path, *, size_px: int) -> None:
@@ -9594,6 +9615,13 @@ def _generate_thumbnail_file(file_row: sqlite3.Row, *, detailed: bool = False) -
     with tempfile.TemporaryDirectory(prefix="thumb-", dir=str(DATA_DIR)) as tmp:
         tmp_dir = Path(tmp)
         if ext == ".3mf":
+            # The slicer already wrote a preview for this exact plate. Reuse it
+            # for print archives rather than rebuilding the source mesh.
+            if _is_slice_output_ext(ext, source_path.name) and _write_3mf_embedded_thumbnail(
+                source_path, temp_output, size_px=render_size_px
+            ):
+                temp_output.replace(thumb_path)
+                return rel_name
             # Use the same lighting, camera and transparent canvas as STL. Keep a
             # vendor preview for sliced archives or projects without readable meshes.
             try:

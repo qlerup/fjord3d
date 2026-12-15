@@ -235,6 +235,50 @@ def test_3mf_fallback_skips_empty_plates(tmp_path):
         assert image.getbbox() == (36, 13, 83, 107)
 
 
+def test_first_frame_reuse_requires_matching_vertices_and_size(monkeypatch, tmp_path):
+    import app
+    import numpy as np
+    from PIL import Image
+    from types import SimpleNamespace
+
+    draws = []
+
+    def capture(args, **kwargs):
+        draws.append((len(kwargs["input"]), int(args[-1])))
+        output = io.BytesIO()
+        Image.new("RGBA", (int(args[-1]),) * 2, "#428fbf").save(output, "PNG")
+        return SimpleNamespace(stdout=output.getvalue())
+
+    monkeypatch.setattr(app.subprocess, "run", capture)
+    monkeypatch.setattr(app, "_TURNTABLE_FRAMES", {})
+    mesh = np.array([[[0., 0, 0], [1, 0, 0], [0, 1, 0]]])
+    app._render_turntable_frame(mesh, tmp_path / "first.png", 120)
+    app._render_turntable_frame(mesh.copy(), tmp_path / "again.png", 120)
+    assert (tmp_path / "first.png").read_bytes() == (tmp_path / "again.png").read_bytes()
+    app._render_turntable_frame(mesh, tmp_path / "large.png", 320)
+    mesh[0, 1, 1] = 2.
+    app._render_turntable_frame(mesh, tmp_path / "other.png", 120)
+    assert draws == [(36, 240), (36, 640), (36, 240)]
+
+
+def test_sliced_archive_uses_existing_plate_image(monkeypatch, tmp_path):
+    import app
+    from PIL import Image
+
+    source = tmp_path / "export.gcode.3mf"
+    preview = io.BytesIO()
+    Image.new("RGBA", (128, 128), "#428fbf").save(preview, "PNG")
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr("Metadata/plate_1.png", preview.getvalue())
+    monkeypatch.setattr(app, "file_disk_path", lambda row: source)
+    monkeypatch.setattr(app, "_render_mesh_thumbnail", lambda *a, **k: pytest.fail("unnecessary 3D render"))
+    monkeypatch.setattr(app, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(app, "THUMBS_DIR", tmp_path / "thumbs")
+    rel = app._generate_thumbnail_file({"id": 13, "ext": ".3mf"}, detailed=True)
+    with Image.open(app.THUMBS_DIR / rel) as image:
+        assert image.getpixel((image.width//2, image.height//2)) == (66, 143, 191, 255)
+
+
 def test_independent_3mf_component_under_a_transformed_parent(tmp_path):
     import numpy as np
 
