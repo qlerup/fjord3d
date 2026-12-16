@@ -40,7 +40,7 @@ def simulate(p, command=None):
         else:
             assert command["command"] in ("pause","resume","stop")
         return dict(accepted=True)
-    rack = p["serial"] in ("RACKTEST", "READYTEST")
+    rack = p["serial"] in ("RACKTEST", "READYTEST", "AREATEST")
     reported = "H3C" if rack else "H2D"
     tools = [dict(id=i+(16 if rack else 0), type="HH00-0.6" if i and rack else "HS00-0.4",
                   snow=(32 << 8)+i if rack else i<<8, temp=205+i, bind_ams=[32 if rack else i]) for i in [0,1]]
@@ -55,6 +55,12 @@ def simulate(p, command=None):
                 lights_report=[dict(node="chamber_light",mode=lamps.get(p["serial"],"off"))],cali_version=1,
                 device=dict(nozzle=dict(info=tools)),
                 ams=dict(ams=units, tray_exist_bits="30000000" if rack else "13"))
+    if p["serial"] == "AREATEST":
+        data["device"]["nozzle"]["info"] = [
+            dict(id=16+i, type="HS00-"+size, snow=(32 << 8)+i, bind_ams=[32])
+            for i,size in enumerate(("0.2","0.2","0.8"))]
+        data["ams"]["tray_exist_bits"] = "70000000"
+        units[0]["tray"] = [tray(0,"008833"), tray(1,"F12010"), tray(2,"000000")]
     return bambu_report.status(data,p["model"])
 def frames(p, seconds=48):
     if p["serial"]=="READYTEST":
@@ -514,6 +520,141 @@ def check_painted_project(page):
     assert review.get("matched") and not review["changed"], review.get("error")
     assert review["choices"] == [[0, 0], [1, 0]]
     print("Paint, smart fill, saved 3MF, fresh AMS review and reversed H2D routing OK")
+
+
+def check_nozzle_regions(page):
+    """Two equal hotends must be swappable without changing the infill route."""
+    page.set_viewport_size(dict(width=1420,height=940))
+    page.click('.quick-slice[data-file-id="1"]')
+    page.wait_for_selector("#sliceModalStartBtn:enabled")
+    page.wait_for_selector("#slicePreviewCanvas:not([aria-busy])")
+    if page.is_visible("#lanLater"):
+        page.click("#lanLater")
+    page.click('[data-workspace="setup"]')
+    page.select_option("#slicePrinterSelect",label="Bambu Lab H2D")
+    page.click('[data-workspace="process"]')
+    expect(page.locator("#nozzleRegionsTab")).to_be_hidden()
+    page.click('[data-workspace="printer"]')
+    page.click("#lanConnect")
+    wizard(page, "AREATEST", "H3C")
+    page.click('[data-workspace="setup"]')
+    page.select_option("#slicePrinterSelect",label="Bambu Lab H3C")
+    page.select_option("#spoolPrinter", "AREATEST")
+    page.select_option("#sliceNozzleLeftDiameterSelect","0.2")
+    page.select_option("#sliceFilamentProfileSelect","Bambu PLA Basic @BBL H3C 0.2 nozzle")
+    page.fill("#plateFirstColor input","#008833")
+    page.click('[data-workspace="process"]')
+    page.click("#nozzleRegionsTab")
+    toggle = page.locator("#nozzleRegionsEnabled")
+    expect(toggle).not_to_be_checked()
+    toggle.check()
+    primary = page.locator("#region-wall_filament")
+    solid = page.locator("#region-solid_infill_filament")
+    sparse = page.locator("#region-sparse_infill_filament")
+    expect(primary.locator("option")).to_have_text(["0,2 mm", "0,8 mm"])
+    expect(page.locator("#nozzleRegions input[type=color]")).to_have_count(0)
+    expect(page.locator("#region-support_interface_filament")).to_be_disabled()
+    page.check("#regionSupport")
+    expect(page.locator("#region-support_interface_filament")).to_be_enabled()
+    page.uncheck("#regionSupport")
+    primary.select_option("0.8")
+    expect(page.locator("#sliceNozzleLeftDiameterSelect")).to_have_value("0.8")
+    toggle.uncheck()
+    expect(page.locator("#sliceNozzleLeftDiameterSelect")).to_have_value("0.2")
+    expect(page.locator("#plateFirstColor input")).to_have_value("#008833")
+    page.click('[data-workspace="setup"]')
+    for key in ("32/1","32/2"):
+        page.select_option("#spoolTarget","add")
+        page.click(f'[data-spool="{key}"]')
+    page.select_option("#plateMode","objects")
+    page.click('[data-workspace="process"]')
+    page.click("#nozzleRegionsTab")
+    toggle.check()
+    expect(page.locator("#regionStatus")).to_contain_text("maling eller objektlisten")
+    expect(solid).to_be_disabled()
+    toggle.uncheck()
+    expect(page.locator("#plateMode")).to_have_value("objects")
+    page.click('[data-workspace="setup"]')
+    page.select_option("#plateMode","roles")
+    page.click('[data-workspace="process"]')
+    page.click("#nozzleRegionsTab")
+    toggle.check()
+    solid.select_option("0.2")
+    sparse.select_option("0.8")
+    expect(page.locator("#nozzleRack")).to_be_hidden()
+    expect(page.locator("#plateRows legend")).to_have_text(["Filament 2 · 0,2 mm","Filament 3 · 0,8 mm"])
+    expect(page.locator("#route-solid_infill_filament")).to_contain_text("Hotend 1, Hotend 2")
+    # Missing data blocks matching. When one identical hotend is removed,
+    # the explicit second selection cannot fall back to the primary.
+    def remove_tool(route):
+        response = route.fetch()
+        data = response.json()
+        data["spools"] = [s for s in data["spools"] if s["key"]!="32/1"]
+        route.fulfill(json=data)
+
+    url = "**/api/slice/lan/filaments"
+    page.route(url, remove_tool, times=1)
+    page.click("#regionRefresh")
+    expect(solid).to_have_value("?")
+    expect(page.locator("#regionStatus")).to_contain_text("Vælg en monteret dyse igen")
+    page.route(url, lambda route: route.fulfill(json=dict(ok=False, error="Offline"),status=503), times=1)
+    page.click("#regionRefresh")
+    expect(page.locator("#regionStatus")).to_contain_text("Kunne ikke hente")
+    expect(primary).to_be_disabled()
+    page.click("#regionRefresh")
+    expect(primary).to_be_enabled()
+    expect(solid).to_have_value("?")
+    expect(sparse).to_have_value("0.8")
+    solid.select_option("0.2")
+    page.click("#sliceSaveProject")
+    page.fill("#saveProjectName", "Tre dyser")
+    with page.expect_response("**/api/slice/projects") as saved:
+        page.click("#saveProjectConfirm")
+    assert saved.value.status == 201, saved.value.text()
+    saved_plate, = saved.value.request.post_data_json["plates"]
+    assert [r["color"].upper() for r in saved_plate["rows"]] == ["#008833", "#F12010", "#000000"]
+    assert saved_plate["roles"]["solid_infill_filament"] == 2
+    assert saved_plate["roles"]["sparse_infill_filament"] == 3
+    page.click("#saveProjectDone")
+    page.set_viewport_size(dict(width=390,height=844))
+    assert_fit(page, ["#nozzleRegions", "#regionSizes"])
+    page.click("#sliceModalStartBtn")
+    picks = page.locator("#spoolMatches select")
+    expect(picks).to_have_count(3)
+    expect(page.locator("#spoolOffline")).to_be_hidden()
+    options = picks.evaluate_all("els=>els.map(e=>Array.from(e.options,x=>x.value))")
+    assert all(set(o)=={"", "32/0@16", "32/1@17"} for o in options[:2]), options
+    assert options[2] == ["", "32/2@18"]
+    expect(picks.first.locator("option").first).to_contain_text("Auto · Hotend 1")
+    expect(picks.nth(1).locator("option").first).to_contain_text("Auto · Hotend 2")
+    expect(picks.nth(2).locator("option").first).to_contain_text("Auto · Hotend 3")
+    expect(page.locator("#spoolMatches .confirmed")).to_have_count(3)
+    picks.first.select_option("32/1@17")
+    expect(picks.nth(1).locator("option").first).to_contain_text("Auto · Hotend 1")
+    assert_fit(page, ["#spoolMatch", "#spoolMatches"])
+    with page.expect_response(lambda r:r.url.endswith("/slice")) as job:
+        page.click("#spoolApply")
+    assert job.value.ok, job.value.text()
+    plate = job.value.request.post_data_json["plate"]
+    assert plate["nozzle_slots"] == [2,1,3]
+    assert [r["color"] for r in plate["rows"]] == ["#F12010", "#008833", "#000000"]
+    expect(page.locator("#nozzleResult")).to_be_visible(timeout=60000)
+    page.click("#nozzleResult summary")
+    expect(page.locator("#nozzleReport strong")).to_have_text(["0,10 mm", "0,10 mm", "0,40 mm"])
+    expect(page.locator("#nozzleReport")).to_contain_text("Vægge · Hotend 2")
+    base = urljoin(page.url, "/").rstrip("/")
+    result = page.request.get(base+"/api/files/1/slice-result").json()["item"]
+    review = page.request.post(base+"/api/slice/lan/plan", data=dict(serial="AREATEST", file_id=result["id"]),
+                               headers={"Origin":base,"X-Fjord3D-LAN":"1"}).json()
+    assert review.get("matched") and review["choices"] == [[32,1],[32,0],[32,2]], review.get("error")
+    assert [m["position"] for m in review["plate"]["materials"]] == [17,16,18]
+    page.click('[data-workspace="setup"]')
+    page.select_option("#slicePrinterSelect",label="Bambu Lab H2D")
+    expect(page.locator("#nozzleRegionsTab")).to_be_hidden()
+    expect(toggle).not_to_be_checked()
+    page.select_option("#slicePrinterSelect",label="Bambu Lab H3C")
+    expect(toggle).not_to_be_checked()
+    print("H3C live inventory, manual match, actual layers and physical print plan OK")
 
 
 def check_ring(page):
@@ -1711,6 +1852,8 @@ def verify(url, login):
         check_ring(page)
         page.click("#sliceModalCloseBtn")
         check_painted_project(page)
+        page.click("#sliceModalCloseBtn")
+        check_nozzle_regions(page)
         violations = page.evaluate("window.policyViolations")
         assert violations == [], violations
         assert not errors, errors

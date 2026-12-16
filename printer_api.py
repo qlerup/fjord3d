@@ -279,6 +279,22 @@ def check_assignment(db, owner, data, materials, model):
     return dict(owner=owner, serial=printer["serial"], choices=result)
 
 
+def recheck_assignment(db, assignment, model):
+    """A queued job may outlive the spool arrangement the user confirmed."""
+    try:
+        printer = store.connection(db, assignment["owner"], assignment["serial"])
+        if printer["model"] != model or printer["serial"] != assignment["serial"] or not assignment["choices"]:
+            raise ValueError
+        report = lan.exchange(printer)
+        live = filaments.inventory(printer, report)
+        for selected in assignment["choices"]:
+            if not any(filaments.choice(s, selected["tool"]["position"]) == selected
+                       for s in live["spools"]):
+                raise ValueError
+    except (InvalidToken, OSError, KeyError, TypeError, ValueError):
+        raise filaments.Changed("Spoler eller dyser kunne ikke bekræftes ved start. Opdatér printerstatus og match igen.") from None
+
+
 def job_state(report):
     return {k: report.get(k) for k in ("job", "state", "lights")}
 
@@ -319,10 +335,12 @@ def printing(a, db, owner, config, data, action):
         if config["model"] != plate["model"]:
             raise ValueError("Printermodellen matcher ikke printfilen.")
         if action == "plan":
-            report = lan.exchange(config)
             saved = filaments.saved_choices(db, fid, owner, config)
             if saved:
                 plate["preferred"] = [s["tool"]["position"] for s in saved]
+            elif db.execute("SELECT 1 FROM slice_nozzle_reports WHERE file_id=?", (fid,)).fetchone():
+                raise ValueError("Dysevalg blev bekræftet på en anden forbindelse. Match spoler og dyser igen, og slice til denne printer.")
+            report = lan.exchange(config)
             lan.resolve_groups(config, plate)
             lan.check_hardware(plate, report)
             title = re.sub(r"(?i)(?:\.gcode)?\.3mf$", "", row["filename"])

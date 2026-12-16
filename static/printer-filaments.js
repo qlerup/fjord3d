@@ -39,13 +39,16 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
   // Maximum-weight assignment with one dummy column per unfilled row.
   // Reserve manual choices first. A greedy pass can strand an exact match
   // on another row, especially when profiles allow different extruders.
-  function assign(options, locks) {
+  function assign(options, locks, byTool=false) {
+    // On the direct rack the scarce resource is a physical hotend. Two
+    // distinct AMS addresses can otherwise win the same nozzle.
+    const column=x=>byTool ? x.tool.position : x.spool.key;
     const chosen = options.map((xs,i)=>xs.find(x=>x.key===locks[i]));
-    const reserved = new Set(chosen.filter(Boolean).map(x=>x.spool.key));
+    const reserved = new Set(chosen.filter(Boolean).map(column));
     const free = options.map((_,i)=>i).filter(i=>!locks[i]);
-    const cols = [...new Set(options.flat().map(x=>x.spool.key).filter(k=>!reserved.has(k)))];
+    const cols = [...new Set(options.flat().map(column).filter(k=>!reserved.has(k)))];
     const n=free.length, m=cols.length+n;
-    const table=free.map(i=>cols.map(key=>options[i].find(x=>x.spool.key===key)));
+    const table=free.map(i=>cols.map(key=>options[i].find(x=>column(x)===key)));
     const u=Array(n+1).fill(0),v=Array(m+1).fill(0),p=Array(m+1).fill(0),way=Array(m+1).fill(0);
     for(let i=1;i<=n;i++) {
       p[0]=i;
@@ -97,6 +100,10 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
     };
     let active=false, ready=false, manual=false, failed=false, busy=false;
     let last="", sequence=0, printer=null, stock=null, result, resolve, rows=[], locks=[], profile="", warning="";
+    let regions=null;
+    function paths(row,count=1) {
+      return stock ? candidates(row,stock,count,mx).filter(x=>x.tool.flow) : [];
+    }
     function begin() {
       end();
       active=true;
@@ -123,6 +130,7 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
       ++sequence;
       stock=null;
       busy=false;
+      mx.inventoryChanged?.();
       refresh.disabled=false;
       el("spoolActions").hidden=true;
       note(status,"Printerlisten kunne ikke hentes. Synkronisér igen.",true);
@@ -234,6 +242,7 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
       msgs.hidden=el("spoolActions").hidden=true;
       list.replaceChildren();
       stock=null;
+      mx.inventoryChanged?.();
       note(status,"Synkroniserer filamenter…");
       status.classList.add("lan-busy");
       if (review) {
@@ -260,18 +269,19 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
         note(status,e.message,true);
         if(review) {
           note(check,"Kunne ikke synkronisere",true);
-          note(notice,e.message+" Prøv igen, eller slice uden printer.",true);
+          note(notice,e.message+(regions ? " Synkronisér igen." : " Prøv igen, eller slice uden printer."),true);
         }
       } finally {
         if (request===sequence) {
           busy=refresh.disabled=retry.disabled=false;
           status.classList.remove("lan-busy");check.classList.remove("lan-busy");
+          mx.inventoryChanged?.();
         }
       }
     }
     function render() {
-      const pairs=rows.map(row=>candidates(row,stock,rows.length,mx));
-      const chosen=assign(pairs,locks);
+      const pairs=rows.map(row=>regions ? paths(row,rows.length) : candidates(row,stock,rows.length,mx));
+      const chosen=assign(pairs,locks,!!regions);
       matches.replaceChildren();
       let missing=false, changed=false, conflict=false;
       const used=new Set(), hotends=new Map();
@@ -285,7 +295,9 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
         const pick=element("select","select");
         pick.setAttribute("data-i18n-ignore","");
         pick.setAttribute("aria-label","Spole og dyse til F"+(i+1));
-        const explain=x=>[spoolName(x.spool), x.spool.name, x.spool.color, routeName(x.tool)].filter(Boolean).join(" · ");
+        const explain=x=>(regions ?
+          [x.tool.label,x.spool.color,spoolName(x.spool),x.spool.name,x.spool.material,x.tool.diameter+" mm",flow[x.tool.flow]] :
+          [spoolName(x.spool),x.spool.name,x.spool.color,routeName(x.tool)]).filter(Boolean).join(" · ");
         pick.add(new Option(!locks[i] && selected ? "Auto · "+explain(selected) : "Automatisk",""));
         for(const x of opts) pick.add(new Option(explain(x),x.key));
         pick.value=locks[i]||"";
@@ -297,7 +309,9 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
           box.querySelector(".lan-body").scrollTop=scroll;
           matches.querySelectorAll("select")[i]?.focus({preventScroll:true});
         };
-        card.append(head,pick);
+        card.append(head);
+        if (regions) card.append(element("small","match-areas",regions[i]+" · "+row.diameter+" mm"));
+        card.append(pick);
         if (!selected) {
           missing=true;
           card.classList.add("missing");
@@ -331,13 +345,19 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
       action.disabled=missing || conflict;
       action.textContent=changed && !action.disabled ? "Brug forslag og slice" : "Start slicing";
       note(notice,conflict ? "Vælg en unik plads og kompatibel dyse til hvert filament." :
-        missing ? "Skift en spole, vælg en anden profil, eller slice uden printer." :
+        missing ? (regions ? "Kontrollér de monterede dyser og spoler, eller ret størrelserne i Dysevalg." :
+          "Skift en spole, vælg en anden profil, eller slice uden printer.") :
         changed ? "Tjek de markerede valg. Printfilen bruger spolens kendte farve og din valgte filamentprofil." :
         "Fordelingen kan ændres ved hvert filament. Printeren kontrolleres igen inden slicing.",conflict || missing);
       result=action.disabled ? null : {serial:printer.serial,revision:stock.revision,chosen};
     }
     function review(profiles, warning="") {
       rows=profiles.plate?.rows || [profiles.paint_row || {...mx.rows()[0],color:profiles.filament_color}];
+      regions=profiles.plate?.nozzle_regions ? rows.map((row,i)=>mx.roles
+        .filter(([k])=>profiles.plate.roles[k]===i+1 && (!k.startsWith("support") || el("regionSupport").checked))
+        .map(([k,label])=>k==="solid_infill_filament"?"Top og bund":k==="sparse_infill_filament"?"Infill":label)
+        .join(", ")) : null;
+      el("spoolOffline").hidden=!!regions;
       el("spoolMachine").textContent=label(printer);
       box.showModal();
       if (warning) el("spoolMachine").textContent+=" · "+warning;
@@ -349,7 +369,7 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
       await loaded();
       if (!active || box.open) return null;
       if (!ready) sync(true);
-      if (!printer) return warning ? null : {offline:true};
+      if (!printer) return warning || profiles.plate?.nozzle_regions ? null : {offline:true};
       const problem=warning;
       warning="";
       const response=await review(profiles,problem);
@@ -384,9 +404,13 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
     retry.onclick=()=>read(true);
     el("spoolClose").onclick=el("spoolCancel").onclick=()=>finish(null);
     box.oncancel=e=>{e.preventDefault();finish(null);};
-    el("spoolOffline").onclick=()=>finish({offline:true});
+    el("spoolOffline").onclick=()=>{if (!regions) finish({offline:true});};
     action.onclick=()=>{if(!action.disabled && result && !busy) finish(result);};
     return {begin,end,failed:unavailable,sync,usePrinter,targets,before,warn:value=>{warning=value;},
+      inventory:()=>({printer,stock,busy}),
+      reload:()=>{if (printer && !busy) return read(false);},
+      paths,
+      propose:items=>assign(items.map(r=>paths(r,items.length)),[],true),
       prefer(rows) {
         const serials=new Set(rows.map(r=>r.source?.serial).filter(Boolean));
         if (serials.size!==1 || manual) return;

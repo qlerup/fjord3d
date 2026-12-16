@@ -264,6 +264,8 @@ def main():
                 exercise(app, model, side, "0.4", True)
         for diameter in ("0.2", "0.4", "0.6", "0.8"):
             exercise(app, "H3C", "", diameter, True)
+        import slicer_nozzles
+        slicer_nozzles.exercise(app, machines)
         native_project(app, machines)
         cancel_active_slice(app)
         app.THUMB_QUEUE.join()

@@ -49,6 +49,10 @@ def init(db):
             PRIMARY KEY(owner, serial),
             FOREIGN KEY(owner,serial) REFERENCES lan_connections(owner,serial) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS slice_nozzle_reports (
+            file_id INTEGER PRIMARY KEY REFERENCES slice_artifacts(file_id) ON DELETE CASCADE,
+            report TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS lan_slice_assignments (
             file_id INTEGER PRIMARY KEY REFERENCES slice_artifacts(file_id) ON DELETE CASCADE,
             owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

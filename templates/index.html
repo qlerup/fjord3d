@@ -1357,6 +1357,7 @@
               <select id="h3cPrimaryNozzle" class="select"></select>
             </div>
             <div id="h3cMaterial"></div>
+            <button type="button" class="btn small" id="openNozzleRegions" hidden>Redigér dysevalg i Proces</button>
             <div id="h3cFeatures"></div>
             <label class="h3c-support"><input type="checkbox" id="h3cSupportEnabled"> Aktivér support</label>
             <p class="hint" id="h3cSupportNotice" hidden>Support er slået fra. Valget af støttedyser bruges først, når du aktiverer support.</p>
@@ -1454,8 +1455,33 @@
             <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="support">Support</button>
             <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="others">Øvrige</button>
             <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="registry">Register</button>
+            <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="nozzles" id="nozzleRegionsTab" aria-controls="nozzleRegions" hidden>Dysevalg</button>
             <button class="slice-process-tab" type="button" role="tab" aria-selected="false" data-slice-process-tab="experimental">Eksperimentelle indstillinger</button>
           </div>
+          <section id="nozzleRegions" role="tabpanel" aria-labelledby="nozzleRegionsTab" hidden>
+            <label class="region-enable"><input type="checkbox" role="switch" id="nozzleRegionsEnabled"> Aktivér dysevalg pr. printområde</label>
+            <p class="hint">Vælg dysestørrelser her. Når du starter slicing, foreslår Fjord3D spoler og dyser ud fra farverne og materialerne på pladen. Du kan ændre forslaget i matchvinduet.</p>
+            <div id="regionControls" hidden>
+              <div class="region-stock">
+                <strong id="regionPrinter"></strong>
+                <button type="button" class="btn small" id="regionRefresh">{{ icon("refresh") }} Opdatér</button>
+              </div>
+              <p id="regionStatus" class="hint" role="status"></p>
+              <div id="regionSizes">
+                {% for key, label in [('wall_filament','Primær'),('solid_infill_filament','Top og bund'),('sparse_infill_filament','Infill'),('support_filament','Support'),('support_interface_filament','Kontaktlag')] %}
+                {% if key == 'support_filament' %}
+                <label class="region-support"><input id="regionSupport" type="checkbox"> Aktivér support</label>
+                {% endif %}
+                <div class="region-field">
+                  <label for="region-{{ key }}">{{ label }}</label>
+                  <select class="select" id="region-{{ key }}" aria-describedby="route-{{ key }}"></select>
+                  <small id="route-{{ key }}"></small>
+                </div>
+                {% endfor %}
+              </div>
+              <p class="hint">Primær styrer væggene. Top og bund omfatter også indvendigt massivt fyld. Infill gælder åbent fyld. Kontaktlag følger support, indtil du vælger en anden dyse.</p>
+            </div>
+          </section>
           <div class="slice-process-settings-head">
             <input id="sliceProcessSettingsSearchInput" class="input" type="search" placeholder="Søg i indstillinger" aria-label="Søg i indstillinger">
             <button id="sliceProcessSettingsResetBtn" class="btn" type="button">Nulstil</button>
@@ -1517,6 +1543,10 @@
               <button type="button" id="resultFold" aria-expanded="true" aria-controls="sliceResultBox" title="Vis eller skjul resultat">{{ icon("layers") }} Printfil</button>
               <div id="sliceResultTitle" class="slice-result-title">Total estimation</div>
               <div id="sliceResultFileMeta" class="slice-result-meta">-</div>
+              <details id="nozzleResult" hidden>
+                <summary>Dyser og laghøjder</summary>
+                <div id="nozzleReport"></div>
+              </details>
               <div class="slice-result-grid">
                 <div class="slice-result-row"><span>Printtid</span><strong id="sliceResultPrintTime">-</strong></div>
                 <div class="slice-result-row"><span>Filament</span><strong id="sliceResultFilamentGrams">-</strong></div>
@@ -1863,6 +1893,7 @@
 <script src="{{ url_for('static', filename='slice-layer-view.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-fit.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-jobs.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='slice-nozzles.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-split.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-cut.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='printer-setup.js', v=app_build) }}"></script>

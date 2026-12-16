@@ -66,6 +66,7 @@ import slice_project
 import slice_project_api
 import slice_progress
 import slice_cut_jobs
+import slice_nozzles
 import slice_stl
 import thumbnail_mesh
 import thumbnail_sources
@@ -6316,6 +6317,11 @@ def _prepare_plate(body, source, printer, process, filament, overrides, private=
     catalog = filament_profiles.extend(_slice_machine_catalog(profiles, filament_info),
                                        (filament_profiles.describe(p) for p in (private or {}).values()))
     plan = slice_materials.prepare(request_plate, printer, catalog, filament, process, overrides)
+    if plan.get("nozzle_regions"):
+        if not isinstance(body.get("filament_match"), dict):
+            raise ValueError(slice_nozzles.NO_MATCH)
+        if body.get("nozzle_left_diameter") and body["nozzle_left_diameter"] != plan["rows"][0]["diameter"]:
+            raise ValueError("Den primære dyse skal passe til printerprofilen.")
     exe = _resolve_bambustudio_executable()
     machine_path, _, _ = _resolve_selected_profile_jsons(exe, printer, process, "", auto_pick_when_blank=False)
     machine = _read_profile_json_payload(Path(machine_path))
@@ -6404,6 +6410,10 @@ def _slice_material_plate(executable, plan, settings, source, output, manual=Fal
     machine_path = settings.split(";")[0]
     machine = _read_profile_json_payload(Path(machine_path))
     args, _, _ = slice_materials.routing(plan, machine)
+    if plan.get("nozzle_regions"):
+        # Also check preset values after merging defaults, inherited settings
+        # and manual overrides, before invoking Studio.
+        slice_nozzles.check_settings(plan, _read_profile_json_payload(Path(settings.split(";")[1])) or {})
     root = _find_bambu_profile_root(executable)
     filaments = []
     for row in plan["rows"]:
@@ -8585,6 +8595,10 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
             },
         )
 
+        region_plan = payload.get("plate") or {}
+        if region_plan.get("nozzle_regions"):
+            with app.app_context(), closing(get_conn()) as db:
+                printer_api.recheck_assignment(db, payload.get("assignment"), slice_nozzles.H3C)
         if fast_slice:
             _slice_stl_to_gcode_fast(
                 source_path,
@@ -8626,6 +8640,9 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
         )
 
         _check_slice_job()
+        nozzle_report = None
+        if region_plan.get("nozzle_regions"):
+            nozzle_report = slice_nozzles.verify(output_path, region_plan, _check_slice_job)
         if not fast_slice and not payload.get("plate"):
             slice_materials.verify_single(output_path, printer_profile, print_profile, filament_profile,
                                           [nozzle_left_flow, nozzle_right_flow],
@@ -8651,6 +8668,9 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
 
         with closing(get_conn()) as db:
             db.execute("INSERT OR REPLACE INTO slice_artifacts VALUES (?,?)", (result_row["id"], artifact_digest))
+            if nozzle_report:
+                db.execute("INSERT INTO slice_nozzle_reports(file_id, report) VALUES (?,?)",
+                           (result_row["id"], json.dumps(nozzle_report)))
             printer_filaments.save(db, result_row["id"], payload.get("assignment"))
             db.commit()
         archived_path = _archive_completed_slice_output(output_path)
@@ -18257,6 +18277,11 @@ def api_file_slice_result(file_id: int):
     if output_row is not None and user_can_access_file(current_user, output_row, "view"):
         item = _serialize_slice_output_row(output_row)
         item["summary"] = _extract_gcode_summary_from_row(output_row)
+        with closing(get_conn()) as conn:
+            report = conn.execute("SELECT report FROM slice_nozzle_reports WHERE file_id=?",
+                                  (output_row["id"],)).fetchone()
+            if report:
+                item["nozzle_report"] = json.loads(report["report"])
         item["can_delete"] = bool(user_can_access_file(current_user, output_row, "manage"))
     return jsonify(ok=True, source=source, item=item)
 
@@ -19093,6 +19118,9 @@ def api_file_slice(file_id: int):
                 materials.append(dict(item, material=info.get(item["profile"], {}).get("material", ""), side=side))
             with closing(get_conn()) as db:
                 assignment = printer_api.check_assignment(db, int(current_user.id), match, materials, model)
+                if plate and plate.get("nozzle_regions") and any(
+                        not choice["tool"]["flow"] for choice in assignment["choices"]):
+                    raise printer_filaments.Changed("Printeren mangler flowtype for en valgt dyse. Opdatér printerstatus.")
     except printer_filaments.Changed as exc:
         return jsonify(ok=False, error=str(exc), resync=True), 409
     except ValueError as exc:

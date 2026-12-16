@@ -6,6 +6,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 import slice_paint
+import slice_nozzles
 from bambu_report import DIRECT, H2C
 
 ROLES = ("wall_filament", "sparse_infill_filament", "solid_infill_filament",
@@ -127,6 +128,8 @@ def catalog(root, profiles, read, filament_info=None):
                               high_flow=high_flow_support(inherited), flows=machine_flows(inherited),
                               process=inherited.get("default_print_profile", ""), filaments=[], processes=[],
                               filament_sides={}, filament_flows={})
+        if model == slice_nozzles.H3C:
+            machines[name]["layer_limits"] = slice_nozzles.profile_limits(inherited)
     # Resolve variant metadata once per catalog, including template presets
     # without a compatibility list. Never mix private records into this index.
     variants = {}
@@ -184,6 +187,11 @@ def prepare(request, machine, machines, primary, process, overrides):
     rows = request.get("rows")
     info = machines[machine]
     slots = request.get("nozzle_slots")
+    if "nozzle_regions" in request:
+        if info["model"] != slice_nozzles.H3C or not slots:
+            raise ValueError(slice_nozzles.NO_MATCH)
+        if not request.get("roles") or any(k in request for k in ("layout", "paint", "part_paint")):
+            raise ValueError(slice_nozzles.CONFLICT)
     if slots is not None:
         if (info["model"] not in DIRECT or not isinstance(slots, list) or not isinstance(rows, list)
                 or len(slots) != len(rows) or any(type(n) is not int or not 1 <= n <= info["capacity"] for n in slots)
@@ -266,7 +274,10 @@ def prepare(request, machine, machines, primary, process, overrides):
             raise ValueError("Ugyldigt filamentnummer.")
         if set(roles.values()) != set(range(1, len(rows) + 1)):
             raise ValueError("Tildel hvert filament en opgave eller fjern det.")
-    return dict(rows=selected, roles=roles)
+    plan = dict(rows=selected, roles=roles)
+    if "nozzle_regions" in request:
+        slice_nozzles.validate(plan, request["nozzle_regions"], machines, overrides)
+    return plan
 
 
 def routing(plan, machine):
@@ -393,6 +404,22 @@ def verify(archive, plan, machine, *, positioned=False):
             raise ValueError("Bambu Studio ændrede filamentfordelingen.")
         if len({r["diameter"] for r in plan["rows"]}) > 1 and config.get("multi_nozzle_diameter_mode") != "1":
             raise ValueError("Bambu Studio aktiverede ikke blandede dysestørrelser.")
+        if plan.get("nozzle_regions"):
+            # Studio may sort equivalent hotends in slice_info even though
+            # filament_nozzle_map preserves their requested physical slots.
+            # Accept a permutation only within the same diameter/flow class.
+            if ([int(v) for v in config.get("filament_nozzle_map", [])] != groups
+                    or set(parts) != set(range(1, len(groups) + 1)) or set(nozzles) != set(groups)):
+                raise ValueError("Bambu Studio ændrede koblingen til de fysiske dyser.")
+            actual = [int(parts[i + 1].get("group_id", -1)) for i in range(len(groups))]
+            if sorted(actual) != sorted(groups):
+                raise ValueError("Bambu Studio ændrede koblingen til de fysiske dyser.")
+            for requested, row in zip(groups, plan["rows"], strict=True):
+                tool = nozzles[requested]
+                if (float(tool.get("nozzle_diameter", 0)) != float(row["diameter"])
+                        or tool.get("volume_type") != flow_name(row.get("flow"))):
+                    raise ValueError("Dysernes diameter eller flow passer ikke til de valgte hotends.")
+            groups = actual
         for i, row in enumerate(plan["rows"]):
             part, nozzle = parts.get(i + 1), nozzles.get(groups[i])
             if part is None or float(part.get("used_m", 0)) <= 0:
