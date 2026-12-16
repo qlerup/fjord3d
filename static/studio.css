@@ -218,6 +218,27 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 .slice-process-setting-row.changed {background:#fff5ee; box-shadow:inset 3px 0 #f47748}
 .slice-process-setting-row.changed .slice-process-setting-key {color:var(--accent-2)}
 .slice-process-setting-row.is-disabled {opacity:.68}
+.slice-process-setting-key .process-help {
+  display:flex; align-items:center; justify-content:space-between; gap:5px; width:100%; min-height:32px;
+  background:none; border:0; padding:0; color:inherit; font:inherit; text-align:left; cursor:help;
+}
+.process-help::after {
+  content:"i"; flex:none; text-align:center; font:600 11px/15px system-ui; width:15px;
+  border:1px solid currentColor; border-radius:50%; color:#66758b;
+}
+.process-help:is(:hover,:focus-visible,[aria-describedby])::after {color:#b3400a; background:#fff1e6}
+#processHelpTip {
+  position:fixed; z-index:100000; width:min(312px,calc(100vw - 16px)); box-sizing:border-box;
+  max-height:calc(100dvh - 16px); overflow:auto; padding:14px; border:1px solid #49586d;
+  border-radius:12px; color:white; background:#202c3e; box-shadow:0 10px 32px #07132640;
+  font:13px/1.45 system-ui; overflow-wrap:anywhere; text-align:left;
+}
+#processHelpTip[hidden] {display:none}
+#processHelpTip strong {font-size:14px}
+#processHelpTip p {margin:5px 0 0; color:#e1e9f4}
+#processHelpTip figure {margin:12px 0 0; background:#101a29; border-radius:8px; overflow:hidden}
+#processHelpTip img {display:block; width:100%; height:auto}
+#processHelpTip figcaption {display:grid; grid-template-columns:1fr 1fr; text-align:center; font-size:11px; padding:0 0 9px}
 .slice-process-setting-bool {display:flex; justify-content:flex-start; min-height:32px; align-items:center}
 .slice-process-setting-bool input {width:17px; height:17px}
 .slice-process-setting-row .slice-process-setting-control :is(input,select) {min-height:33px; font-size:13px; padding:6px 8px}

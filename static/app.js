@@ -9572,6 +9572,9 @@
   function buildSliceProcessSettingRowHtml(key, baseValue, currentValue, hasOverride, valueType, optionsByKey, meta) {
     const keyEsc = esc(key);
     const labelEsc = esc(meta.label);
+    const helpLabel = meta.helpKey
+      ? `<button type="button" class="process-help" aria-label="Hjælp til ${labelEsc}" data-process-help="${esc(meta.helpKey)}" data-i18n-ignore>${labelEsc}</button>`
+      : labelEsc;
     const unit = valueType === "bool" ? "" : sliceProcessSettingUnit(key);
     const canonical = canonicalSliceProcessKey(key);
     const disabled = !!(meta && meta.disabled);
@@ -9580,7 +9583,7 @@
     if (valueType === "bool") {
       return `
         <div class="slice-process-setting-row ${hasOverride ? "changed" : ""}${disabled ? " is-disabled" : ""}">
-          <div class="slice-process-setting-key">${labelEsc}</div>
+          <div class="slice-process-setting-key">${helpLabel}</div>
           <label class="slice-process-setting-bool">
             <input type="checkbox" aria-label="${labelEsc}" data-slice-setting-key="${keyEsc}" data-slice-setting-type="bool" ${currentValue ? "checked" : ""}${disabledAttr}>
           </label>
@@ -9595,7 +9598,7 @@
       const valueText = String(currentValue == null ? "" : currentValue);
       return `
         <div class="slice-process-setting-row wide-control ${hasOverride ? "changed" : ""}${disabled ? " is-disabled" : ""}">
-          <div class="slice-process-setting-key">${labelEsc}</div>
+          <div class="slice-process-setting-key">${helpLabel}</div>
           <div class="slice-process-setting-control">
             <textarea class="${textareaClass}" rows="${rows}" aria-label="${labelEsc}" data-slice-setting-key="${keyEsc}" data-slice-setting-type="${valueType}"${disabledAttr}>${esc(valueText)}</textarea>
           </div>
@@ -9668,7 +9671,7 @@
         .join("");
       return `
         <div class="slice-process-setting-row ${hasOverride ? "changed" : ""}${disabled ? " is-disabled" : ""}">
-          <div class="slice-process-setting-key">${labelEsc}</div>
+          <div class="slice-process-setting-key">${helpLabel}</div>
           <div class="slice-process-setting-control ${unit ? "has-unit" : ""}">
             <select class="select" aria-label="${labelEsc}" data-slice-setting-key="${keyEsc}" data-slice-setting-type="${valueType}"${disabledAttr}>
               ${optionsHtml}
@@ -9687,7 +9690,7 @@
     const minAttr = valueType === "number" && isRaftLayersField ? " min=\"0\"" : "";
     return `
       <div class="slice-process-setting-row ${hasOverride ? "changed" : ""}${disabled ? " is-disabled" : ""}">
-        <div class="slice-process-setting-key">${labelEsc}</div>
+        <div class="slice-process-setting-key">${helpLabel}</div>
         <div class="slice-process-setting-control ${unit ? "has-unit" : ""}">
           <input class="input" type="${inputType}"${stepAttr}${minAttr} aria-label="${labelEsc}" data-slice-setting-key="${keyEsc}" data-slice-setting-type="${valueType}" value="${esc(valueText)}"${disabledAttr}>
           ${unitHtml}
@@ -9766,6 +9769,22 @@
         labelLower: label.toLowerCase(),
       };
     });
+    if (window.processHelp.danish()) {
+      // Fallback rows and Studio can use different keys for the same setting.
+      const helpKeys = new Map(Object.entries(state.sliceRegistry || {}).map(
+        ([key, spec]) => [canonicalSliceProcessKey(key), spec.native]
+      ));
+      for (const entry of categorizedAll) {
+        const spec = state.sliceRegistry?.[entry.key];
+        const native = spec?.native || helpKeys.get(canonicalSliceProcessKey(entry.key)) || entry.key;
+        const help = window.processDanish[native];
+        if (!help) continue;
+        entry.helpKey = native;
+        entry.label = help[0];
+        entry.labelLower += " " + [entry.label, spec?.label,
+          window.processHelp.section(entry.category.section)].join(" ").toLowerCase();
+      }
+    }
     const allTabCount = categorizedAll.filter((entry) => entry.category.tab === activeTab).length;
     const qualityFallbackToAll = activeTab === "quality" && allTabCount === 0 && categorizedAll.length > 0;
     const filtered = categorizedAll.filter((entry) => {
@@ -9780,7 +9799,7 @@
     });
 
     if (!filtered.length) {
-      els.sliceProcessSettingsList.innerHTML = `<div class="slice-process-setting-empty hint">Ingen settings matcher denne fane/søgning.</div>`;
+      els.sliceProcessSettingsList.innerHTML = `<div class="slice-process-setting-empty hint">Ingen indstillinger matcher søgningen på denne fane.</div>`;
     } else {
       const supportEnabled = isSliceProcessSupportEnabled(base, overrides);
       const skirtEnabled = isSliceProcessSkirtEnabled(base, overrides);
@@ -9821,7 +9840,8 @@
             const canonical = canonicalSliceProcessKey(key);
             let rowLabel = activeTab === "experimental" ? entry.label.replace(/\s*\(experimental\)/ig,"") : entry.label;
             if (activeTab === "support" && entry.category.section === "Raft" && canonical === "top_z_distance") {
-              rowLabel = "Raft contact Z distance";
+              rowLabel = entry.helpKey ? "Afstand fra fundament til model" : "Raft contact Z distance";
+              if (entry.helpKey) entry.helpKey = "raft_contact_distance";
             }
             const supportOffKeepEnabledCanonicalKeys = new Set([
               "initial_layer_density",
@@ -9874,6 +9894,7 @@
               optionsByKey,
               {
                 label: rowLabel,
+                helpKey: entry.helpKey,
                 category: entry.category,
                 disabled: unsupported || disableSupportRow || disableSkirtDependentRow || disableBrimWidthRow || disablePrimeTowerWidthRow || disablePrimeTowerRibDependentRow || disablePrecisionCircleCompRow,
               }
@@ -9883,7 +9904,7 @@
 
         sectionHtml.push(`
           <section class="slice-process-group">
-            <h4 class="slice-process-group-title">${esc(sectionName)}</h4>
+            <h4 class="slice-process-group-title">${esc(window.processHelp.section(sectionName))}</h4>
             ${rowsHtml}
           </section>
         `);
