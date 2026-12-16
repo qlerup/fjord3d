@@ -43,7 +43,17 @@ migration aliases. Existing NAS folder names do not need to be changed.
 - Submit selected models as print-ready projects, review project files and production metadata, and download project ZIPs or production-info PDFs.
 - Administrators track printed/unprinted files, attach production project files, complete/cancel projects, and review finished projects.
 - Merge draft/ready submissions belonging to the same user. Files, associated project assets and project-linked shares move to the target; distinct title parts combine with ` & `. Completed/cancelled or cross-user projects cannot be merged.
-- Optional GatewayAPI SMS setup/test and user phone-verification onboarding; SMS and MakerWorld credentials use their configured encryption keys.
+- Optional GatewayAPI SMS setup/test and user phone-verification onboarding.
+
+### MakerWorld print profiles
+
+Open a writable library folder, choose **Add link** and paste a MakerWorld model URL. A linked profile is preselected when available. Choose a replacement if the profile was removed. **Save link only** works without a Bambu account. Open a saved link's file details and choose **Download 3MF** to revisit the profiles.
+
+**Save to folder** saves one 3MF with its source link, author and license. **Open in slicer** also saves the file and opens it for administrators with slicing enabled. Existing files are kept. Each download requires the recipient's upload permission and their own Bambu Cloud connection. The import accepts 3MF projects up to 512 MiB. Raw STL files and sliced G-code require a different workflow.
+
+Use HTTPS or localhost. The server forwards the sign-in details to Bambu Lab and supports email or authenticator codes. It stores a short-lived verification challenge or an encrypted access token per user. The password is discarded. Choose **Disconnect** in **Add link** to remove the saved connection. Legacy administrator credentials are never used for imports.
+
+The [community-documented MakerWorld interface](https://wiki.bambuddy.cool/features/makerworld/) may change. If Bambu Lab requests an additional check, use **Open on MakerWorld**, download the file there and upload it in the library.
 
 ### Library organization, shipping and administration
 
@@ -325,7 +335,7 @@ Then open:
 - `BAMBUSTUDIO_LOAD_FILAMENTS` (optional direct load)
 - `BAMBUSTUDIO_ALLOW_PROFILE_FALLBACK` (`1`/`0`)
 - `SMS_TOKEN_ENCRYPTION_KEY` (Fernet key for encrypted GatewayAPI token storage; setup/update scripts generate it when missing)
-- `MAKERWORLD_CREDENTIALS_ENCRYPTION_KEY` (Fernet key for encrypted MakerWorld credential storage)
+- `MAKERWORLD_CREDENTIALS_ENCRYPTION_KEY` (dedicated Fernet key for MakerWorld connections). Per-user connections use the installation secret if the key is unset. Changing the active key requires reconnecting to Bambu Cloud.
 - `SLICER_PROFILE_MAX_BYTES`
 - `EXPECT_UPLOADS_FSTYPES` (optional mount validation)
 - `EXPECT_THUMBS_FSTYPES` (optional mount validation)

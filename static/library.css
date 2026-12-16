@@ -242,6 +242,11 @@
 .file-info-drawer .file-info-preview>img {width:100%; height:100%; object-fit:contain; min-height:0}
 .file-info-name {font-size:20px; letter-spacing:-.03em}
 .file-info-drawer :is(.file-info-grid,.file-info-slice-outputs,.file-info-link-details) {border:1px solid var(--border); padding:15px; border-radius:12px; background:#fff; gap:10px}
+.file-info-drawer .file-info-link-head {flex-wrap:wrap}
+.file-info-drawer .file-info-link-head>div {flex:1 1 152px; min-width:0; overflow-wrap:anywhere}
+.file-info-drawer :is(.file-info-link-line strong,.file-info-link-accordion summary) {color:var(--text)}
+.file-info-drawer :is(.file-info-link-chip,.file-info-link-tag,.file-info-link-accordion,.file-info-link-profile-meta span,.file-info-link-profile-settings span) {color:var(--text); background:var(--panel-2); border-color:var(--border)}
+.file-info-drawer .file-info-link-profile {background:var(--panel); border-color:var(--border)}
 .file-info-drawer .file-info-row {font-size:13px; gap:10px}
 .file-info-drawer .file-info-row .file-info-label {color:var(--muted)}
 .file-info-drawer .file-info-row .file-info-value {color:var(--text); font-weight:560}

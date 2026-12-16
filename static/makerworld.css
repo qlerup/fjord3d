@@ -1,0 +1,84 @@
+#externalLinkModal [hidden], #mwLogin [hidden] { display: none !important; }
+#externalLinkModal .modal-card, #mwLogin {
+  max-height: calc(100dvh - 24px);
+  overscroll-behavior: contain;
+  padding: clamp(14px, 3vw, 22px);
+}
+#externalLinkForm, #mwPreview, #mwChoices, #mwLoginForm, #mwCredentials {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+#externalLinkForm .toolbar, #mwLogin .toolbar, .mw-footer, #mwAccount {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#externalLinkForm h3, #mwLogin h3 { margin: 0; }
+#externalLinkForm .hint, #mwLogin .hint { font-size: .86rem; overflow-wrap: anywhere; }
+#externalLinkForm .input, #mwLogin .input {
+  min-width: 0;
+  width: 100%;
+  text-overflow: ellipsis;
+  font-size: 1rem;
+}
+#externalLinkForm .modal-field, #mwLogin .modal-field {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.mw-model {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--panel-2);
+  overflow-wrap: anywhere;
+}
+#mwCover { border-radius: 8px; object-fit: cover; flex-shrink: 0; }
+#mwTitle {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-height: 1.25;
+}
+#mwSource, #mwFallback { color: var(--accent-2); font-size: .83rem; }
+#mwPrinters, #mwProfileInfo { margin-top: -6px; }
+#mwPrinters summary { cursor: pointer; }
+#mwPrinters span { display: block; padding-block: 4px; }
+#mwAccount {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  font-size: .9rem;
+}
+#mwAccount > span, #mwActions .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+#mwAccount.connected .ui-icon { color: var(--ok); }
+#mwActions { display: flex; flex-wrap: wrap; gap: 8px; }
+#mwActions .btn { flex: 1 1 auto; min-height: 44px; padding: 8px; white-space: normal; }
+#mwActions .ui-icon { flex-shrink: 0; }
+#mwOpenHint { flex: 1 1 150px; }
+#externalLinkSaveBtn { margin-left: auto; }
+#mwLogin {
+  width: min(412px, calc(100vw - 24px));
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--text);
+}
+#mwLogin::backdrop { background: rgb(0 0 0 / 65%); }
+#mwLogin .toolbar { justify-content: flex-end; }
+#mwCode { font-variant-numeric: tabular-nums; letter-spacing: .3em; }
+#externalLinkForm button:disabled, #mwLogin button:disabled { opacity: .55; cursor: default; }
+@media (max-width: 440px) {
+  #mwActions .btn { font-size: .9rem; }
+  #mwCover { width: 64px; height: 64px; }
+}

@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='printers.css', v=app_build) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='printer-overview.css', v=app_build) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='model-preview.css', v=app_build) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='makerworld.css', v=app_build) }}">
 {% endblock %}
 {% block body %}
 <div id="bootstrap" class="hidden"
@@ -989,24 +990,89 @@
 
 <div id="externalLinkModal" class="modal hidden">
   <div class="modal-backdrop"></div>
-  <div class="modal-card external-link-modal-card">
+  <div class="modal-card external-link-modal-card" role="dialog" aria-modal="true" aria-labelledby="externalLinkTitle">
     <form id="externalLinkForm" novalidate>
       <div class="toolbar">
-        <h3>Tilføj link som objekt</h3>
+        <h3 id="externalLinkTitle">Tilføj link</h3>
+        <button id="externalLinkCancelBtn" class="icon-btn" type="button" aria-label="Annuller">{{ icon("x") }}</button>
       </div>
-      <p id="externalLinkTarget" class="hint"></p>
       <label class="modal-field" for="externalLinkInput">
         <span>Link</span>
         <input id="externalLinkInput" class="input" type="url" autocomplete="off" placeholder="MakerWorld eller Printables link" required>
       </label>
-      <div id="externalLinkStatus" class="status hidden"></div>
-      <div class="toolbar end">
-        <button id="externalLinkCancelBtn" class="btn" type="button">Annuller</button>
+      <p id="externalLinkTarget" class="hint"></p>
+      <p id="mwHint" class="hint">Indsæt et MakerWorld-link for at vælge en printprofil og hente en 3MF-fil.</p>
+      <section id="mwPreview" hidden>
+        <div class="mw-model">
+          <img id="mwCover" hidden width="78" height="78" alt="" referrerpolicy="no-referrer">
+          <div>
+            <strong id="mwTitle" data-i18n-ignore></strong>
+            <div class="hint" id="mwAuthor" data-i18n-ignore></div>
+            <a id="mwSource" target="_blank" rel="noopener noreferrer">Åbn på MakerWorld</a>
+          </div>
+        </div>
+        <div id="mwChoices">
+          <label for="mwProfile" class="modal-field">
+            <span>Printprofil</span>
+            <select id="mwProfile" class="input" data-i18n-ignore></select>
+          </label>
+          <div class="hint" id="mwProfileInfo" data-i18n-ignore></div>
+          <details id="mwPrinters" class="hint">
+            <summary>Kompatible printere</summary>
+            <span data-i18n-ignore></span>
+          </details>
+          <label for="mwFolder" class="modal-field">
+            <span>Gem i mappe</span>
+            <select id="mwFolder" class="input" data-i18n-ignore></select>
+          </label>
+        </div>
+      </section>
+      <div id="externalLinkStatus" class="status hidden" role="status" aria-live="polite"></div>
+      <div id="mwRetry" class="toolbar" hidden>
+        <button id="mwReload" class="btn small" type="button">Hent profiler igen</button>
+        <a id="mwFallback" target="_blank" rel="noopener noreferrer">Åbn på MakerWorld</a>
+      </div>
+      <div id="mwAccount" hidden>
+        <span>{{ icon("user") }} <span id="mwState">Bambu Cloud</span></span>
+        <button id="mwConnect" class="btn small" type="button">Forbind</button>
+      </div>
+      <div id="mwActions" hidden>
+        <button id="mwDownload" class="btn primary" type="button">{{ icon("download") }}<span>Hent til mappe</span></button>
+        <button id="mwOpen" class="btn" type="button">{{ icon("layers") }}<span>Åbn i slicer</span></button>
+      </div>
+      <div class="mw-footer">
+        <span id="mwOpenHint" class="hint" hidden>Begge valg gemmer filen i mappen.</span>
         <button id="externalLinkSaveBtn" class="btn primary" type="submit">Gem som objekt</button>
       </div>
     </form>
   </div>
 </div>
+
+<dialog id="mwLogin" aria-labelledby="mwLoginTitle">
+  <form id="mwLoginForm" method="dialog" autocomplete="off">
+    <h3 id="mwLoginTitle">Forbind Bambu Cloud</h3>
+    <p id="mwLoginHelp" class="hint"></p>
+    <div id="mwCredentials">
+      <label class="modal-field" for="mwEmail">
+        <span>Bambu Lab e-mail</span>
+        <input id="mwEmail" class="input" type="email" maxlength="254" spellcheck="false" autocapitalize="off" required>
+      </label>
+      <label class="modal-field" for="mwPassword">
+        <span>Adgangskode</span>
+        <input id="mwPassword" class="input" type="password" maxlength="1024" required>
+      </label>
+    </div>
+    <label class="modal-field" id="mwCodeLabel" for="mwCode" hidden>
+      <span>Bekræftelseskode</span>
+      <input id="mwCode" class="input" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required disabled>
+    </label>
+    <div id="mwLoginStatus" class="status hidden" role="status" aria-live="polite"></div>
+    <div class="toolbar end">
+      <button id="mwCancelLogin" class="btn" type="button">Annuller</button>
+      <button id="mwConfirm" class="btn primary" type="submit">Forbind</button>
+    </div>
+  </form>
+</dialog>
 
 <div id="shareModal" class="modal hidden">
   <div class="modal-backdrop"></div>
@@ -1908,5 +1974,6 @@
 <script src="{{ url_for('static', filename='printers.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='model-turntable.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='model-preview.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='makerworld.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='app.js', v=app_build) }}"></script>
 {% endblock %}

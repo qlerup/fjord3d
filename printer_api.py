@@ -56,10 +56,10 @@ def digest(stream):
     return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def same_origin():
+def same_origin(header="X-Fjord3D-LAN"):
     try:
         origin = urlsplit(request.headers.get("Origin", ""))
-        return (request.is_json and request.headers.get("X-Fjord3D-LAN") == "1"
+        return (request.is_json and request.headers.get(header) == "1"
                 and request.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
                 and not (origin.path or origin.query or origin.fragment or origin.username is not None)
                 and origin.netloc.lower() == request.host.lower()

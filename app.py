@@ -3,7 +3,6 @@
 import base64
 import configparser
 import hashlib
-import http.cookiejar
 import html
 import io
 import json
@@ -60,6 +59,8 @@ import slicer_options
 import slice_materials
 import printer_filaments
 import filament_profiles
+import makerworld_api
+import makerworld_client
 import slice_geometry
 import slice_paint
 import slice_project
@@ -101,11 +102,6 @@ except Exception:
     PdfWriter = None
     PdfLink = None
     PdfFit = None
-
-try:
-    import cloudscraper
-except Exception:
-    cloudscraper = None
 
 ROOT_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.getenv("DATA_DIR", ROOT_DIR / "data")).resolve()
@@ -10409,6 +10405,7 @@ def init_db() -> None:
         _init_slice_jobs(conn)
         slice_cut_jobs.init(conn)
         printer_store.init(conn)
+        makerworld_api.init(conn)
         if "slice_job_id" not in file_cols:
             conn.execute("ALTER TABLE files ADD COLUMN slice_job_id TEXT")
         if "slice_error" not in file_cols:
@@ -15146,14 +15143,9 @@ def share_folder_allowed(folder_path: str, allowed_folders: list[str]) -> bool:
     return False
 
 
-MAKERWORLD_DESIGN_API = "https://api.bambulab.com/v1/design-service/design/{design_id}?trafficSource=browse&visitHistory=false"
-MAKERWORLD_INSTANCE_DOWNLOAD_API = "https://makerworld.com/api/v1/design-service/instance/{instance_id}/f3mf?type=download&fileType="
-MAKERWORLD_INSTANCE_FILE_API = "https://makerworld.com/api/v1/design-service/instance/{instance_id}/f3mf"
-MAKERWORLD_BAMBU_SIGNIN_PAGE_URL = "https://bambulab.com/en/sign-in"
-MAKERWORLD_BAMBU_SIGNIN_API_URL = "https://bambulab.com/api/sign-in/form"
 PRINTABLES_GRAPHQL_API = "https://api.printables.com/graphql/"
 PRINTABLES_MEDIA_BASE_URL = "https://media.printables.com/"
-MAKERWORLD_HTTP_USER_AGENT = (
+PRINTABLES_HTTP_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/124.0.0.0 Safari/537.36"
@@ -15197,48 +15189,6 @@ query Fjord3DPrintablesPreview($id: ID!) {
   }
 }
 """
-
-
-def _makerworld_ids_from_url(raw_url: str) -> tuple[int, Optional[int]]:
-    parsed = urllib_parse.urlparse(str(raw_url or "").strip())
-    host = parsed.netloc.lower().split(":")[0]
-    if host not in {"makerworld.com", "www.makerworld.com"}:
-        raise ValueError("Indsæt et MakerWorld-link.")
-    match = re.search(r"/models/(\d+)", parsed.path or "")
-    if not match:
-        raise ValueError("Kunne ikke finde MakerWorld model-id i linket.")
-    profile_match = re.search(r"profileId-(\d+)", parsed.fragment or "", re.IGNORECASE)
-    return int(match.group(1)), int(profile_match.group(1)) if profile_match else None
-
-
-def _makerworld_fetch_design(design_id: int) -> dict[str, Any]:
-    api_url = MAKERWORLD_DESIGN_API.format(design_id=int(design_id))
-    req = urllib_request.Request(
-        api_url,
-        headers={
-            "Accept": "application/json",
-            "User-Agent": "Fjord3D/1.0 (+https://fjord3d.local)",
-        },
-    )
-    try:
-        with urllib_request.urlopen(req, timeout=20) as resp:
-            raw = resp.read(4_000_000)
-    except urllib_error.HTTPError as exc:
-        if int(exc.code or 0) == 404:
-            raise ValueError("MakerWorld-modellen blev ikke fundet.") from exc
-        raise ValueError(f"MakerWorld svarede med HTTP {int(exc.code or 0)}.") from exc
-    except urllib_error.URLError as exc:
-        raise ValueError("Kunne ikke kontakte MakerWorld lige nu.") from exc
-    except Exception as exc:
-        raise ValueError("Kunne ikke hente MakerWorld-oplysninger.") from exc
-
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except Exception as exc:
-        raise ValueError("MakerWorld sendte et ugyldigt svar.") from exc
-    if not isinstance(data, dict) or not data.get("id"):
-        raise ValueError("MakerWorld-linket gav ikke en gyldig model.")
-    return data
 
 
 def _int_from_any(value: Any, default: int = 0) -> int:
@@ -15364,7 +15314,6 @@ def _makerworld_profile_summary(
     return {
         "id": profile_instance_id,
         "profile_id": profile_id,
-        "download_url": MAKERWORLD_INSTANCE_DOWNLOAD_API.format(instance_id=profile_instance_id),
         "title": str(instance.get("title") or instance.get("titleTranslated") or "Printprofil").strip(),
         "creator": str(creator.get("name") or creator.get("handle") or "").strip(),
         "cover_url": _makerworld_image_url(instance.get("cover")),
@@ -15400,8 +15349,8 @@ def _makerworld_profile_summary(
 
 
 def makerworld_preview_from_url(raw_url: str) -> dict[str, Any]:
-    design_id, selected_profile_hint = _makerworld_ids_from_url(raw_url)
-    data = _makerworld_fetch_design(design_id)
+    design_id, selected_profile_hint = makerworld_client.ids_from_url(raw_url)
+    data = makerworld_client.design(design_id)
     creator = data.get("designCreator") if isinstance(data.get("designCreator"), dict) else {}
     extension = data.get("designExtension") if isinstance(data.get("designExtension"), dict) else {}
     design_pictures = extension.get("design_pictures") if isinstance(extension.get("design_pictures"), list) else []
@@ -15412,14 +15361,17 @@ def makerworld_preview_from_url(raw_url: str) -> dict[str, Any]:
         for instance in (data.get("instances") if isinstance(data.get("instances"), list) else [])
         if isinstance(instance, dict)
     ]
-    if profiles and not any(p.get("selected") for p in profiles):
-        default_id = int(data.get("defaultInstanceId") or 0)
-        for profile in profiles:
-            if int(profile.get("id") or 0) == default_id:
-                profile["selected"] = True
-                break
-        if not any(p.get("selected") for p in profiles):
-            profiles[0]["selected"] = True
+    # MakerWorld's #profileId links usually carry the instance id. The
+    # separate numeric profile id is also used in some shared URLs.
+    chosen = next((p for p in profiles if p["id"] == selected_profile_hint), None)
+    if chosen is None and selected_profile_hint:
+        chosen = next((p for p in profiles if p["profile_id"] == selected_profile_hint), None)
+    if profiles and not selected_profile_hint:
+        default_id = _int_from_any(data.get("defaultInstanceId"))
+        chosen = next((p for p in profiles if p["id"] == default_id), None)
+        chosen = chosen or next((p for p in profiles if p["is_default"]), profiles[0])
+    for profile in profiles:
+        profile["selected"] = profile is chosen
 
     image_urls = _unique_strings(
         [
@@ -15501,7 +15453,7 @@ def _printables_graphql_request(query: str, variables: dict[str, Any]) -> dict[s
         headers={
             "Accept": "application/json",
             "Content-Type": "application/json",
-            "User-Agent": MAKERWORLD_HTTP_USER_AGENT,
+            "User-Agent": PRINTABLES_HTTP_USER_AGENT,
         },
         method="POST",
     )
@@ -15706,461 +15658,6 @@ def generic_external_link_preview_from_url(raw_url: str) -> dict[str, Any]:
         "profiles_section_title": "Printprofiler på linket",
         "profiles_empty_text": "Ingen printprofiler fundet på linket.",
     }
-
-
-def _makerworld_cloudflare_blocked(payload_text: str) -> bool:
-    text = str(payload_text or "").strip().lower()
-    if not text:
-        return False
-    return "just a moment" in text and "cloudflare" in text
-
-
-def _makerworld_json_request(
-    url: str,
-    opener: Optional[Any] = None,
-    method: str = "GET",
-    json_payload: Optional[dict[str, Any]] = None,
-    headers: Optional[dict[str, str]] = None,
-    timeout: int = 15,
-) -> dict[str, Any]:
-    req_headers: dict[str, str] = {
-        "Accept": "application/json, text/plain, */*",
-        "User-Agent": MAKERWORLD_HTTP_USER_AGENT,
-    }
-    if headers:
-        req_headers.update(headers)
-
-    data_bytes: Optional[bytes] = None
-    if json_payload is not None:
-        req_headers["Content-Type"] = "application/json"
-        data_bytes = json.dumps(json_payload, ensure_ascii=False).encode("utf-8")
-
-    method_upper = str(method or "GET").upper()
-
-    if opener is not None and hasattr(opener, "request") and not hasattr(opener, "open"):
-        try:
-            response = opener.request(
-                method_upper,
-                url,
-                headers=req_headers,
-                json=json_payload if json_payload is not None else None,
-                timeout=timeout,
-            )
-        except Exception as exc:
-            raise ValueError("Kunne ikke kontakte MakerWorld/Bambu fra serveren.") from exc
-
-        status_code = int(getattr(response, "status_code", 0) or 0)
-        content_type = str(getattr(response, "headers", {}).get("content-type") or "").lower()
-        text = str(getattr(response, "text", "") or "")
-
-        if "text/html" in content_type and _makerworld_cloudflare_blocked(text):
-            raise ValueError("MakerWorld login blev blokeret af Cloudflare challenge på serveren.")
-
-        if status_code >= 400:
-            if status_code == 403 and _makerworld_cloudflare_blocked(text):
-                raise ValueError("MakerWorld login blev blokeret af Cloudflare challenge på serveren.")
-
-            err = ""
-            if text:
-                try:
-                    body_data = json.loads(text)
-                    if isinstance(body_data, dict):
-                        err = str(body_data.get("error") or body_data.get("message") or "").strip()
-                except Exception:
-                    err = ""
-            if not err:
-                err = f"MakerWorld/Bambu svarede med HTTP {status_code}."
-            raise ValueError(err)
-
-        if not text:
-            return {}
-
-        try:
-            data = json.loads(text)
-        except Exception as exc:
-            raise ValueError("Ugyldigt svar fra MakerWorld/Bambu API.") from exc
-
-        if not isinstance(data, dict):
-            raise ValueError("Ugyldigt svar fra MakerWorld/Bambu API.")
-
-        code = data.get("code")
-        if code not in (None, 0):
-            err = str(data.get("error") or data.get("message") or "").strip()
-            raise ValueError(err or "MakerWorld/Bambu returnerede en fejl.")
-
-        return data
-
-    req = urllib_request.Request(url, data=data_bytes, headers=req_headers, method=method_upper)
-    open_fn = opener.open if opener is not None else urllib_request.urlopen
-
-    try:
-        with open_fn(req, timeout=timeout) as resp:
-            raw = resp.read(2_000_000)
-            text = raw.decode("utf-8", "ignore")
-            content_type = str(resp.headers.get("content-type") or "").lower()
-            if "text/html" in content_type and _makerworld_cloudflare_blocked(text):
-                raise ValueError("MakerWorld login blev blokeret af Cloudflare challenge på serveren.")
-
-            if not text:
-                return {}
-
-            try:
-                data = json.loads(text)
-            except Exception as exc:
-                raise ValueError("Ugyldigt svar fra MakerWorld/Bambu API.") from exc
-
-            if not isinstance(data, dict):
-                raise ValueError("Ugyldigt svar fra MakerWorld/Bambu API.")
-
-            code = data.get("code")
-            if code not in (None, 0):
-                err = str(data.get("error") or data.get("message") or "").strip()
-                raise ValueError(err or "MakerWorld/Bambu returnerede en fejl.")
-
-            return data
-    except urllib_error.HTTPError as exc:
-        body_text = ""
-        try:
-            body_text = exc.read(2_000_000).decode("utf-8", "ignore")
-        except Exception:
-            body_text = ""
-
-        if int(exc.code or 0) == 403 and _makerworld_cloudflare_blocked(body_text):
-            raise ValueError("MakerWorld login blev blokeret af Cloudflare challenge på serveren.") from exc
-
-        err = ""
-        if body_text:
-            try:
-                body_data = json.loads(body_text)
-                if isinstance(body_data, dict):
-                    err = str(body_data.get("error") or body_data.get("message") or "").strip()
-            except Exception:
-                err = ""
-        if not err:
-            err = f"MakerWorld/Bambu svarede med HTTP {int(exc.code or 0)}."
-        raise ValueError(err) from exc
-    except urllib_error.URLError as exc:
-        raise ValueError("Kunne ikke kontakte MakerWorld/Bambu fra serveren.") from exc
-
-
-def _makerworld_authenticated_opener(username: str, password: str) -> Any:
-    account = str(username or "").strip()
-    secret = str(password or "").strip()
-    if not account or not secret:
-        raise ValueError("Gem MakerWorld brugernavn og kodeord først.")
-
-    consent_body = {
-        "consents": [
-            {
-                "consent_type": "useragreement",
-                "is_consent": True,
-                "consent_version": "v4.0.0",
-                "consent_content": "User Agreement",
-            },
-            {
-                "consent_type": "privacyPolicy",
-                "is_consent": True,
-                "consent_version": "v4.0.0",
-                "consent_content": "Privacy Policy",
-            },
-        ]
-    }
-
-    if cloudscraper is not None:
-        try:
-            scraper = cloudscraper.create_scraper(
-                browser={
-                    "browser": "chrome",
-                    "platform": "windows",
-                    "mobile": False,
-                }
-            )
-            warmup_resp = scraper.get(
-                MAKERWORLD_BAMBU_SIGNIN_PAGE_URL,
-                headers={
-                    "User-Agent": MAKERWORLD_HTTP_USER_AGENT,
-                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                },
-                timeout=10,
-            )
-            warmup_text = str(getattr(warmup_resp, "text", "") or "")
-            warmup_status = int(getattr(warmup_resp, "status_code", 0) or 0)
-            if _makerworld_cloudflare_blocked(warmup_text):
-                raise ValueError("Bambu login-side blev blokeret af Cloudflare challenge på serveren.")
-            if warmup_status >= 400:
-                raise ValueError(f"Bambu login-side svarede med HTTP {warmup_status}.")
-
-            _makerworld_json_request(
-                MAKERWORLD_BAMBU_SIGNIN_API_URL,
-                opener=scraper,
-                method="POST",
-                json_payload={
-                    "account": account,
-                    "password": secret,
-                    "consentBody": json.dumps(consent_body, ensure_ascii=False),
-                },
-                headers={
-                    "Origin": "https://bambulab.com",
-                    "Referer": "https://bambulab.com/en/sign-in",
-                    "X-BBL-Webview-Kind": "native",
-                },
-                timeout=15,
-            )
-            return scraper
-        except ValueError as exc:
-            # Preserve clear credential errors immediately; otherwise try urllib fallback below.
-            err_text = str(exc or "").strip().lower()
-            if "incorrect account or password" in err_text or "forkert" in err_text:
-                raise
-        except Exception:
-            pass
-
-    cookie_jar = http.cookiejar.CookieJar()
-    opener = urllib_request.build_opener(urllib_request.HTTPCookieProcessor(cookie_jar))
-
-    warmup_req = urllib_request.Request(
-        MAKERWORLD_BAMBU_SIGNIN_PAGE_URL,
-        headers={
-            "User-Agent": MAKERWORLD_HTTP_USER_AGENT,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        },
-        method="GET",
-    )
-    try:
-        with opener.open(warmup_req, timeout=10) as resp:
-            text = resp.read(300_000).decode("utf-8", "ignore")
-            if _makerworld_cloudflare_blocked(text):
-                raise ValueError("Bambu login-side blev blokeret af Cloudflare challenge på serveren.")
-    except urllib_error.HTTPError as exc:
-        body = ""
-        try:
-            body = exc.read(500_000).decode("utf-8", "ignore")
-        except Exception:
-            body = ""
-        if int(exc.code or 0) == 403 and _makerworld_cloudflare_blocked(body):
-            raise ValueError("Bambu login-side blev blokeret af Cloudflare challenge på serveren.") from exc
-
-    _makerworld_json_request(
-        MAKERWORLD_BAMBU_SIGNIN_API_URL,
-        opener=opener,
-        method="POST",
-        json_payload={
-            "account": account,
-            "password": secret,
-            "consentBody": json.dumps(consent_body, ensure_ascii=False),
-        },
-        headers={
-            "Origin": "https://bambulab.com",
-            "Referer": "https://bambulab.com/en/sign-in",
-            "X-BBL-Webview-Kind": "native",
-        },
-        timeout=15,
-    )
-    return opener
-
-
-def _makerworld_fetch_instance_download_payload(instance_id: int, opener: Any, referer_url: str = "") -> dict[str, Any]:
-    instance = int(instance_id or 0)
-    if instance <= 0:
-        raise ValueError("Ugyldigt MakerWorld profile-id.")
-
-    api_url = MAKERWORLD_INSTANCE_FILE_API.format(instance_id=instance)
-    query = urllib_parse.urlencode({"type": "download", "fileType": ""})
-    full_url = f"{api_url}?{query}"
-
-    return _makerworld_json_request(
-        full_url,
-        opener=opener,
-        method="GET",
-        headers={
-            "Origin": "https://makerworld.com",
-            "Referer": str(referer_url or "https://makerworld.com/en").strip() or "https://makerworld.com/en",
-        },
-        timeout=15,
-    )
-
-
-def _makerworld_extract_signed_download(payload: dict[str, Any]) -> tuple[str, str]:
-    data = payload if isinstance(payload, dict) else {}
-    nested_data = data.get("data") if isinstance(data.get("data"), dict) else {}
-    f3mf_obj = data.get("f3mf") if isinstance(data.get("f3mf"), dict) else {}
-    nested_f3mf = nested_data.get("f3mf") if isinstance(nested_data.get("f3mf"), dict) else {}
-
-    candidates = [
-        (data.get("url"), data.get("name")),
-        (f3mf_obj.get("url"), f3mf_obj.get("name") or data.get("name")),
-        (nested_data.get("url"), nested_data.get("name") or data.get("name")),
-        (nested_f3mf.get("url"), nested_f3mf.get("name") or nested_data.get("name") or data.get("name")),
-    ]
-
-    for candidate_url, candidate_name in candidates:
-        download_url = str(candidate_url or "").strip()
-        if not download_url:
-            continue
-        return download_url, str(candidate_name or "").strip()
-
-    raise ValueError("MakerWorld returnerede ingen fil-URL til download.")
-
-
-def _makerworld_safe_download_name(name: str, signed_url: str, instance_id: int, fallback_title: str = "") -> str:
-    candidates = [
-        str(name or "").strip(),
-        Path(urllib_parse.urlparse(str(signed_url or "").strip()).path).name,
-        str(fallback_title or "").strip(),
-    ]
-    filename = ""
-    for value in candidates:
-        safe = sanitize_filename(value)
-        if safe:
-            filename = safe
-            break
-
-    if not filename:
-        filename = f"makerworld-{int(instance_id or 0)}.3mf"
-
-    if not Path(filename).suffix:
-        filename = f"{filename}.3mf"
-
-    return sanitize_filename(filename)
-
-
-def _makerworld_download_signed_file(
-    signed_url: str,
-    target_path: Path,
-    timeout: int = 60,
-    opener: Optional[Any] = None,
-) -> None:
-    url = str(signed_url or "").strip()
-    if not url:
-        raise ValueError("MakerWorld signerede fil-URL mangler.")
-
-    request_headers = {
-        "Accept": "*/*",
-        "User-Agent": MAKERWORLD_HTTP_USER_AGENT,
-        "Referer": "https://makerworld.com/",
-    }
-
-    if opener is not None and hasattr(opener, "request") and not hasattr(opener, "open"):
-        try:
-            response = opener.get(url, headers=request_headers, timeout=timeout, stream=True)
-        except Exception as exc:
-            raise ValueError("Kunne ikke hente MakerWorld filen.") from exc
-
-        with closing(response):
-            status_code = int(getattr(response, "status_code", 0) or 0)
-            content_type = str(getattr(response, "headers", {}).get("content-type") or "").lower()
-            if status_code >= 400:
-                body_text = ""
-                try:
-                    body_text = str(getattr(response, "text", "") or "")[:500_000]
-                except Exception:
-                    body_text = ""
-                if status_code == 403 and _makerworld_cloudflare_blocked(body_text):
-                    raise ValueError("MakerWorld download blev blokeret af Cloudflare challenge.")
-
-                err = ""
-                if body_text:
-                    try:
-                        body_data = json.loads(body_text)
-                        if isinstance(body_data, dict):
-                            err = str(body_data.get("error") or body_data.get("message") or "").strip()
-                    except Exception:
-                        err = ""
-                if not err:
-                    err = f"MakerWorld download fejlede med HTTP {status_code}."
-                raise ValueError(err)
-
-            if content_type.startswith("text/") or "application/json" in content_type:
-                body = ""
-                try:
-                    body = str(getattr(response, "text", "") or "")[:500_000]
-                except Exception:
-                    body = ""
-                if _makerworld_cloudflare_blocked(body):
-                    raise ValueError("MakerWorld download blev blokeret af Cloudflare challenge.")
-                err = ""
-                if body:
-                    try:
-                        data = json.loads(body)
-                        if isinstance(data, dict):
-                            err = str(data.get("error") or data.get("message") or body).strip()
-                    except Exception:
-                        err = body.strip()
-                raise ValueError(err or "MakerWorld returnerede ikke en binær fil til download.")
-
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            with target_path.open("wb") as out_file:
-                for chunk in response.iter_content(chunk_size=1024 * 1024):
-                    if chunk:
-                        out_file.write(chunk)
-
-        if not target_path.exists() or not target_path.is_file() or int(target_path.stat().st_size) <= 0:
-            raise ValueError("MakerWorld fil-download gav tom fil.")
-        return
-
-    req = urllib_request.Request(
-        url,
-        headers=request_headers,
-        method="GET",
-    )
-
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    with urllib_request.urlopen(req, timeout=timeout) as resp:
-        content_type = str(resp.headers.get("content-type") or "").lower()
-        if "application/json" in content_type or content_type.startswith("text/"):
-            body = resp.read(500_000).decode("utf-8", "ignore")
-            err = ""
-            if body:
-                try:
-                    data = json.loads(body)
-                    if isinstance(data, dict):
-                        err = str(data.get("error") or data.get("message") or body).strip()
-                except Exception:
-                    err = body.strip()
-            raise ValueError(err or "MakerWorld returnerede ikke en binær fil til download.")
-
-        with target_path.open("wb") as out_file:
-            shutil.copyfileobj(resp, out_file, length=1024 * 1024)
-
-    if not target_path.exists() or not target_path.is_file() or int(target_path.stat().st_size) <= 0:
-        raise ValueError("MakerWorld fil-download gav tom fil.")
-
-
-def _makerworld_import_instance_to_folder(
-    instance_id: int,
-    opener: Any,
-    folder_path: str,
-    uploaded_by: str,
-    referer_url: str = "",
-    fallback_title: str = "",
-) -> sqlite3.Row:
-    payload = _makerworld_fetch_instance_download_payload(instance_id, opener=opener, referer_url=referer_url)
-    signed_url, suggested_name = _makerworld_extract_signed_download(payload)
-    filename = _makerworld_safe_download_name(suggested_name, signed_url, instance_id, fallback_title=fallback_title)
-
-    if not _is_allowed_primary_3d_upload(filename):
-        raise ValueError(_unsupported_primary_3d_upload_error(filename))
-
-    suffix = str(Path(filename).suffix or ".3mf").lower()
-    tmp_path = (TUS_TMP_DIR / f"makerworld-import-{int(instance_id)}-{secrets.token_hex(8)}{suffix}").resolve()
-    if not _is_relative_to(TUS_TMP_DIR, tmp_path):
-        raise ValueError("Ugyldig intern download-sti.")
-
-    try:
-        _makerworld_download_signed_file(signed_url, tmp_path, opener=opener)
-        return commit_uploaded_file(
-            source_path=tmp_path,
-            folder_path=folder_path,
-            original_name=filename,
-            uploaded_by=str(uploaded_by or ""),
-            upload_client_id=None,
-        )
-    finally:
-        try:
-            if tmp_path.exists() and tmp_path.is_file():
-                tmp_path.unlink(missing_ok=True)
-        except Exception:
-            pass
 
 
 def get_share_folders(conn: sqlite3.Connection, share_id: int, fallback_folder: str) -> list[str]:
@@ -16375,7 +15872,7 @@ SECURITY_CONTENT_SECURITY_POLICY = "; ".join(
         "script-src 'self' https://unpkg.com https://cdn.jsdelivr.net https://esm.sh",
         "script-src-elem 'self' https://unpkg.com https://cdn.jsdelivr.net https://esm.sh",
         "style-src 'self'",
-        "img-src 'self' data: blob: https://makerworld.com https://www.makerworld.com https://bambulab.com https://www.bambulab.com https://api.bambulab.com https://media.printables.com https://files.printables.com https://cdn.printables.com",
+        "img-src 'self' data: blob: https://makerworld.bblmw.com https://makerworld.com https://www.makerworld.com https://bambulab.com https://www.bambulab.com https://api.bambulab.com https://media.printables.com https://files.printables.com https://cdn.printables.com",
         "font-src 'self' data:",
         "connect-src 'self'",
         "media-src 'self' blob: data:",
@@ -24420,6 +23917,7 @@ except Exception as exc:
 import sys
 import printer_api
 printer_api.register(sys.modules[__name__])
+makerworld_api.register(sys.modules[__name__])
 filament_profiles.register(sys.modules[__name__])
 slice_project_api.register(sys.modules[__name__])
 cut_queue = slice_cut_jobs.register(sys.modules[__name__])

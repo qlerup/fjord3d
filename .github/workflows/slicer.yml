@@ -25,11 +25,11 @@ jobs:
         run: |
           docker compose config --quiet
           docker build --tag fjord3d:regression .
-      - name: Test LAN controls, process settings, geometry and job ownership
+      - name: Test MakerWorld import, LAN controls, process settings, geometry and job ownership
         run: |
           # Exercise exported projects with both trimesh and the 3MF Consortium's reader.
           python -m pip install -r requirements.txt pytest lxml networkx lib3mf==2.5.0
-          python -m pytest -q tests/test_slic*.py
+          python -m pytest -q tests/test_slic*.py tests/test_makerworld.py
       - name: Check the entire built-in filament catalog without uploading profiles
         run: docker run --rm --network none fjord3d:regression python -u tests/slicer_catalog.py --catalog
       - name: Check actual toolpaths, material use, archives and cancellation

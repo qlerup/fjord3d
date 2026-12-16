@@ -125,6 +125,34 @@ broken.update_faces([i for i in range(len(broken.faces)) if i != 1])
 broken.export(invalid)
 app.upsert_file_record(folder, invalid.name, invalid, user.username, None)
 
+# This test server never contacts Bambu Cloud. Keep the actual Flask routes,
+# account isolation, 3MF validation, file store and Studio-backed slicer.
+import makerworld_client as mw
+class FakeMakerWorld:
+    def open(self, req, timeout):
+        url = req.full_url
+        if url == mw.LOGIN:
+            data = json.loads(req.data)
+            body = {"accessToken":"browser-demo"} if data.get("code")=="012345" else {"loginType":"verifyCode"}
+        elif url == mw.API + "/design-service/design/123?trafficSource=browse&visitHistory=false":
+            body = dict(id=123,title="Testklods",license="CC-BY",instances=[dict(id=11,title="Kladde")])
+        elif url == mw.API + "/design-service/design/123/instances":
+            body = dict(hits=[dict(id=22,title="Fin profil")])
+        elif url == mw.API + "/design-service/instance/22/f3mf?type=download":
+            assert req.get_header("Authorization") == "Bearer browser-demo"
+            body = dict(url="https://makerworld.bblmw.com/qa.3mf")
+        elif url == "https://makerworld.bblmw.com/qa.3mf":
+            assert not req.get_header("Authorization")
+            sample = source.parent.parent / "browser-model.3mf"
+            slice_geometry.painted_project(trimesh.creation.box(extents=[16,12,4]), {}, 1, sample)
+            body = sample.read_bytes()
+        else:
+            raise AssertionError("Unexpected provider endpoint")
+        result = io.BytesIO(body if isinstance(body,bytes) else json.dumps(body).encode())
+        result.status, result.headers = 200, {}
+        return result
+mw._transport = lambda cookies: FakeMakerWorld()
+
 @app.app.get('/' + os.environ.pop('QA_LOGIN'))
 def qa_login():
     app.login_user(user)
@@ -303,6 +331,39 @@ def check_library_previews(page):
     expect(page.locator("#newUploadsOverlay")).to_be_hidden()
     expect(page.locator(".folder-new-badge, .file-new-badge")).to_have_count(0)
     assert page.request.get(urljoin(page.url, "/api/files/unseen-summary")).json()["total"] == 0
+
+
+def check_makerworld(page):
+    page.set_viewport_size(dict(width=390, height=844))
+    if page.is_visible("#mapperAddLinkBtn"):
+        page.click("#mapperAddLinkBtn")
+    else:
+        page.click("#mapperMenuBtn")
+        page.click("#mapperMenuAddLink")
+    link = "https://makerworld.com/en/models/123-test#profileId-"
+    page.fill("#externalLinkInput", link + "33")
+    expect(page.locator("#mwPreview")).to_be_visible()
+    expect(page.locator("#mwDownload")).to_be_disabled()
+    page.fill("#externalLinkInput", link + "11")
+    expect(page.locator("#mwProfile")).to_have_value("11")
+    page.select_option("#mwProfile", "22")
+    expect(page.locator("#mwSource")).to_have_attribute("href", "https://makerworld.com/en/models/123#profileId-22")
+    assert_fit(page, [".external-link-modal-card", "#mwActions"])
+    page.click("#mwOpen")
+    assert_fit(page, ["#mwLogin"])
+    page.fill("#mwEmail", "qa@example.test")
+    page.fill("#mwPassword", "demo-only")
+    page.click("#mwConfirm")
+    expect(page.locator("#mwCode")).to_be_visible()
+    expect(page.locator("#mwPassword")).to_have_value("")
+    page.fill("#mwCode", "012345")
+    with page.expect_response("**/api/makerworld/import") as response:
+        page.click("#mwConfirm")
+    assert response.value.status == 201, response.value.text()
+    expect(page.locator("#sliceModalFileName")).to_have_text("Testklods - 22.3mf")
+    page.wait_for_selector("#sliceModalStartBtn:enabled")
+    page.wait_for_selector("#slicePreviewCanvas:not([aria-busy])")
+    print("Mobile MakerWorld profile, verification, import and open in Studio workspace OK")
 
 
 def check_model_viewer(page):
@@ -1977,6 +2038,8 @@ def verify(url, login):
         check_painted_project(page)
         page.click("#sliceModalCloseBtn")
         check_nozzle_regions(page)
+        page.click("#sliceModalCloseBtn")
+        check_makerworld(page)
         violations = page.evaluate("window.policyViolations")
         assert violations == [], violations
         assert not errors, errors

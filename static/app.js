@@ -2199,12 +2199,14 @@
     const days = Math.floor(minutesTotal / (24 * 60));
     const hours = Math.floor((minutesTotal % (24 * 60)) / 60);
     const minutes = minutesTotal % 60;
+    const lang = document.documentElement.lang;
+    const h = lang === "da" ? "t" : "h";
 
     if (days > 0) {
-      return `${days}d ${hours}t`;
+      return `${days}${lang === "fr" ? "j" : "d"} ${hours}${h}`;
     }
     if (hours > 0) {
-      return `${hours}t ${minutes}m`;
+      return `${hours}${h} ${minutes}m`;
     }
     return `${minutes}m`;
   }
@@ -11661,6 +11663,8 @@
     const files = Array.isArray(payload.files) ? payload.files : profiles;
     const sourceKey = String(payload.source || file.external_source || file.model_link_source || "").trim().toLowerCase();
     const collapseProfilesByDefault = sourceKey === "makerworld";
+    const savedMakerWorldLink = isExternalLink && currentFolderAllowsUserWrites()
+      && makerWorld.modelId(file.external_url || "");
 
     const filesCount = Number.isFinite(Number(payload.files_count)) ? Number(payload.files_count) : files.length;
     const filesSectionTitle = String(payload.files_section_title || "Filer på linket").trim() || "Filer på linket";
@@ -11741,17 +11745,18 @@
           <div class="file-info-link-title">${esc(payload.title || fileDisplayName(file))}</div>
           ${payload.creator ? `<div class="file-info-link-creator">Af ${esc(payload.creator)}</div>` : ""}
         </div>
+        ${savedMakerWorldLink ? '<button type="button" class="btn small" id="mwFromLink">Hent 3MF</button>' : ""}
       </div>
       ${galleryHtml}
       ${statsHtml ? `<div class="file-info-link-chips">${statsHtml}</div>` : ""}
       ${categoriesHtml ? `<div class="file-info-link-tags">${categoriesHtml}</div>` : ""}
       ${licenseText ? `<div class="file-info-link-line"><span>Licens</span><strong>${esc(licenseText)}</strong></div>` : ""}
       ${description ? `<div class="file-info-link-description">${esc(description).replace(/\n/g, "<br>")}</div>` : ""}
-      <div class="file-info-link-section">
+      ${filesCount || !profilesCount ? `<div class="file-info-link-section">
         <div class="file-info-link-section-title">${esc(filesSectionTitle)}</div>
         <div class="file-info-link-profiles">${filesRendered.html}</div>
         ${filesMore}
-      </div>
+      </div>` : ""}
       <div class="file-info-link-section">
         <details class="file-info-link-accordion"${collapseProfilesByDefault ? "" : " open"}>
           <summary>
@@ -11763,6 +11768,10 @@
         </details>
       </div>
     `;
+    els.fileInfoLinkDetails.querySelector("#mwFromLink")?.addEventListener("click", () => {
+      closeFileInfoDrawer();
+      openExternalLinkModal(file.external_url);
+    });
     els.fileInfoLinkDetails.classList.remove("hidden");
   }
 
@@ -14008,6 +14017,19 @@
     resetCreateFolderModal();
   }
 
+  const makerWorld = window.initMakerWorldImport({
+    api, showStatus, formatDuration: formatImportDuration,
+    currentFolder: () => currentFolder() || state.homeFolder || "",
+    folders: () => state.folders.filter(f => f.can_upload && folderAllowsUserWrites(f.path)).map(f => f.path),
+    canSlice: () => state.role === "admin" && !SLICE_ACTIONS_DISABLED,
+    async saved(item, open) {
+      closeExternalLinkModal();
+      await openLibraryFolder(item.folder_path);
+      showStatus(els.uploadStatus, "3MF-filen er hentet fra MakerWorld.", "ok");
+      if (open) await openSliceModal(item.id, item);
+    },
+  });
+
   function resetExternalLinkModal() {
     if (els.externalLinkInput) els.externalLinkInput.value = "";
     if (els.externalLinkSaveBtn) els.externalLinkSaveBtn.disabled = false;
@@ -14015,10 +14037,10 @@
       const target = currentFolder() || state.homeFolder || "";
       els.externalLinkTarget.textContent = target ? `Oprettes i: ${target}` : "";
     }
-    showStatus(els.externalLinkStatus, "");
+    makerWorld.reset();
   }
 
-  function openExternalLinkModal() {
+  function openExternalLinkModal(url = "") {
     if (state.selectMode) return;
     if (!currentFolderAllowsUserWrites()) {
       showStatus(els.uploadStatus, "Link kan kun oprettes inde i en datomappe.", "error");
@@ -14030,18 +14052,22 @@
     }
     resetExternalLinkModal();
     els.externalLinkModal.classList.remove("hidden");
+    makerWorld.opened(url);
     window.setTimeout(() => {
-      if (els.externalLinkInput) els.externalLinkInput.focus();
+      if (url) els.externalLinkCancelBtn.focus();
+      else els.externalLinkInput.focus();
     }, 0);
   }
 
   function closeExternalLinkModal() {
+    if (makerWorld.busy()) return;
     if (els.externalLinkModal) els.externalLinkModal.classList.add("hidden");
     resetExternalLinkModal();
   }
 
   async function submitExternalLinkModal() {
-    const rawUrl = String((els.externalLinkInput && els.externalLinkInput.value) || "").trim();
+    if (makerWorld.busy()) return;
+    const rawUrl = makerWorld.source();
     if (!rawUrl) {
       showStatus(els.externalLinkStatus, "Indsæt et link først.", "error");
       if (els.externalLinkInput) els.externalLinkInput.focus();
@@ -14053,13 +14079,13 @@
       return;
     }
 
-    const folder = currentFolder() || state.homeFolder || "";
+    const folder = makerWorld.folder();
     if (!folder || !folderAllowsUserWrites(folder)) {
       showStatus(els.externalLinkStatus, "Link kan kun oprettes inde i en datomappe.", "error");
       return;
     }
 
-    if (els.externalLinkSaveBtn) els.externalLinkSaveBtn.disabled = true;
+    makerWorld.savingLink(true);
     showStatus(els.externalLinkStatus, "Gemmer link som objekt...", "ok");
     try {
       const data = await api("/api/files/external-link", {
@@ -14069,8 +14095,9 @@
           url: rawUrl,
         },
       });
+      makerWorld.savingLink(false);
       closeExternalLinkModal();
-      await loadFiles();
+      await openLibraryFolder(folder);
       const createdId = Number((data && data.item && data.item.id) || 0);
       if (createdId) {
         await openFileInfoDrawer(createdId);
@@ -14078,7 +14105,7 @@
       showStatus(els.uploadStatus, "Link gemt som objekt.", "ok");
     } catch (err) {
       showStatus(els.externalLinkStatus, err.message || "Kunne ikke gemme linket", "error");
-      if (els.externalLinkSaveBtn) els.externalLinkSaveBtn.disabled = false;
+      makerWorld.savingLink(false);
     }
   }
 
@@ -17958,11 +17985,6 @@
         submitExternalLinkModal();
       });
     }
-    if (els.externalLinkInput) {
-      els.externalLinkInput.addEventListener("input", () => {
-        showStatus(els.externalLinkStatus, "");
-      });
-    }
     if (els.externalLinkModal) {
       els.externalLinkModal.addEventListener("click", (event) => {
         if (event.target === els.externalLinkModal || event.target.classList.contains("modal-backdrop")) {
@@ -18722,6 +18744,7 @@
         return;
       }
       if (event.key !== "Escape") return;
+      if (document.getElementById("mwLogin")?.open) return;
       const nozzlePickModalOpen = !!(els.sliceNozzlePickModal && !els.sliceNozzlePickModal.classList.contains("hidden"));
       if (nozzlePickModalOpen) {
         settleSliceNozzlePick("");
