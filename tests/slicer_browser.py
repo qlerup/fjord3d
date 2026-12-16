@@ -538,6 +538,12 @@ def slice_plate(page, match=False):
             page.click("#spoolOffline")
 
 
+def use_manual_profile(page):
+    if page.input_value("#spoolPrinter"):
+        page.select_option("#spoolPrinter", "")
+    expect(page.locator("#slicePrinterSelect")).to_be_enabled()
+
+
 def check_painted_project(page):
     """Use actual touch-sized controls and let Studio slice the reopened 3MF."""
     # A large flat region spans two volumes with a shared edge. Stop at
@@ -559,7 +565,7 @@ def check_painted_project(page):
     page.set_viewport_size(dict(width=390, height=844))
     page.click('.quick-slice[data-file-id="1"]')
     page.wait_for_selector("#sliceModalStartBtn:enabled")
-    page.select_option("#slicePrinterSelect", label="Bambu Lab H2D")
+    page.select_option("#spoolPrinter", "TESTPRINTER")
     page.click('[data-spool="0/0"]')
     page.select_option("#spoolTarget", "add")
     page.click('[data-spool="1/0"]')
@@ -660,6 +666,7 @@ def check_nozzle_regions(page):
     if page.is_visible("#lanLater"):
         page.click("#lanLater")
     page.click('[data-workspace="setup"]')
+    use_manual_profile(page)
     page.select_option("#slicePrinterSelect",label="Bambu Lab H2D")
     page.click('[data-workspace="process"]')
     expect(page.locator("#nozzleRegionsTab")).to_be_hidden()
@@ -667,8 +674,8 @@ def check_nozzle_regions(page):
     page.click("#lanConnect")
     wizard(page, "AREATEST", "H3C")
     page.click('[data-workspace="setup"]')
-    page.select_option("#slicePrinterSelect",label="Bambu Lab H3C")
     page.select_option("#spoolPrinter", "AREATEST")
+    expect(page.locator("#slicePrinterSelect")).to_be_disabled()
     page.select_option("#sliceNozzleLeftDiameterSelect","0.2")
     page.select_option("#sliceFilamentProfileSelect","Bambu PLA Basic @BBL H3C 0.2 nozzle")
     page.fill("#plateFirstColor input","#008833")
@@ -778,6 +785,7 @@ def check_nozzle_regions(page):
     assert review.get("matched") and review["choices"] == [[32,1],[32,0],[32,2]], review.get("error")
     assert [m["position"] for m in review["plate"]["materials"]] == [17,16,18]
     page.click('[data-workspace="setup"]')
+    use_manual_profile(page)
     page.select_option("#slicePrinterSelect",label="Bambu Lab H2D")
     expect(page.locator("#nozzleRegionsTab")).to_be_hidden()
     expect(toggle).not_to_be_checked()
@@ -796,6 +804,7 @@ def check_ring(page):
     page.click('.quick-slice[data-file-id="4"]')
     page.wait_for_selector("#sliceModalStartBtn:enabled")
     page.click('[data-workspace="setup"]')
+    use_manual_profile(page)
     page.select_option("#slicePrinterSelect",label="Bambu Lab H3C")
     page.select_option("#sliceNozzleLeftDiameterSelect","0.4")
     page.select_option("#sliceFilamentProfileSelect","Bambu PLA Basic @BBL H3C")
@@ -1352,6 +1361,7 @@ def check_workspace(page):
     page.click("#sliceModalCloseBtn")
     page.click('.quick-slice[data-file-id="1"]')
     page.wait_for_selector("#sliceModalStartBtn:enabled")
+    use_manual_profile(page)
     page.select_option("#slicePrinterSelect",label="Bambu Lab H3C")
     page.select_option("#sliceNozzleLeftDiameterSelect","0.4")
     page.select_option("#sliceFilamentProfileSelect","Bambu PLA Basic @BBL H3C")
@@ -1824,6 +1834,7 @@ def check_printers(page):
     page.click("#pickerOpen")
     page.wait_for_selector("#sliceModalStartBtn:enabled")
     expect(page.locator("#spoolPrinter")).to_have_value("READYTEST")
+    expect(page.locator("#slicePrinterSelect")).to_be_disabled()
     expect(page.locator("#slicePrinterSelect option:checked")).to_have_text("Bambu Lab H3C")
     page.click('[data-workspace="printer"]')
     page.select_option("#lanSerial","TESTPRINTER")
@@ -1832,6 +1843,8 @@ def check_printers(page):
     expect(page.locator("#slicePrinterSelect option:checked")).to_have_text("Bambu Lab H2D")
     expect(page.locator("#sliceModalFileName")).to_have_text("Test.stl")
     page.select_option("#spoolPrinter","READYTEST")
+    expect(page.locator("#slicePrinterSelect")).to_be_disabled()
+    expect(page.locator("#slicePrinterSelect option:checked")).to_have_text("Bambu Lab H3C")
     page.click("#sliceModalCloseBtn")
     expect(page.locator("#tab-printers")).to_be_visible()
     page.click('[data-tab="files"]')
@@ -1926,11 +1939,13 @@ def verify(url, login):
             assert page.locator("#slicePreviewCanvas").bounding_box()["height"]>=135
         models = page.locator("#slicePrinterSelect option").all_text_contents()
         assert len(models) == len(set(models)) and not any("nozzle" in name for name in models)
+        use_manual_profile(page)
         page.select_option("#slicePrinterSelect", label="Bambu Lab P1P")
         expect(page.locator("#sliceFilamentProfileSelect option:checked")).to_contain_text("P1P")
         page.select_option("#slicePrinterSelect", label="Bambu Lab A1")
         expect(page.locator("#sliceNozzleLeftFlowSelect")).to_be_disabled()
         page.select_option("#slicePrinterSelect", label="Bambu Lab H2D")
+        expect(page.locator("#spoolPrinter")).to_have_value("")
         expect(page.locator("#h3cRoles")).to_be_hidden()
         page.select_option("#sliceNozzleRightDiameterSelect", "0.6")
         expect(page.locator("#nozzleFlowNote")).to_be_hidden()

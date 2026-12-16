@@ -89,6 +89,7 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
 
   window.initSpoolPicker = ({el,call,note,select,devices,label,materials:mx,current,loaded}) => {
     const box=el("spoolMatch"), list=el("spoolList"), panel=el("spoolPanel");
+    const modelPicker=el("slicePrinterSelect");
     const picker=el("spoolPrinter"), target=el("spoolTarget"), status=el("spoolStatus");
     const action=el("spoolApply"), retry=el("spoolRetry"), refresh=el("spoolRefresh");
     const msgs=el("spoolFeedback"), matches=el("spoolMatches"), check=el("spoolCheck"), notice=el("spoolNotice");
@@ -99,7 +100,7 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
       const d=element("i","spool-dot"); d.style.backgroundColor=hex(color) || "transparent"; return d;
     };
     let active=false, ready=false, manual=false, failed=false, busy=false;
-    let last="", sequence=0, printer=null, stock=null, result, resolve, rows=[], locks=[], profile="", warning="";
+    let last="", sequence=0, printer=null, stock=null, result, resolve, rows=[], locks=[], warning="";
     let regions=null;
     function paths(row,count=1) {
       return stock ? candidates(row,stock,count,mx).filter(x=>x.tool.flow) : [];
@@ -112,7 +113,8 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
       ++sequence;
       finish(null);
       active=ready=manual=failed=busy=false;
-      last=profile=warning="";
+      last=warning="";
+      modelPicker.disabled=false;
       printer=stock=null;
       list.replaceChildren();
       panel.hidden=el("spoolPrinterRow").hidden=true;
@@ -145,14 +147,14 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
         ...devs.map(p=>new Option(label(p),p.serial)));
       el("spoolPrinterRow").hidden=!devs.length;
       const preferred=devs.find(p=>p.serial===current());
-      if (current()!==last || model!==profile) manual=false;
+      if (current()!==last) manual=false;
       last=current();
-      profile=model;
       const next = manual ? null : preferred?.model===model ? preferred : devs.find(p=>p.model===model);
       const changed = next?.serial!==printer?.serial || next?.name!==printer?.name || failed;
       failed=false;
       printer=next;
       picker.value=printer?.serial||"";
+      modelPicker.disabled=!!printer;
       panel.hidden=!printer;
       el("manualAmsPlan").hidden=!!printer;
       if (changed) {
