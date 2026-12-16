@@ -243,7 +243,7 @@ def cut(mesh, options):
     return result
 
 
-def process(mesh, options, output, source_name="Model", *, staged=None, report=None):
+def process(mesh, options, output, source_name="Model", *, staged=None, report=None, writer=None):
     """Report a preview without writing, or materialise exactly the reviewed plan."""
     action = options.get("action", "cut")
     if action == "auto":
@@ -284,14 +284,16 @@ def process(mesh, options, output, source_name="Model", *, staged=None, report=N
                 extents, size, rtol=1e-6, atol=partition.EPS
             ):
                 raise CutError("En færdig del overskrider målene. Justér delstørrelsen.")
-            path = output / (key + ".stl")
-            _print_mesh(model).export(path)
+            path = output / ("verify.stl" if writer else key + ".stl")
+            slice_stl.write_binary(_print_mesh(model), path)
             del model, solid
             # Welding and rounding happen at STL export. Verify the actual
             # end product before any files can be published to the library.
             with tempfile.TemporaryDirectory(dir=output) as check_dir:
                 if not slice_repair.verify_export(path, Path(check_dir)):
                     raise CutError(f"Overfladefejl i del {len(keys) + 1} efter snittet. Prøv andre mål.")
+            if writer:
+                writer.add(key, path)
             keys.append(key)
         if make_guide:
             active = int(number(options.get("activePlate", 1), 1, geometry.MAX_PLATES, "Aktiv plade"))
@@ -310,11 +312,14 @@ def process(mesh, options, output, source_name="Model", *, staged=None, report=N
         raise CutError("Ukendt snitværktøj.")
     parts = cut(mesh, options)
     for key, model in parts.items():
-        model.export(output / (key + ".stl"))
+        path = output / ("verify.stl" if writer else key + ".stl")
+        slice_stl.write_binary(model, path)
+        if writer:
+            writer.add(key, path)
     return {"parts": list(parts)}
 
 
-def execute(source, options, output, report):
+def execute(source, options, output, report, writer=None):
     if not isinstance(options, dict):
         raise CutError("Kontrollér indstillingerne for snittet.")
     project = source.suffix.lower() == ".3mf"
@@ -333,11 +338,14 @@ def execute(source, options, output, report):
             raise CutError("Snit understøtter STL-filer på op til 768 MB.")
         large = size > slice_staged.STAGE_AT * 50
     if options.get("action") in ("inspect", "repair"):
-        return slice_repair.execute(source, options, output, report)
+        result = slice_repair.execute(source, options, output, report)
+        if writer:
+            writer.add("repaired", output / "repaired.stl")
+        return result
     if divide and large:
         with tempfile.TemporaryDirectory(dir=output) as scratch:
             staged = slice_staged.Staged(source, options, scratch, report)
-            return process(None, options, output, source.name, staged=staged, report=report)
+            return process(None, options, output, source.name, staged=staged, report=report, writer=writer)
     report(5, "Læser modellen")
     if project:
         mesh = geometry.project_mesh(
@@ -352,7 +360,7 @@ def execute(source, options, output, report):
         except ValueError as exc:
             raise CutError(str(exc)) from exc
     report(15, "Beregner snit og samlinger")
-    return process(mesh, options, output, source.name, report=report)
+    return process(mesh, options, output, source.name, report=report, writer=writer)
 
 
 def run():
@@ -362,7 +370,9 @@ def run():
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
         maximum = int(os.environ.get("FJORD_CUT_DISK_MB", "3072")) * 1024**2
         resource.setrlimit(resource.RLIMIT_FSIZE, (maximum, maximum))
-    source, output = map(Path, sys.argv[1:])
+    source, output = map(Path, sys.argv[1:3])
+    # Private paths come only from the supervisor, never from HTTP options.
+    private = json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}
     options = json.load(sys.stdin)
 
     def report(percent, stage):
@@ -373,7 +383,20 @@ def run():
         tmp.replace(output / "progress.json")
 
     try:
-        result = execute(source, options, output, report)
+        if private.get("input"):
+            source = output / "input.stl"
+            slice_stl.write_binary(geometry.draft_mesh(private["input"]), source)
+        if private.get("draft"):
+            import slice_draft_3mf
+
+            with zipfile.ZipFile(
+                output / slice_draft_3mf.ARCHIVE, "w", zipfile.ZIP_DEFLATED, compresslevel=2
+            ) as archive:
+                writer = slice_draft_3mf.Writer(archive, **private["draft"])
+                result = execute(source, options, output, report, writer)
+                result["draft_sizes"] = writer.finish(result, options.get("bed"))
+        else:
+            result = execute(source, options, output, report)
     except MemoryError:
         result = {"error": "Snittet kræver for meget hukommelse. Prøv mindre dele under Opdel model."}
     except (CutError, geometry.ProjectError) as error:

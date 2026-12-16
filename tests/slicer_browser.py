@@ -1422,6 +1422,33 @@ def check_workspace(page):
     print("Cut, two dowels, mixed diameters, multiple plates, drop and both pickers OK")
 
 
+def check_unsaved_cut_on_reload(page):
+    """Leave the editor without using its close button or saving the cut."""
+    page.click("#sliceModalCloseBtn")
+    page.click('.quick-slice[data-file-id="1"]')
+    page.wait_for_selector("#sliceModalStartBtn:enabled")
+    page.wait_for_selector("#slicePreviewCanvas:not([aria-busy])")
+    if page.is_visible("#lanLater"):
+        page.click("#lanLater")
+    page.click("#sliceToolCutBtn")
+    page.select_option("#cutMode", "none")
+    with page.expect_response(lambda r:r.url.endswith("/cut") and r.status!=202) as cut:
+        page.click("#cutApply")
+    assert cut.value.ok,cut.value.text()
+    assert len(cut.value.request.post_data_json["workspace"])==32
+    preview=urljoin(page.url,cut.value.json()["items"][0]["content_url"])
+    expect(page.locator("#plateTree .tree-part")).to_have_count(2)
+    assert page.request.get(preview).ok
+    page.reload()
+    for _ in range(50):
+        if page.request.get(preview).status==409:
+            break
+        page.wait_for_timeout(100)
+    else:
+        raise AssertionError("The temporary cut survived pagehide")
+    print("Reload released an unsaved cut and kept the original OK")
+
+
 def wizard(page, serial, model, wrong=False):
     expect(page.locator("#lanModel")).to_be_hidden()
     expect(page.locator("#lanName")).to_be_hidden()
@@ -2126,6 +2153,7 @@ def verify(url, login):
         check_makerworld(page)
         violations = page.evaluate("window.policyViolations")
         assert violations == [], violations
+        check_unsaved_cut_on_reload(page)
         assert not errors, errors
         browser.close()
 

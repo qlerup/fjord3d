@@ -5131,24 +5131,39 @@
   // even when several identical dowels refer to the same geometry.
   let workPlates = [], workPlate = null, workId = 0, cutTool = null, modelJobs = null, nozzleRegions = null;
   let workspaceReady = false, workspaceChanged = false;
-  const cutDrafts=new Set();
-  let savedCutProject="";
+  let cutWorkspace="", savedCutProject="", releasedOnHide=false;
   function hasCutParts() {
     return workPlates.some(plate=>plate.parts.some(part=>part.file.draft));
   }
+  function cutApi(path,options={}) {
+    const body=options.body;
+    if (path.endsWith("/cut") && body && (!body.action || ["cut","divide"].includes(body.action) ||
+        (body.action==="repair" && body.draft))) {
+      // Private to this open editor, even with multiple tabs on the same file.
+      cutWorkspace ||= Array.from(crypto.getRandomValues(new Uint8Array(16)),
+        byte=>byte.toString(16).padStart(2,"0")).join("");
+      options={...options,body:{...body,workspace:cutWorkspace}};
+    }
+    return api(path,options);
+  }
   function manageCutDrafts(release=false) {
-    const ids=[...cutDrafts];
+    if (!cutWorkspace) return;
+    const workspace=cutWorkspace;
     if (release) {
-      cutDrafts.clear();
+      cutWorkspace="";
       savedCutProject="";
     }
-    // A disconnected tab is also cleaned up by the server's expiry timer.
-    for (let i=0;i<ids.length;i+=512) {
-      api("/api/slice/drafts",{method:"POST",keepalive:release,body:{drafts:ids.slice(i,i+512),release}})
-        .catch(()=>{});
-    }
+    // The workspace also covers a cut whose response has not yet arrived.
+    api("/api/slice/drafts",{method:"POST",keepalive:release,body:{workspace,release}}).catch(()=>{});
   }
-  setInterval(()=>{if (!document.hidden && cutDrafts.size) manageCutDrafts();},30*60*1000);
+  setInterval(()=>manageCutDrafts(),60*1000);
+  window.addEventListener("pagehide",()=>{
+    releasedOnHide=!!cutWorkspace;
+    manageCutDrafts(true);
+  });
+  window.addEventListener("pageshow",event=>{
+    if (event.persisted && releasedOnHide) location.reload();
+  });
   function unsavedCutParts() {
     if (!hasCutParts()) return false;
     if (!savedCutProject) return true;
@@ -5156,10 +5171,7 @@
     catch {return true;}
   }
   function modelPart(file, original=null, name="") {
-    if (file.draft) {
-      cutDrafts.add(file.draft.split(".")[0]);
-      savedCutProject="";
-    }
+    if (file.draft) savedCutProject="";
     const id = ++workId;
     return {id, group:original?.group || id, model:original?.model || file.filename.replace(/\.[^.]+$/,""),
       libraryFile:file.draft ? original.libraryFile : file, assemblyGuide:original?.assemblyGuide,
@@ -5427,7 +5439,8 @@
       const key=parts[i], batch=key.startsWith("pack");
       const name=(batch ? "Plugs " : "Del ")+key.slice(-3);
       const part=modelPart(file,source,name);
-      if (plan.staged) part.surface={source:1};
+      // The worker has verified every exported division volume already.
+      part.surface={source:1};
       part.assemblyGuide=guide;
       Object.assign(part.geometry,{x,y});
       plates[plate].parts.push(part);
@@ -5664,7 +5677,7 @@
       open:()=>{showWorkspace("process",true);setSliceProcessSettingsActiveTab("nozzles");}
     });
     modelJobs=window.initModelJobs({
-      api, account:()=>state.username, selected:()=>workPlate?.focus,
+      api:cutApi, account:()=>state.username, selected:()=>workPlate?.focus,
       notify:(msg,error=false)=>showStatus(els.sliceModalStatus,msg,error?"error":"ok"),
       canReplace:()=>canChangePlate() && !cutTool?.active && state.sliceActiveTool!=="paint",
       replace:async(part,file)=>{
@@ -5697,7 +5710,7 @@
         setGeometryFields(geometry,rotation);
         applySlicePreviewRotation();
       },
-      api,uiIcon,preview:()=>state.slicePreview,bounds:getSliceModelBounds,render:renderSlicePreview,
+      api:cutApi,uiIcon,preview:()=>state.slicePreview,bounds:getSliceModelBounds,render:renderSlicePreview,
       dispose:disposeSlicePreviewObject,splitContext,divide:replaceWithDivision,open:mode=>{
         if (state.slicePreview?.stage?.fragment) {
           showStatus(els.sliceModalStatus,"Vælg hele filen i objektlisten for at skære modellen.","error");
@@ -11163,7 +11176,7 @@
   }
 
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && cutDrafts.size) manageCutDrafts();
+    if (!document.hidden) manageCutDrafts();
     scheduleSliceResultWatchTick(0);
     syncThumbPoller(0);
   });

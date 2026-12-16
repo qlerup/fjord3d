@@ -114,7 +114,8 @@ def test_stop_before_and_during_job(service, monkeypatch):
     running = request(client)
     assert running != url
 
-    def stop(source, options, directory, tick):
+    def stop(source, options, directory, tick, *, publication):
+        assert publication is None
         assert source == file
         (directory / "partial").write_bytes(b"partial")
         tick({"percent": 12})

@@ -347,6 +347,17 @@ window.initSliceCut = context => {
     $("cutSettings").disabled=$("cutApply").disabled=$("cutCancel").disabled=$("cutClose").disabled=on;
     $("sliceModal").classList.toggle("cut-pending",on);
   }
+  async function submit(part,body,message) {
+    // Automatic inspection and a manual cut share the same geometry worker.
+    // A quick click on Apply must not race the check just started on load.
+    if (context.jobs.checking) {
+      status("Kontrollerer modellens overflade…",false);
+      await context.jobs.checking;
+    }
+    if (!view || selected()!==part) return;
+    status(message,false);
+    return api("/api/files/"+part.file.id+"/cut",{method:"POST",body});
+  }
   $("cutAuto").onclick=async()=>{
     if (!view || pending) return;
     if (mode.value==="none") {
@@ -355,11 +366,9 @@ window.initSliceCut = context => {
     }
     const part=selected();
     busy(true);
-    status("Analyserer snitfladen…",false);
     let response, failure;
     try {
-      response=await api("/api/files/"+part.file.id+"/cut",{method:"POST",
-        body:{...input(),...options(),action:"auto",pins:[]}});
+      response=await submit(part,{...input(),...options(),action:"auto",pins:[]},"Analyserer snitfladen…");
     } catch (error) {failure=error.message;}
     finally {busy(false);}
     if (selected()!==part) return;
@@ -384,10 +393,9 @@ window.initSliceCut = context => {
       status("Flyt først nogle dele til en anden plade. Der er plads til 32 dele."); return;
     }
     busy(true);
-    status("Skærer model…",false);
     let result;
     try {
-      result=await api("/api/files/"+part.file.id+"/cut",{method:"POST",body:{...input(),...o}});
+      result=await submit(part,{...input(),...o},"Skærer model…");
     } catch (error) {status(error.message);}
     finally {busy(false);}
     if (result && selected()===part) { close(); finish(result,pins.length); }

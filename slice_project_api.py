@@ -15,6 +15,7 @@ from flask_login import current_user, login_required
 import filament_profiles
 import printer_filaments
 import slice_project as project
+import slice_drafts
 
 _lock = threading.BoundedSemaphore(1)
 MAX_REQUEST = 24 * 1024**2
@@ -78,8 +79,9 @@ def _source(app, db, fid, draft):
         raise PermissionError
     path = (app.cut_queue.drafts.resolve(db, current_user, row, draft)
             if draft is not None else app.file_disk_path(row))
-    if (not path.is_file() or path.suffix.lower() not in {".stl", ".3mf"}
-            or path.name.lower().endswith(".gcode.3mf")):
+    if isinstance(path, slice_drafts.Member):
+        return path.descriptor(), row["uploaded_at"], path.size, draft
+    if not slice_drafts.valid_model(path):
         raise ValueError("Alle modeller skal være tilgængelige STL- eller 3MF-filer.")
     stat = path.stat()
     return str(path), row["uploaded_at"], stat.st_size, stat.st_mtime_ns

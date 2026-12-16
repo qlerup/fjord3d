@@ -116,3 +116,23 @@ def preview_blocks(mesh):
     for start in range(0, len(mesh.faces), step):
         triangles = mesh.vertices[mesh.faces[start : start + step]]
         yield triangles.astype("<f4", copy=False).tobytes()
+
+
+def binary_blocks(mesh):
+    """Stream indexed volumes to a printer or viewer without caching all face normals."""
+    yield bytes(80) + len(mesh.faces).to_bytes(4, "little")
+    step = BLOCK // RECORD.itemsize
+    for start in range(0, len(mesh.faces), step):
+        triangles = np.asarray(mesh.vertices)[mesh.faces[start : start + step]]
+        normal = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+        length = np.linalg.norm(normal, axis=1, keepdims=True)
+        np.divide(normal, length, out=normal, where=length > 0)
+        records = np.zeros(len(triangles), dtype=RECORD)
+        records["normal"] = normal
+        records["points"] = triangles
+        yield records.tobytes()
+
+
+def write_binary(mesh, path):
+    with path.open("wb") as output:
+        output.writelines(binary_blocks(mesh))

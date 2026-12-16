@@ -84,7 +84,7 @@ def _disk(directory):
     return total
 
 
-def run(source, options, directory, tick=None):
+def run(source, options, directory, tick=None, *, publication=None):
     """Run isolated geometry code without tying stdout draining to HTTP."""
     ram = setting("MEMORY_MB", 1536, 256, 8192)
     disk = setting("DISK_MB", 3072, 128, 16384)
@@ -103,6 +103,12 @@ def run(source, options, directory, tick=None):
         TMPDIR=str(directory),
     )
     worker = Path(__file__).with_name("slice_cut.py")
+    private = {}
+    if isinstance(source, slice_drafts.Member):
+        private["input"] = source.descriptor()
+        source = source.archive
+    if publication:
+        private["draft"] = publication.options()
     if shutil.disk_usage(directory).free < 128 * MIB:
         raise JobError(DISK)
     peak = 0
@@ -112,7 +118,7 @@ def run(source, options, directory, tick=None):
         (directory / "error.log").open("w+b") as errors,
     ):
         with subprocess.Popen(
-            [sys.executable, str(worker), str(source), str(directory)],
+            [sys.executable, str(worker), str(source), str(directory), json.dumps(private)],
             cwd=directory,
             env=env,
             stdin=subprocess.PIPE,
@@ -166,6 +172,8 @@ def run(source, options, directory, tick=None):
             raise JobError(CRASH) from exc
         if result.get("error"):
             raise JobError(result["error"])
+        if publication:
+            publication.sizes = result.pop("draft_sizes")
         result["peak_mb"] = max(peak, result.get("peak_mb", 0))
         if result["peak_mb"] > ram:
             raise JobError(MEMORY)
@@ -204,7 +212,7 @@ class CutQueue:
 
     def _loop(self):
         while True:
-            requested = self.event.wait(600)
+            requested = self.event.wait(60)
             if requested:
                 self.event.clear()
             try:
@@ -221,6 +229,12 @@ class CutQueue:
     def scratch(self):
         name = hashlib.sha256(str(self.host.DB_PATH).encode()).hexdigest()[:16]
         return Path(tempfile.gettempdir()) / f"fjord-cut-{name}"
+
+    def directory(self):
+        # A completed 3MF can then be moved atomically on the same filesystem.
+        base = self.drafts.root.parent
+        base.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return tempfile.TemporaryDirectory(dir=base, prefix="job-")
 
     def drain(self):
         # Only the holder of the OS lock can own a running row. Never replay
@@ -282,7 +296,7 @@ class CutQueue:
 
     def process(self, job):
         host = self.host
-        _, _, source = self.source(job)
+        user, _, source = self.source(job)
         last = None
 
         def tick(progress):
@@ -302,10 +316,11 @@ class CutQueue:
                 if not changed:
                     raise JobError("Annulleret.")
 
-        with tempfile.TemporaryDirectory(dir=self.scratch, prefix="job-") as tmp:
+        with self.directory() as tmp:
             directory = Path(tmp)
             options = json.loads(job["options"])
-            result = run(source, options, directory, tick)
+            publication = self.drafts.prepare(user, source, options)
+            result = run(source, options, directory, tick, publication=publication)
             tick({"percent": 99, "stage": "Klargør resultat", "peak_mb": result["peak_mb"]})
             user, row, _ = self.source(job)
 
@@ -332,6 +347,7 @@ class CutQueue:
                     guide=result.pop("guide", False),
                     actor=user,
                     complete=done,
+                    publication=publication,
                     temporary=job["action"] != "repair" or "draft" in options,
                 )
             else:

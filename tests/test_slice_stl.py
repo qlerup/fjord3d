@@ -40,6 +40,21 @@ def test_binary_solid_header_preserves_the_painted_facet_order(tmp_path):
         slice_stl.mesh(p, 1)
 
 
+def test_streamed_3mf_volume_keeps_face_order_and_normals(tmp_path, monkeypatch):
+    mesh = trimesh.creation.box(extents=[24, 18, 8])
+    mesh.apply_transform(trimesh.transformations.rotation_matrix(0.35, [1, 2, 0]))
+    monkeypatch.setattr(slice_stl, "BLOCK", 5 * slice_stl.RECORD.itemsize)
+    header, *blocks = slice_stl.binary_blocks(mesh)
+    assert len(header) == 84 and int.from_bytes(header[80:], "little") == 12
+    assert [len(block) for block in blocks] == [250, 250, 100]
+    data = np.frombuffer(b"".join(blocks), dtype=slice_stl.RECORD)
+    np.testing.assert_array_equal(data["points"], mesh.triangles.astype("<f4"))
+    np.testing.assert_allclose(data["normal"], mesh.face_normals, atol=1e-6)
+    target = tmp_path / "input.stl"
+    slice_stl.write_binary(mesh, target)
+    assert target.read_bytes() == header + b"".join(blocks)
+
+
 def test_preview_preserves_source_order_and_aligns_positions(tmp_path, monkeypatch):
     import app
 

@@ -67,6 +67,7 @@ import slice_project
 import slice_project_api
 import slice_progress
 import slice_cut_jobs
+import slice_drafts
 import slice_nozzles
 import slice_stl
 import thumbnail_mesh
@@ -6390,8 +6391,7 @@ def _prepare_model_parts(parts):
             if not row or not user_can_access_file(current_user, row, "upload"):
                 raise ValueError("Du har ikke adgang til alle dele på pladen.")
             path = cut_queue.drafts.source(conn, current_user, row, item)
-            if (not path.is_file() or path.suffix.lower() not in {".stl", ".3mf"}
-                    or path.name.lower().endswith(".gcode.3mf")):
+            if not slice_drafts.valid_model(path):
                 raise ValueError("Vælg STL- eller 3MF-modeller.")
             plate_no, rotation = item.get("source_plate", 1), item.get("rotation", {})
             if (type(plate_no) is not int or plate_no < 1 or not isinstance(rotation, dict)
@@ -6401,9 +6401,10 @@ def _prepare_model_parts(parts):
             if any(type(n) not in (int, float) or not -180 <= n <= 180 for n in angles):
                 raise ValueError("Ugyldig rotation.")
             model = item.get("source_model")
-            if model is not None and (path.suffix.lower() != ".3mf" or type(model) is not int or not 1 <= model <= 32):
+            if model is not None and ("draft" in item or path.suffix.lower() != ".3mf" or type(model) is not int or not 1 <= model <= 32):
                 raise ValueError("Ugyldigt modelnummer.")
-            resolved.append(dict(path=str(path), geometry=slice_geometry.transform(item.get("geometry", {})),
+            location = path.descriptor() if isinstance(path, slice_drafts.Member) else str(path)
+            resolved.append(dict(path=location, geometry=slice_geometry.transform(item.get("geometry", {})),
                                  rotation=angles, source_plate=plate_no, source_model=model))
     return resolved
 
@@ -8568,6 +8569,7 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
     output_path: Optional[Path] = None
     source_path_for_debug: Optional[Path] = None
     try:
+        cut_queue.drafts.materialize(payload, workdir)
         source_path = Path(payload["cut_input"]) if payload.get("cut_input") else file_disk_path(row)
         source_path_for_debug = source_path
         if ext == ".3mf" and not payload.get("cut_input"):
@@ -8863,7 +8865,7 @@ def enqueue_slice_job(
     private_filaments: Optional[dict] = None,
     filament_color: str = "",
     assignment: Optional[dict] = None,
-    cut_input: str | None = None,
+    cut_input: str | dict | None = None,
 ) -> Optional[str]:
     fid = int(file_id)
     job_id = secrets.token_hex(16)
@@ -17443,7 +17445,8 @@ def _import_studio_project(path, plate=1, private=()):
                 settings=overrides, warning=warning)
 
 
-def _store_cut_parts(source, directory, keys, *, guide=False, actor=None, complete=None, temporary=True):
+def _store_cut_parts(source, directory, keys, *, guide=False, actor=None, complete=None, temporary=True,
+                     publication=None):
     """Keep cut geometry private. Only an opted-in PDF or a standalone repair enters the library."""
     actor = actor or current_user
     folder, destination = folder_abs_path(source["folder_path"])
@@ -17460,7 +17463,7 @@ def _store_cut_parts(source, directory, keys, *, guide=False, actor=None, comple
                 raise ValueError("Originalen er flyttet eller ændret. Åbn modellen igen.")
             guide_record = None
             if temporary:
-                draft = cut_queue.drafts.stage(conn, actor, current, directory, keys)
+                draft = cut_queue.drafts.stage(conn, actor, current, directory, keys, publication)
                 if not complete:
                     items = cut_queue.drafts.items(conn, actor, current, draft)
             elif list(keys) != ["repaired"]:
@@ -17484,8 +17487,8 @@ def _store_cut_parts(source, directory, keys, *, guide=False, actor=None, comple
             if complete:
                 complete(conn, records, guide_record, draft)
     except Exception:
-        if draft:
-            cut_queue.drafts.discard(draft)
+        if publication:
+            publication.rollback()
         for path in created:
             path.unlink(missing_ok=True)
         raise
@@ -17517,19 +17520,22 @@ def api_cut_model(file_id):
             return jsonify(ok=False, error="Ingen adgang."), 403
         try:
             source = cut_queue.drafts.source(conn, current_user, row, body)
+            if "workspace" in body:
+                slice_drafts.workspace_id(current_user.id, body["workspace"])
         except ValueError as exc:
             return jsonify(ok=False, error=str(exc)), 409
-    if (not source.is_file() or source.suffix.lower() not in {".stl", ".3mf"}
-            or source.name.lower().endswith(".gcode.3mf")):
+    if not slice_drafts.valid_model(source):
         return jsonify(ok=False, error="Vælg en STL- eller 3MF-model."), 400
     if body.pop("background", False) is True or body.get("action") in ("inspect", "repair"):
         return cut_queue.submit(row, source, body)
     try:
-        with cut_queue.exclusive(block=False), tempfile.TemporaryDirectory(prefix="fjord-cut-") as workdir:
-            result = slice_cut_jobs.run(source, body, Path(workdir))
+        with cut_queue.exclusive(block=False), cut_queue.directory() as workdir:
+            publication = cut_queue.drafts.prepare(current_user, source, body)
+            result = slice_cut_jobs.run(source, body, Path(workdir), publication=publication)
             if body.get("action") in ("preview", "auto"):
                 return jsonify(ok=True, **result)
-            items, guide = _store_cut_parts(row, Path(workdir), result["parts"], guide=result.pop("guide", False))
+            items, guide = _store_cut_parts(row, Path(workdir), result["parts"], guide=result.pop("guide", False),
+                                            publication=publication)
             return jsonify(ok=True, items=items, guide=guide, **result)
     except BlockingIOError:
         return jsonify(ok=False, error="Et andet snit er i gang. Prøv igen om lidt."), 409
@@ -17573,6 +17579,18 @@ def api_slice_preview(file_id, kind):
             path = cut_queue.drafts.source(conn, current_user, row, request.args)
         except ValueError as exc:
             return jsonify(ok=False, error=str(exc)), 409
+    if isinstance(path, slice_drafts.Member):
+        if kind != "stl":
+            return jsonify(ok=False, error="Vælg en enkelt del."), 400
+        try:
+            mesh = slice_geometry.draft_mesh(path.descriptor())
+        except ValueError as exc:
+            return jsonify(ok=False, error=str(exc)), 409
+        if request.args.get("coordinates") == "1":
+            return _point_preview(slice_stl.preview_blocks(mesh), len(mesh.faces))
+        response = app.response_class(slice_stl.binary_blocks(mesh), mimetype="model/stl")
+        response.content_length = path.size
+        return response
     if kind == "stl" and path.suffix.lower() == ".stl" and path.is_file():
         # Send large text STLs as float32 corners. Preserve facet order, avoid
         # turning hundreds of megabytes into a browser string plus JS arrays.
@@ -18591,7 +18609,8 @@ def api_file_slice(file_id: int):
         cut_input = None
         if "draft" in body:
             with closing(get_conn()) as conn:
-                cut_input = str(cut_queue.drafts.resolve(conn, current_user, row, body["draft"]))
+                selected = cut_queue.drafts.resolve(conn, current_user, row, body["draft"])
+                cut_input = selected.descriptor() if isinstance(selected, slice_drafts.Member) else str(selected)
             ext = ".stl"
         plate = _prepare_plate(body, row, printer_profile, print_profile, filament_profile, process_overrides,
                                private, info, cut_input)

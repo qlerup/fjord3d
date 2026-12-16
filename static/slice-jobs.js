@@ -11,7 +11,7 @@ window.initModelJobs=({api,account,selected,replace,canReplace,notify})=>{
       const saved=JSON.parse(localStorage.getItem(key(part,kind))||"null");
       if (!/^[0-9a-f]{32}$/.test(saved?.id)) return null;
       const action=saved.body?.action;
-      if (kind==="split") return ["preview","divide"].includes(action) && saved.body.size?.length===3 ? saved : null;
+      if (kind==="split") return action==="preview" && saved.body.size?.length===3 ? saved : null;
       return action===kind ? saved : null;
     } catch {return null;}
   }
@@ -46,7 +46,9 @@ window.initModelJobs=({api,account,selected,replace,canReplace,notify})=>{
       const response=saved || await api(endpoint+"/cut",{method:"POST",body:{...body,background:true}});
       job.id=saved?.id || response.job_id;
       job.url=endpoint+"/cut-jobs/"+job.id;
-      if (kind!=="inspect" && !job.stop) remember(job);
+      // A division belongs to one open editor. Another tab may only resume
+      // analysis of the original or an explicit standalone repair.
+      if (!body.draft && ["preview","repair"].includes(body.action) && !job.stop) remember(job);
       if (job.stop) await stop(job);
       let failures=0;
       for (;;) {
@@ -77,7 +79,7 @@ window.initModelJobs=({api,account,selected,replace,canReplace,notify})=>{
     return job;
   }
 
-  let version=0,repair=null,shown=null;
+  let version=0,repair=null,shown=null,checking=null;
   function show(part,info) {
     shown={part,info};
     const issues=[];
@@ -99,6 +101,7 @@ window.initModelJobs=({api,account,selected,replace,canReplace,notify})=>{
   }
   function close() {
     version++;
+    checking=null;
     shown=null;
     if (dialog.open) dialog.close();
     check.disabled=false;
@@ -156,6 +159,7 @@ window.initModelJobs=({api,account,selected,replace,canReplace,notify})=>{
     check.textContent="Tjekker…";
     try {
       const job=run(part,{action:"inspect",source_plate:part.source,source_model:part.sourceModel},()=>{});
+      checking=job.done;
       const {inspection}=await job.done;
       if (token!==version || part!==selected()) return;
       part.surface={source:part.source,inspection};
@@ -171,11 +175,12 @@ window.initModelJobs=({api,account,selected,replace,canReplace,notify})=>{
       if (token===version) check.title=err.message;
     } finally {
       if (token===version) {
+        checking=null;
         check.disabled=false;
         check.textContent=part.surface?.inspection?.needsRepair ? "Reparér" : "Kontrollér";
       }
     }
   }
   check.onclick=()=>inspect(selected(),true);
-  return {run,stop,stopPreview,remembered,forget,inspect,close};
+  return {run,stop,stopPreview,remembered,forget,inspect,close,get checking(){return checking;}};
 };

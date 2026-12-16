@@ -361,6 +361,11 @@ def _volume(stream, mesh, first, count, oid, name, default, colors, identity="")
     used, remap = np.unique(indices.ravel(), return_inverse=True)
     part = trimesh.Trimesh(mesh.vertices[used], remap.reshape((-1, 3)), process=False)
     part.merge_vertices()
+    _write_mesh(stream, part, first, oid, name, default, colors, identity)
+
+
+def _write_mesh(stream, part, first, oid, name, default, colors, identity):
+    """Write an indexed mesh in its original face order, including any detail paint."""
     stream.write((f'<object id="{oid}"{identity} name={quoteattr(name)} type="model" pid="1" pindex="{default-1}">'
                   '<mesh><vertices>').encode())
     # Avoid a zlib call per vertex/face. Unpainted triangles inherit the
@@ -369,7 +374,7 @@ def _volume(stream, mesh, first, count, oid, name, default, colors, identity="")
         stream.write("".join(f'<vertex x="{x:.12g}" y="{y:.12g}" z="{z:.12g}"/>'
                              for x,y,z in part.vertices[offset:offset+4096].tolist()).encode())
     stream.write(b'</vertices><triangles>')
-    for offset in range(0, count, 4096):
+    for offset in range(0, len(part.faces), 4096):
         block = []
         for i, (a, b, c) in enumerate(part.faces[offset:offset+4096].tolist(), first + offset):
             detail = ""
@@ -389,8 +394,10 @@ class _Volumes:
 
     def __init__(self, archive, plates, rows):
         self.archive = archive
-        models = [Path(m["path"]) for plate in plates for m in plate["models"]]
-        self.external = len(models) > 1 and sum(p.stat().st_size for p in models) > INLINE_BYTES
+        models = [m["path"] for plate in plates for m in plate["models"]]
+        self.external = len(models) > 1 and sum(
+            p["size"] if isinstance(p, dict) else Path(p).stat().st_size for p in models
+        ) > INLINE_BYTES
         self.header = MODEL_HEADER + (PRODUCTION if self.external else "") + ">"
         base = ET.Element("basematerials", id="1")
         for row in rows:
@@ -438,13 +445,13 @@ class _Volumes:
 
 
 def _model_resources(stream, config, build, sheet, plate, model, number, serial, origin, budget, volumes):
-    source = Path(model["path"])
+    source = model["path"] if isinstance(model["path"], dict) else Path(model["path"])
     structure = []
-    if source.suffix.lower() == ".3mf":
+    if isinstance(source, Path) and source.suffix.lower() == ".3mf":
         mesh = geometry.project_mesh(source, plate=model["source_plate"], structure=structure,
                                      source_model=model.get("source_model"), compact=True)
     else:
-        mesh = geometry.load(source)
+        mesh = geometry.draft_mesh(source) if isinstance(source, dict) else geometry.load(source)
         structure.append(dict(name=model["name"], parts=[model["name"]], ranges=[[0, 0, len(mesh.faces)]]))
     budget["faces"] -= len(mesh.faces)
     budget["parts"] -= len(structure) + sum(len(obj["parts"]) for obj in structure)

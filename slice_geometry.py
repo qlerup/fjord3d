@@ -178,6 +178,23 @@ def _read_cut_model(archive, member, chunks):
     return root, {o.get("id"): o for o in root.findall("{*}resources/{*}object")}
 
 
+def draft_mesh(source):
+    """Read one server-resolved volume, without applying the build plate transform."""
+    chunks = {}
+    try:
+        with zipfile.ZipFile(source["archive"]) as archive:
+            member = "3D/Objects/" + source["ref"] + ".model"
+            _read_cut_model(archive, member, chunks)
+        (vertices, faces), = chunks.values()
+        if (not len(faces) or 84 + 50 * len(faces) != source["size"] or faces.max() >= len(vertices)
+                or not np.isfinite(vertices).all()):
+            raise ValueError
+    except (OSError, KeyError, ValueError, ET.ParseError, zipfile.BadZipFile) as exc:
+        raise ValueError("Den midlertidige 3MF er udløbet eller beskadiget.") from exc
+    # The cut verifier uses float32. Keep exactly those corners on subsequent cuts.
+    return trimesh.Trimesh(vertices.astype(np.float32), faces, process=False)
+
+
 class _PackedObjects:
     """Keep independent XML fragments instead of a large live vertex tree."""
 
