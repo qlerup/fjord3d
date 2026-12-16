@@ -102,17 +102,16 @@ def exploded(plan, step, meshes, width=920):
             for pair in step["matches"]:
                 for joint_id in plan["assembly"]["pairs"][pair]["joints"]:
                     joint = plan["joints"][joint_id]
-                    if joint["loose"]:
-                        dowel = placed(
-                            axes,
-                            joint["xyz"],
-                            "round",
-                            joint["diameter"] / 2,
-                            -joint["depth"],
-                            joint["depth"],
-                        )
-                        vertices, faces = illustration_mesh(dowel, np.zeros(3))
-                        group.append((vertices @ basis, faces, (244, 184, 55), 250))
+                    dowel = placed(
+                        axes,
+                        joint["xyz"],
+                        "round",
+                        joint["diameter"] / 2,
+                        -joint["depth"],
+                        joint["depth"],
+                    )
+                    vertices, faces = illustration_mesh(dowel, np.zeros(3))
+                    group.append((vertices @ basis, faces, (244, 184, 55), 250))
         groups.append(group)
     height = round(width * 0.29)
     bounds = [
@@ -235,7 +234,9 @@ def write_guide(path, name, plan, meshes, active_plate=1, other_plates=0, *, rep
     y += 39
     intro = []
     if guide["engraved"]:
-        intro.append("Sæt 1 mod 1, 2 mod 2 osv. En del kan have flere numre på samme side. Stregen står under tallet.")
+        intro.append(
+            "Sæt 1 mod 1, 2 mod 2 osv. En del kan have flere numre på samme side. Stregen står under tallet."
+        )
     if any(len(step["matches"]) > 1 for step in steps):
         intro.append("Ret alle par i det viste trin ind, før du skubber delene sammen.")
     if plan["packs"]:
@@ -244,14 +245,10 @@ def write_guide(path, name, plan, meshes, active_plate=1, other_plates=0, *, rep
         )
     if len(guide["groups"]) > 1:
         intro.append(
-            "Originalen har adskilte dele. Saml hver gruppe for sig. Der er ingen nye tapper på tværs af mellemrummet."
-        )
-    if guide["unmarked"]:
-        intro.append(
-            "Rækker med * har for lidt plads til indgravering. Brug delnumrene og tegningen på disse flader."
+            "Originalen har adskilte dele. Saml hver gruppe for sig. Der er ingen plugs på tværs af mellemrummet."
         )
     if plan["missing"]:
-        intro.append("Flader uden tapper skal fastgøres separat.")
+        intro.append("Flader uden plugs skal fastgøres separat.")
     for line in intro:
         text(PAD, y, line, 9.5, SLATE)
         y += 13
@@ -278,20 +275,17 @@ def write_guide(path, name, plan, meshes, active_plate=1, other_plates=0, *, rep
             box(PAD, y, WIDTH, 18, "#f1f5f8" if k % 2 == 0 else "#f8fafc", 2)
             tag = pair["number"]
             for x, part, color in ((PAD + 8, a, BLUE), (PAD + 175, b, ORANGE)):
-                text(x, y + 12, tag + (" *" if tag in guide["unmarked"] else ""), 10, color, True)
+                text(x, y + 12, tag, 10, color, True)
                 if pair["label"]:
                     rule(y + 14, x, doc.stringWidth(tag, "Helvetica-Bold", 10), color)
                 text(x + 49, y + 12, f"Del {part:03}  /  Plade {plate(part - 1)}", 9, color, True)
-            label = "Uden tapper"
+            label = "Uden plugs"
             if pins:
                 p = pins[0]
-                if p["loose"]:
-                    label = (
-                        _qty(len(pins), "løs plug", "løse plugs")
-                        + f"   Ø{_size(p['diameter'])} x {_size(2 * p['depth'])} mm"
-                    )
-                else:
-                    label = _qty(len(pins), "fast tap", "faste tapper")
+                label = (
+                    _qty(len(pins), "løs plug", "løse plugs")
+                    + f"   Ø{_size(p['diameter'])} x {_size(2 * p['depth'])} mm"
+                )
             text(W - PAD - 8, y + 12, label, 9, NAVY, align="right")
             y += 19
         y += 14

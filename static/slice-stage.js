@@ -1,7 +1,7 @@
 /* A single WebGL scene. Coordinates in a plate remain local millimetres.
    Switch the active origin by translating both camera and plates together. */
 window.createSliceStage = function ({
-  preview:p, project, read, dispose, render, choose, changePlate, move, rotate, fields, changed
+  preview:p, project, read, dispose, render, choose, changePlate, move, rotate, fields, changed, validScale, measure
 }) {
   const {THREE:T, camera, canvas, scene, controls} = p;
   const V = (...a) => new T.Vector3(...a), M = () => new T.Matrix4();
@@ -296,6 +296,7 @@ window.createSliceStage = function ({
     const record = focus();
     selectionBox = record?.mesh ? bounds(record, sub?.ranges) : null;
     if (selectionBox) selectBox.box.copy(selectionBox).expandByScalar(.35);
+    if (project().tool==="scale") measure(selectionBox?.getSize(V()));
   }
 
   function selectFragment(key) {
@@ -388,7 +389,7 @@ window.createSliceStage = function ({
   function apply(g,r) {
     const record = focus();
     if (!record?.mesh || record.group !== p.modelGroup || !Object.values(g).every(Number.isFinite)
-        || [g.sx,g.sy,g.sz].some(n => Math.abs(n)<1 || Math.abs(n)>1000)) return;
+        || ![g.sx,g.sy,g.sz].every(validScale)) return;
     const pose = sub || record.part;
     const changed = Object.keys(g).some(k=>g[k]!==pose.geometry[k]) || Object.keys(r).some(k=>r[k]!==pose.rotation[k]);
     if (sub) {

@@ -147,7 +147,7 @@ def test_staged_parts_use_same_labels_and_plugs_as_preview(tmp_path, monkeypatch
         "action": "preview",
         "size": [24, 24, 20],
         "bed": [200] * 3,
-        "mode": "plug",
+        "mode": "dowel",
         "engrave": True,
         "guide": True,
     }

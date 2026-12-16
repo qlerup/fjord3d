@@ -70,7 +70,7 @@ def assert_layout(plan, bed, occupied=()):
 
 
 def test_exhaustive_cube_output_and_companion_plugs(tmp_path):
-    options = dict(size=[100] * 3, bed=[320, 320, 325])
+    options = dict(size=[100] * 3, bed=[320, 320, 325], mode="dowel")
     plan = cutter.process(box([500] * 3), dict(options, action="preview"), tmp_path)["plan"]
     assert not list(tmp_path.iterdir())
     assert plan["count"] == 125
@@ -91,7 +91,7 @@ def test_exhaustive_cube_output_and_companion_plugs(tmp_path):
         assert np.allclose(part.extents, size) and abs(part.bounds[0, 2]) < 1e-5
 
 
-def test_mixed_connectors_transforms_and_existing_occupant(tmp_path):
+def test_default_dowels_transforms_and_existing_occupant(tmp_path):
     source = box([48, 36, 16])
     options = dict(
         size=[24, 24, 100],
@@ -102,15 +102,27 @@ def test_mixed_connectors_transforms_and_existing_occupant(tmp_path):
     )
     plan = cutter.process(source.copy(), dict(options, action="preview"), tmp_path)["plan"]
     assert plan["count"] == 6 and not plan["missing"]
-    assert {j["loose"] for j in plan["joints"]} == {True, False}
+    assert plan["mode"] == "dowel" and plan["packs"]
+    assert {j["loose"] for j in plan["joints"]} == {True}
     assert_layout(plan, options["bed"], options["occupied"])
     assert plan["plates"] > 1
-    result = cutter.process(source.copy(), dict(options, action="divide", signature=plan["signature"]), tmp_path)
+    result = cutter.process(
+        source.copy(), dict(options, action="divide", signature=plan["signature"]), tmp_path
+    )
     assert result["plan"] == plan
     for key, size in zip(result["parts"], plan["sizes"], strict=True):
         part = trimesh.load(tmp_path / (key + ".stl"))
         assert part.is_volume and np.allclose(part.extents, size)
         assert np.all(part.extents <= np.array(plan["limit"]) + 1e-5)
+
+
+@pytest.mark.parametrize("action", ["preview", "divide"])
+def test_old_fixed_pin_requests_cannot_create_a_new_split(tmp_path, action):
+    source = box([48, 36, 16])
+    cfg = dict(size=[24] * 3, bed=[100] * 3, mode="plug", action=action, allowMissing=True)
+    with pytest.raises(cutter.CutError, match="gyldig samling"):
+        cutter.process(source, cfg, tmp_path)
+    assert not list(tmp_path.iterdir())
 
 
 def test_adaptive_tree_skips_empty_corner_and_respects_bed():
@@ -124,7 +136,7 @@ def test_adaptive_tree_skips_empty_corner_and_respects_bed():
 
 
 def test_no_unsafe_plugs_or_unreviewed_files(tmp_path):
-    options = dict(size=[16, 20, 20], bed=[100] * 3, wall=8)
+    options = dict(size=[16, 20, 20], bed=[100] * 3, wall=8, engrave=False)
     thin = box((32, 18, 16))
     plan = cutter.process(thin.copy(), dict(options, action="preview"), tmp_path)["plan"]
     assert plan["missing"] == [[1, 2]] and not plan["joints"]

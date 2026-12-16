@@ -25,6 +25,14 @@
 .stage-inputs .input[type=number]:focus {border-color:currentColor; outline:1px solid #f88d60}
 .stage-inputs .input::-webkit-inner-spin-button,.stage-inputs .input::-webkit-outer-spin-button {appearance:none}
 .stage-inputs input[type=checkbox] {width:16px; height:16px; margin:0; accent-color:var(--orange)}
+.stage-inputs.stage-scale {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) auto auto;
+  justify-items:center; gap:5px 8px; width:432px; max-width:100%;
+}
+.stage-scale label[class^=dim-] {width:100%}
+.stage-inputs.stage-scale .input[type=number] {width:100%}
+.stage-scale input:disabled {opacity:.55}
+.stage-scale > span {color:#bfcada; font-weight:600; font-variant-numeric:tabular-nums}
 .slice-stage-tool-hint {white-space:nowrap; color:#b5c2d3; font-size:11px; text-shadow:0 1px 5px #000b}
 .slice-stage-tool-hint:empty {display:none}
 /* Use the stage toolbar for isolated edits. The regular inspector keeps
@@ -83,9 +91,8 @@
 #stepMatches b {color:#ffd4aa; font-size:13px}
 #stepMatches b.engraved {text-decoration:underline; text-underline-offset:2px}
 #stepMatches small {color:#c7d4e5; font-size:10px}
-#splitSteps p,#splitNoLabel {font-size:11px; margin:6px 0 0; color:#b9c9dd; line-height:1.45}
-#splitNoLabel,#splitUnmarked summary {color:#ffd39e}
-#splitUnmarked summary {font-size:12px}
+#splitSteps p,#splitSeparate {font-size:11px; margin:6px 0 0; color:#b9c9dd; line-height:1.45}
+#splitSeparate {color:#ffd39e}
 #assemblyDownload {display:flex; justify-content:center; gap:6px; margin-top:10px; text-decoration:none}
 #assemblyDownload[hidden] {display:none!important}
 #splitConnectors[open] .model-row {margin-top:8px; justify-content:start}
@@ -98,11 +105,10 @@
 #splitStats {display:flex}
 #splitStats:empty {display:none}
 #splitStats span::before {content:""; display:inline-block; width:8px; height:8px; border-radius:50%;
-  margin-right:5px; background:#ffdd52}
-#splitStats .loose::before {background:#75acff}
+  margin-right:5px; background:#75acff}
 #splitWarning {background:#513326; color:#ffddae; padding:8px; border-radius:6px; flex-wrap:wrap; justify-content:space-between}
 #splitWarning summary {color:#ffcd97}
-#splitPairs,#splitUnmarkedList {max-height:62px; overflow:auto; margin-top:5px}
+#splitPairs {max-height:62px; overflow:auto; margin-top:5px}
 #splitSummary[aria-busy=true] #splitStatus::before {content:""; display:inline-block; border:2px solid #657387; border-top-color:#ff986b;
   width:11px; height:11px; border-radius:50%; vertical-align:-2px; margin-right:7px; animation:split-check 1s linear infinite}
 @keyframes split-check {to {transform:rotate(360deg)}}
@@ -193,8 +199,10 @@
   .stage-inputs {gap:6px; padding:3px 5px; border-radius:9px}
   .stage-inputs .input[type=number] {width:clamp(46px,14vw,65px); font-size:16px}
   .stage-inputs label {gap:3px; font-size:11px}
+  .stage-inputs.stage-scale {gap:4px; padding:5px}
   .stage-inputs button {font-size:11px; padding:5px 6px}
   .stage-camera .ui-icon,.stage-inputs label .ui-icon {display:none}
+  .stage-inputs.stage-scale label .ui-icon {display:block}
   #stageGizmo .gizmo-hit {stroke-width:21}
   #plateLabels span.named {font-size:11px; padding:3px 7px}
   #plateLabels span {font-size:10px; padding:3px 5px}

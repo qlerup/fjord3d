@@ -20,12 +20,16 @@
     <span>°</span>
     <button id="sliceToolResetRotationBtn" type="button" title="Nulstil rotation" aria-label="Nulstil rotation">{{ icon("refresh") }}</button>
   </div>
-  <div data-tool="scale" class="stage-inputs" hidden>
+  <div data-tool="scale" class="stage-inputs stage-scale" hidden>
     {% for axis in ['X','Y','Z'] %}
-    <label class="dim-{{ axis }}">{{ axis }}<input type="number" min="1" max="1000" step="0.1" class="input" id="geoS{{ axis }}" value="100" aria-label="Skala {{ axis }} i procent"></label>
+    <label class="dim-{{ axis }}">{{ axis }}<input type="number" min="{{ scale_min }}" max="{{ scale_max }}" step="any" inputmode="decimal" class="input" id="geoS{{ axis }}" value="100" aria-label="Skala {{ axis }} i procent"></label>
     {% endfor %}
     <span>%</span>
     <label title="Ens skalering"><input id="geoLock" type="checkbox" checked aria-label="Ens skalering">{{ icon("link") }}</label>
+    {% for axis in ['X','Y','Z'] %}
+    <label class="dim-{{ axis }}">{{ axis }}<input type="number" min="0.001" step="any" inputmode="decimal" class="input" id="scaleMm{{ axis }}" aria-label="Slutmål {{ axis }} i mm" disabled></label>
+    {% endfor %}
+    <span>mm</span>
     <button id="scaleReset" type="button" title="Nulstil skala" aria-label="Nulstil skala">{{ icon("refresh") }}</button>
   </div>
   <div data-tool="mirror" class="stage-inputs" hidden>

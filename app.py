@@ -17045,6 +17045,8 @@ def index():
         home_folder=default_folder,
         daily_folder=daily_folder,
         language=normalize_user_language(getattr(current_user, "language", DEFAULT_USER_LANGUAGE)),
+        scale_min=slice_geometry.MIN_SCALE,
+        scale_max=slice_geometry.MAX_SCALE,
         slicing_disabled="1" if SLICING_DISABLED else "0",
     )
 

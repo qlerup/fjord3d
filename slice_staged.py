@@ -289,7 +289,7 @@ class Stream:
                         if not ok:
                             break
                         body = _indexed(child)
-                        ok = sum(s.volume() > 1e-8 for s in body.decompose()) == 1
+                        ok = len(sp.material_shells(body)) == 1
                         if max(counts(child)) == 1:
                             child.checked = body
                         del body
@@ -317,7 +317,7 @@ class Stream:
                 if child.count > MAX_LEAF or planner.undersized(span) or np.any(span > limit + sp.EPS):
                     return False
                 child.checked = _indexed(child)
-                if sum(s.volume() > 1e-8 for s in child.checked.decompose()) > 1:
+                if len(sp.material_shells(child.checked)) > 1:
                     return False
         except CutError:
             # The parent is intact. Retry its verified axial alternative,
@@ -401,8 +401,6 @@ class DiskPiece(sp.Piece):
         self.job = job
         self.path = path
         self.low, self.high = bounds(solid)
-        self.bottom, self.top = self.low.copy(), self.high.copy()
-        self.halfspaces = []
         self.box = abs(float(np.prod(self.high - self.low)) - solid.volume()) < 1e-8
         self.tools, self.reserved, self.marks, self.sections = [], [], [], {}
         mesh = solid.to_mesh64()
@@ -450,13 +448,18 @@ class Staged:
     def __init__(self, source, options, directory, report):
         self.directory = Path(directory)
         self.report = report
+        self.source, self.options = source, options
+        report(2, "Indlæser modellen i blokke")
+        self._read()
+        report(10, "Planlægger snit")
+
+    def _read(self):
         self.loaded = self.current = None
         self.islands = []
         self.root = Stream(self.directory / "1.bin")
-        report(2, "Indlæser modellen i blokke")
         volume = 0
         with self.root as root:
-            for block in _source(source, options, report):
+            for block in _source(self.source, self.options, self.report):
                 if not np.isfinite(block).all() or np.max(np.abs(block)) > 1e6:
                     raise CutError("Kontrollér modellens skalering og dimensioner.")
                 root.add(block)
@@ -467,7 +470,6 @@ class Staged:
         self.origin = root.low
         self.volume = volume
         self.finished = 0
-        report(10, "Planlægger snit")
 
     def load(self, path):
         if self.current != path:
@@ -480,28 +482,59 @@ class Staged:
             self.loaded, self.current = solid, path
         return self.loaded
 
-    def partition(self, limit, joint=None):
+    def partition(self, limit, joint=None, lettering=None):
         root = self.root
-        pieces, nodes, contacts = [], [], []
         counts = np.maximum(1, np.ceil((root.high - root.low - sp.EPS) / limit).astype(int))
         if max(counts) > sp.MAX_PIECES or abs(self.volume) > sp.MAX_PIECES * float(np.prod(limit)) + sp.EPS:
             raise CutError(f"Modellen kræver flere end {sp.MAX_PIECES} dele. Øg målene.")
-        grid = [
-            np.linspace(l, h, count + 1)[1:-1]
-            for l, h, count in zip(root.low, root.high, counts, strict=True)
-        ]
         if self.volume < 0:
             raise CutError("Modellens overflade vender indad. Reparér modellen før opdeling.")
         cuts = {}
-        used = [set() for _ in range(3)]
         if max(counts) > 1 and (analysis := planner.proxy_mesh(root, self.volume, limit)):
             self.report(10, "Sammenligner lige og skrå snit")
             model, pitch = analysis
             cuts = sp.analysis(model, limit, joint, pitch)
+            if lettering and cuts:
+                cuts = sp.numbered_cuts(
+                    model,
+                    cuts,
+                    limit,
+                    joint,
+                    *lettering,
+                    pitch,
+                    self.report,
+                    lambda: planner.proxy_mesh(root, self.volume, limit, detailed=True),
+                )
             del analysis, model
+        self.cuts, self.cut_limit = cuts, limit
+        return self._split(limit, cuts)
 
+    def realign(self, candidate):
+        """One retry for coincident rows clamped differently on the source."""
+        if not self.cuts:
+            return None
+        changes = sp.seams.Layout(candidate, self.cuts, self.cut_limit).align()
+        if not changes:
+            return None
+        # Release the failed layout before re-reading the original in blocks.
+        # This keeps only one set of triangles and spatial indexes on disk.
+        self.report(70, "Finder snit med plads til samlenumre")
+        for piece in candidate[0]:
+            piece.path.unlink()
+            piece.path.with_suffix(".npy").unlink()
+        self._read()
+        return self._split(self.cut_limit, {**self.cuts, **changes}, progress=70)
+
+    def _split(self, limit, cuts, progress=10):
+        root = self.root
+        counts = np.maximum(1, np.ceil((root.high - root.low - sp.EPS) / limit).astype(int))
+        pieces, nodes, contacts = [], [], []
+        used = [set() for _ in range(3)]
+        grid = [
+            np.linspace(l, h, count + 1)[1:-1]
+            for l, h, count in zip(root.low, root.high, counts, strict=True)
+        ]
         retries = 12
-        progress = 10
         aligned = Counter((c.axis, round(c.level, 4)) for c in cuts.values())
 
         def visit(stream, path, retained=0):
@@ -571,7 +604,7 @@ class Staged:
                 # Empty cavities belong to their outer shell. Disconnected
                 # positive volumes must each meet the minimum, even when a
                 # user is willing to position separate islands manually.
-                material = [s for s in solid.decompose() if s.volume() > 1e-8]
+                material = sp.material_shells(solid)
                 for shell in material:
                     low, high = bounds(shell)
                     if planner.undersized(high - low):
@@ -664,5 +697,8 @@ class Staged:
             sp.contacts_at(pieces, contacts, first, mid, axis, level)
             return here
 
-        visit(root, 1)
+        try:
+            visit(root, 1)
+        finally:
+            visit = None
         return pieces, nodes, contacts

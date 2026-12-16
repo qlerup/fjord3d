@@ -5,12 +5,13 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
   const $=id=>document.getElementById(id);
   const card=$("splitCard"), canvas=$("slicePreviewCanvas");
   const fields=["splitX","splitY","splitZ"].map($);
-  const mode=$("splitMode"), apply=$("splitApply");
+  const plugs=$("splitPlugs"), analyze=$("splitAnalyze"), apply=$("splitApply");
+  const connectorMode=()=>plugs.checked ? "dowel" : "none";
   const format=n=>Number(n.toFixed(2));
   const dimensions=size=>size.map(format).join(" × ")+" mm";
   let view,mesh,original,box,context,texture,uniforms,connectors,plan;
   let marked=-1, hoverFrame=0, down, stepIndex=0;
-  let revision=0, timer, job, pending=false;
+  let revision=0, job, pending=false;
 
   function surface() {
     const {THREE:T}=view;
@@ -97,7 +98,7 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
       $("stepMatches").replaceChildren(...step.matches.map(id=>{
         const pair=guide.pairs[id], tag=document.createElement("span");
         const number=document.createElement("b");
-        number.textContent=guide.engraved && !pair.label ? pair.number+"*" : pair.number;
+        number.textContent=pair.number;
         if (pair.label) number.className="engraved";
         tag.append(number,"Del "+pair.parts.map(part).join(" ↔ "));
         if (pair.label) {
@@ -127,25 +128,23 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
       const {THREE:T}=view;
       if (!connectors) {
         connectors=new T.InstancedMesh(new T.CylinderGeometry(.5,.5,1,24),
-          new T.MeshBasicMaterial({depthTest:false,depthWrite:false,transparent:true,opacity:.88}),all.length);
+          new T.MeshBasicMaterial({color:0x173468,depthTest:false,depthWrite:false,transparent:true,opacity:.88}),all.length);
         connectors.renderOrder=8;
         connectors.frustumCulled=false;
         view.scene.add(connectors);
       }
       const base=new T.Vector3(0,1,0), axis=new T.Vector3(), obj=new T.Object3D();
-      joints.forEach(({xyz,axis:k,normal,loose,diameter,depth},i)=>{
+      joints.forEach(({xyz,axis:k,normal,diameter,depth},i)=>{
         if (normal) axis.fromArray(normal);
         else axis.set(0,0,0).setComponent(k,1);
         obj.position.fromArray(xyz).add(box.min);
-        if (!loose) obj.position.addScaledVector(axis,depth/2);
         obj.quaternion.setFromUnitVectors(base,axis);
-        obj.scale.set(diameter,loose ? depth*2 : depth,diameter);
+        obj.scale.set(diameter,depth*2,diameter);
         obj.updateMatrix();
         connectors.setMatrixAt(i,obj.matrix);
-        connectors.setColorAt(i,new T.Color(loose ? 0x173468 : 0xffdd52));
       });
       connectors.count=joints.length;
-      connectors.instanceMatrix.needsUpdate=connectors.instanceColor.needsUpdate=true;
+      connectors.instanceMatrix.needsUpdate=true;
       connectors.visible=true;
     }
     render();
@@ -201,22 +200,28 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
     $("splitStats").textContent=detail;
   }
   function updateApply() {
-    apply.disabled=pending || !plan || plan.count<2 || (!!plan.missing.length && !$("splitAccept").checked) ||
+    analyze.hidden=!!job || !!plan || pending;
+    apply.hidden=!plan;
+    apply.disabled=!!job || pending || !plan || plan.count<2 || (!!plan.missing.length && !$("splitAccept").checked) ||
       (!!plan.islands?.length && !$("splitSurfaceAccept").checked);
   }
+  function validate(result) {
+    // A resumed job may predate the connector choice or compulsory labels.
+    if (result.mode!==connectorMode() || result.joints.some(j=>!plugs.checked || j.loose!==true)) {
+      throw new Error("Indstillingerne er ændret. Start analysen igen.");
+    }
+    const assembly=result.assembly;
+    if ($("splitEngrave").checked && (!assembly.engraved || assembly.unmarked?.length || assembly.pairs.some(p=>!p.label))) {
+      throw new Error("Der blev ikke fundet plads til læsbare samlenumre på begge sider af alle samlinger. Prøv større dele, rotér modellen, eller slå indgravering fra.");
+    }
+  }
   function display(result) {
+    const assembly=result.assembly;
     plan=result;
     stepIndex=0;
-    const assembly=plan.assembly;
     $("splitSteps").hidden=!assembly.steps.length;
     $("splitStepCount").textContent=assembly.steps.length+" trin · "+assembly.pairs.length+" fladepar";
-    const count=assembly.unmarked.length;
     $("splitSeparate").hidden=assembly.groups.length<=1;
-    $("splitUnmarked").hidden=!count;
-    $("splitUnmarked").open=count>0 && count<=4;
-    $("splitUnmarkedCount").textContent="Ingen plads til indgravering · "+count+" fladepar";
-    $("splitUnmarkedList").textContent="* "+assembly.unmarked.join(", ");
-    $("splitNoLabel").hidden=!count && $("splitSeparate").hidden;
     result.nodes.forEach((row,i)=>{
       texture.image.data.set(row.slice(0,4),4*i);
       if (row[0]>=0) {
@@ -227,18 +232,16 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
     texture.needsUpdate=true;
     uniforms.splitReady.value=true;
     showConnectors();
-    const loose=plan.joints.filter(j=>j.loose).length;
+    const qty=plan.joints.length;
     const plates=new Set(plan.layout.map(row=>row[0])).size;
     const summary=plan.count+" dele · "+plates+(plates===1 ? " plade" : " plader");
     if (plan.count===1) status("Modellen passer allerede inden for målene.","Vælg mindre mål for at opdele modellen.");
     else {
       status(summary);
       $("splitTip").hidden=false;
-      for (const [qty,kind,label] of [[plan.joints.length-loose,"fixed","faste tapper"],[loose,"loose","løse plugs"]]) {
-        if (!qty) continue;
+      if (qty) {
         const span=document.createElement("span");
-        span.className=kind;
-        span.textContent=qty+" "+(qty===1 ? (kind==="fixed" ? "fast tap" : "løs plug") : label);
+        span.textContent=qty+" "+(qty===1 ? "løs plug" : "løse plugs");
         $("splitStats").append(span);
       }
     }
@@ -248,7 +251,8 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
     }
     if (plan.missing.length) {
       $("splitWarning").hidden=false;
-      $("splitMissing").textContent="For lidt plads til plugs · "+plan.missing.length+(plan.missing.length===1 ? " snitflade" : " snitflader");
+      $("splitMissing").textContent="For lidt plads til løse plugs · "+
+        plan.missing.length+(plan.missing.length===1 ? " snitflade" : " snitflader");
       $("splitPairs").textContent=plan.missing.map(([a,b])=>a+" ↔ "+b).join(" · ");
     }
     if ((plan.missing.length || plan.islands?.length) && document.activeElement?.type!=="number") {
@@ -271,29 +275,32 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
     progress({stage:saved?"Henter opgave…":"Starter beregning…"});
     const task=jobs.run(part,body,data=>{if (id===revision && view) progress(data);},saved);
     job=task;
+    updateApply();
     let result;
     try {
       result=await task.done;
       if (revision!==id || !view || part!==selected()) return;
       jobs.forget(task);
+      validate(result.plan);
       if (!running) display(result.plan);
     } catch (error) {
       if (view && revision===id) {
         status(error.message,"",true);
         plan=null;
-        $("splitSteps").hidden=$("splitNoLabel").hidden=true;
+        $("splitSteps").hidden=$("splitSeparate").hidden=true;
         uniforms.splitGroups.value.set(-1,-1,-1,-1);
         uniforms.splitReady.value=false;
         clearConnectors();
         render();
-        $("splitRetry").hidden=false;
         updateApply();
       }
+      return;
     } finally {
       if (job===task) {
         job=null;
         $("splitJob").hidden=true;
         if (running) busy(false);
+        else updateApply();
       }
     }
     if (result && running && selected()===part && revision===id) {
@@ -309,13 +316,12 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
   }
   $("splitStop").onclick=()=>jobs.stop(job);
   function params() {
-    return {...input(),...context,size:fields.map(el=>el.valueAsNumber),mode:mode.value,
+    return {...input(),...context,size:fields.map(el=>el.valueAsNumber),mode:connectorMode(),
       engrave:$("splitEngrave").checked, guide:$("splitGuide").checked,
       wall:$("splitWall").valueAsNumber,clearance:$("splitClearance").valueAsNumber,extra:$("splitExtra").valueAsNumber};
   }
-  function change(saved=null) {
+  function change(saved=null,run=false) {
     if (!view || pending) return;
-    clearTimeout(timer);
     const id=++revision, body=params();
     if (job) jobs.stop(job);
     job=null;
@@ -325,13 +331,16 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
     $("splitTip").hidden=true;
     plan=null;
     $("splitSteps").open=false;
-    $("splitSteps").hidden=$("splitNoLabel").hidden=true;
+    $("splitSteps").hidden=$("splitSeparate").hidden=true;
     uniforms.splitGroups.value.set(-1,-1,-1,-1);
     clearConnectors();
-    $("splitRetry").hidden=$("splitWarning").hidden=true;
+    analyze.disabled=$("splitWarning").hidden=true;
     $("splitAccept").checked=false;
-    $("splitVisibility").hidden=$("splitConnectors").hidden=body.mode==="none";
-    $("splitExplain").hidden=body.mode!=="plug";
+    const pins=plugs.checked;
+    $("splitVisibility").hidden=!pins;
+    $("splitConnectors").hidden=!pins && !body.engrave;
+    $("splitClearance").parentElement.hidden=$("splitExtra").parentElement.hidden=!pins;
+    $("splitExplain").hidden=!pins;
     uniforms.splitReady.value=false;
     updateApply();
     const span=uniforms.splitSpan.value.toArray();
@@ -360,26 +369,25 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
       status("Modellen måler under 15 mm på mindst én akse. Rotér eller skalér modellen før opdeling.","",true);
       return;
     }
-    if (body.mode!=="none" && !(body.wall>=1 && body.wall<=10 && body.clearance>=0 && body.clearance<=5 &&
-        body.extra>=0 && body.extra<=5)) {
+    if (((pins || body.engrave) && !(body.wall>=1 && body.wall<=10)) ||
+        (pins && !(body.clearance>=0 && body.clearance<=5 && body.extra>=0 && body.extra<=5))) {
       status("Kontrollér samlingens mål. Væggen skal være mindst 1 mm.","",true);
       return;
     }
-    status("Analyserer modellen…","",false,true);
-    if (saved?.id && ["geometry","rotation","occupied","bed","otherModels","otherPlates","activePlate","engraveNozzle"].every(
+    analyze.disabled=false;
+    if (saved?.id && ["mode","geometry","rotation","occupied","bed","otherModels","otherPlates","activePlate","engraveNozzle"].every(
           k=>JSON.stringify(body[k])===JSON.stringify(saved.body[k]))) {
-      // Re-submit previews through the server's versioned cache. A pending
-      // preview gets its existing job ID back, a stale plan is recomputed.
-      send(saved.body,id);
+      // Only poll a job the user already started. Never submit work on open.
+      send(saved.body,id,saved);
     } else {
       if (saved?.id) jobs.stopPreview(selected(),saved);
-      timer=setTimeout(()=>send({...body,action:"preview"},id),360);
+      if (run) send({...body,action:"preview"},id);
+      else status("Klar til analyse");
     }
   }
   function close() {
     if (!view || pending) return;
     revision++;
-    clearTimeout(timer);
     unmark();
     if (job) jobs.stop(job);
     job=plan=down=null;
@@ -414,7 +422,7 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
     if (saved?.body?.size) {
       const o=saved.body;
       fields.forEach((f,i)=>{f.value=o.size[i];});
-      mode.value=o.mode;
+      plugs.checked=o.mode!=="none";
       $("splitEngrave").checked=o.engrave;
       $("splitGuide").checked=o.guide;
       $("splitWall").value=o.wall;
@@ -439,7 +447,9 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
     $("splitCollapse").setAttribute("aria-expanded",String(!hide));
     view?.stage.fit("model");
   };
-  $("splitRetry").onclick=change;
+  analyze.onclick=()=>{
+    if (view && !pending && !plan && !job && !analyze.disabled) change(null,true);
+  };
   $("splitClose").onclick=$("splitCancel").onclick=close;
   function busy(value) {
     pending=value;

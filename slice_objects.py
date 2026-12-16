@@ -31,7 +31,8 @@ def prepare(layout, count):
         rows.append(dict(file_id=number("file_id", 1, 2**63-1, integer=True),
                          filament=number("filament", 1, count, integer=True),
                          x=number("x", -1000, 1000), y=number("y", -1000, 1000),
-                         scale=number("scale", 1, 1000, 100), rotation=number("rotation", -360, 360),
+                         scale=number("scale", geometry.MIN_SCALE, geometry.MAX_SCALE, 100),
+                         rotation=number("rotation", -360, 360),
                          orient=item.get("orient") is True, params=params))
         if item.get("source_model") is not None:
             rows[-1]["source_model"] = number("source_model", 1, 32, integer=True)

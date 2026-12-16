@@ -24,6 +24,10 @@ EPS = 0.00005
 STROKE = 0.15
 MIN_DIGIT = 3.2
 NORMAL_DIGIT = 5.6
+NO_LABEL_ROOM = (
+    "Der blev ikke fundet plads til læsbare samlenumre på begge sider af alle samlinger. "
+    "Prøv større dele, rotér modellen, eller slå indgravering fra."
+)
 SEGMENTS = ("abcdef", "bc", "abdeg", "abcdg", "bcfg", "acdfg", "acdefg", "abc", "abcdefg", "abcdfg")
 
 
@@ -39,6 +43,29 @@ def _dimensions(number, height, compact=False):
     wide, narrow = _widths(compact)
     width = sum(narrow if digit == "1" else wide for digit in text) + narrow * (len(text) - 1)
     return height * np.array([max(0.55, width), 1 + 2 * STROKE])
+
+
+def _minimum_tenths(nozzle):
+    # Keep both the strokes and the gap above the underline at least one
+    # nominal extrusion width across. Use the same floor during cut planning.
+    return math.ceil(10 * max(MIN_DIGIT, 1.05 * nozzle / STROKE) - EPS)
+
+
+def minimum_footprint(number, wall, nozzle):
+    return _dimensions(number, _minimum_tenths(nozzle) / 10, True) + 2 * wall
+
+
+def label_centres(land, reach):
+    """Candidate centres with all four corners on the overlapping material."""
+    # A centre exactly on the feasible boundary can collapse to a point.
+    # Expand only this search by the numerical tolerance. The final probes
+    # use the real 3D envelope, including walls and recess depth.
+    safe = land.offset(-min(reach) + EPS, circular_segments=12)
+    for x, y in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+        if safe.is_empty():
+            break
+        safe = safe ^ land.translate((reach - EPS) * [x, y])
+    return safe
 
 
 @lru_cache(maxsize=256)
@@ -136,14 +163,14 @@ def _alternatives(a, b, axes, level, section, slots, count):
     return arrange
 
 
-def _place(a, b, axes, level, section, number, wall, origin, nozzle=0.4, *, compact=False, move=None):
+def _place(
+    a, b, axes, level, section, number, wall, origin, nozzle=0.4, *, compact=False, move=None, minimum=False
+):
     """Find a common footprint with solid material behind BOTH recesses."""
     matrix = coordinates(axes)
     low, high = np.array(section.bounds()).reshape(2, 2)
-    # Work in tenths of a millimetre. Keep both the strokes and the gap
-    # above the underline at least one nominal extrusion width across.
-    smallest = math.ceil(10 * max(MIN_DIGIT, 1.05 * nozzle / STROKE) - EPS)
-    preferred = max(smallest, round(10 * NORMAL_DIGIT))
+    smallest = _minimum_tenths(nozzle)
+    preferred = smallest if minimum else max(smallest, round(10 * NORMAL_DIGIT))
     unit = _dimensions(number, 1, compact)
     room = high - low - 2 * wall
     upper = math.floor(10 * max(min(room / unit), min(room / unit[::-1])) + EPS)
@@ -180,15 +207,7 @@ def _place(a, b, axes, level, section, number, wall, origin, nozzle=0.4, *, comp
             reach = (dim[::-1] if rotated else dim) / 2 + wall
             if np.any(high - low + EPS < 2 * reach):
                 continue
-            # Keep all four corners on the same contact patch, including
-            # the material behind the engraving. Test the full solid below.
-            # A centre exactly on the feasible boundary can collapse to
-            # a point. Expand only this search by the numerical tolerance.
-            safe = land.offset(-min(reach) + EPS, circular_segments=12)
-            for x, y in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
-                if safe.is_empty():
-                    break
-                safe = safe ^ land.translate((reach - EPS) * [x, y])
+            safe = label_centres(land, reach)
             if safe.is_empty():
                 continue
             # Reserved regions already include one full wall around each
@@ -207,7 +226,19 @@ def _place(a, b, axes, level, section, number, wall, origin, nozzle=0.4, *, comp
             choices = _candidates(safe)
             nearest = np.argsort(((choices - mid) ** 2).sum(axis=1), kind="stable")
             attempts = 0
-            for xy in np.vstack((mid, choices[nearest])):
+            # The closest points can all graze the very same hole or ridge.
+            # Interleave the largest triangle interiors with the central
+            # choices so a tiny bore cannot hide the rest of a broad face.
+            order = dict.fromkeys(np.column_stack((nearest, np.arange(len(choices)))).ravel())
+            candidates = np.vstack((mid, choices[list(order)]))
+            if minimum and not (inside := safe.offset(-0.04, circular_segments=8)).is_empty():
+                # This number has to go in before the pins. Start at the
+                # end leaving the broadest strip for a pin and its wall.
+                inner = _candidates(inside)
+                room = np.maximum(inner - low, high - inner) - ink
+                best = room.max(axis=1).argmax()
+                candidates = np.vstack((inner[best], candidates))
+            for xy in candidates:
                 if np.any(xy - reach < low - EPS) or np.any(xy + reach > high + EPS):
                     continue
                 pos = np.array([*xy, level])
@@ -272,6 +303,36 @@ def _place(a, b, axes, level, section, number, wall, origin, nozzle=0.4, *, comp
     return dict(xyz=(pos - origin).round(5).tolist(), height=height, rotated=rotated, compact=compact)
 
 
+def reserve_numbers(pieces, faces, pairs, wall, origin, nozzle):
+    """Reserve the tightest numbers before searching for compatible pins."""
+    for part in pieces:
+        part.tools.clear()
+        part.reserved.clear()
+        part.marks.clear()
+    reserved = {}
+    for pair in pairs:
+        i, j = pair["parts"]
+        number = pair["number"]
+        axes, plane, section = faces[i, j]
+        label = _place(
+            pieces[i - 1],
+            pieces[j - 1],
+            axes,
+            plane,
+            section,
+            number,
+            wall,
+            origin,
+            nozzle,
+            compact=True,
+            minimum=True,
+        )
+        if not label:
+            return None
+        reserved[i, j, number] = label
+    return reserved
+
+
 def _blocked():
     raise CutError("Delene kan ikke skubbes sammen i én retning pr. trin. Justér målene.")
 
@@ -280,8 +341,8 @@ def _check_slide(pieces, origin, joints, axis, level, left, right, members):
     """Prove clearance for the entire straight motion, without frame sampling.
 
     Assemble the lower and upper subtrees first. Their original solids lie in
-    disjoint half-spaces. Pins attached to other faces must stay in the same
-    half-space as their owner. Only pins matching a socket on this seam may
+    disjoint half-spaces. Dowels in finished subassemblies stay in the same
+    half-space as both their sockets. Only dowels matching this seam may
     cross it. These are parallel and have constant cross section, so every
     intermediate penetration is contained in the final, verified socket.
     """
@@ -311,17 +372,17 @@ def _check_slide(pieces, origin, joints, axis, level, left, right, members):
                 _blocked()
             meeting.append((center, radius))
             continue
-        if not left[0] <= a <= right[1]:
-            continue
-        if joint["loose"] and not left[0] <= b <= right[1]:
+        if not (left[0] <= a <= right[1] and left[0] <= b <= right[1]):
             # Insert loose dowels only when their own seam is assembled.
             continue
-        start, end = pin_range(center, radius, joint["depth"], joint["loose"], normal(k), n)
+        start, end = pin_range(center, radius, joint["depth"], normal(k), n)
         if end > level + EPS if a <= left[1] else start < level - EPS:
             _blocked()
 
 
-def assembly(nodes, pieces, origin, contacts, joints, engrave, wall, progress=None, nozzle=0.4):
+def assembly(
+    nodes, pieces, origin, contacts, joints, engrave, wall, progress=None, nozzle=0.4, reserved=None
+):
     """Group all simultaneous matches into one post-order insertion per plane."""
     steps, pairs, unmarked = [], [], []
     pending = dict(contacts)
@@ -359,8 +420,8 @@ def assembly(nodes, pieces, origin, contacts, joints, engrave, wall, progress=No
             # One permanent number per contact, independent of the motion.
             # A common face can meet several parts during the same step.
             number = str(len(pairs) + 1)
-            label = None
-            if engrave:
+            label = reserved.get((i, j, number)) if reserved else None
+            if engrave and not label:
                 args = pieces[i - 1], pieces[j - 1], axes, plane, section, number, wall, origin, nozzle
                 label = _place(*args) or _place(*args, compact=True)
                 if label is None and pins:
@@ -386,7 +447,11 @@ def assembly(nodes, pieces, origin, contacts, joints, engrave, wall, progress=No
         return [left[0], right[1]]
 
     roots = nodes[0][2:4] if nodes[0][0] == 3 else [0]
-    groups = [visit(root) for root in roots]
+    try:
+        groups = [visit(root) for root in roots]
+    finally:
+        # A retry should release the previous contact sections immediately.
+        visit = None
     if pending or claimed != set(range(len(joints))):
         _blocked()
     # Check all insertions after the final locations of the pins are known.

@@ -15,7 +15,7 @@ M = md.Manifold
 
 
 def options(**kwargs):
-    return {**dict(size=[40, 40, 40], bed=[160, 160, 160], mode="plug", engrave=True), **kwargs}
+    return {**dict(size=[40, 40, 40], bed=[160, 160, 160], mode="dowel", engrave=True), **kwargs}
 
 
 @pytest.mark.parametrize("rotation", [(0, 90, 0), (90, 0, 0), (0, 0, 0)])
@@ -76,10 +76,9 @@ def test_tilted_air_gap_stays_empty_and_internal_cavity_stays_in_the_part():
     assert all(node[0] != 3 for node in result["nodes"])
 
 
-@pytest.mark.parametrize("mode", ["plug", "dowel"])
-def test_matches_in_sequence_and_collision_free_travel(mode):
+def test_matches_in_sequence_and_collision_free_travel():
     source = M.cube((62, 55, 52)).rotate((0, 0, 7))
-    plan, pieces = sp.plan(source, options(mode=mode))
+    plan, pieces = sp.plan(source, options())
     guide = plan["assembly"]
     assert len(guide["steps"]) == plan["count"] - 1
     assert not plan["missing"] and not guide["unmarked"]
@@ -103,17 +102,17 @@ def test_matches_in_sequence_and_collision_free_travel(mode):
                 claimed.add(j)
                 connector = plan["joints"][j]
                 assert connector["axis"] == step["axis"]
-                if connector["loose"]:
-                    center = np.array(connector["xyz"]) + sp.bounds(source)[0]
-                    axis = AXES["xyz"[connector["axis"]]]
-                    a = a + placed(
-                        axis,
-                        center,
-                        "round",
-                        connector["diameter"] / 2,
-                        -connector["depth"],
-                        connector["depth"],
-                    )
+                assert connector["loose"]
+                center = np.array(connector["xyz"]) + sp.bounds(source)[0]
+                axis = AXES["xyz"[connector["axis"]]]
+                a = a + placed(
+                    axis,
+                    center,
+                    "round",
+                    connector["diameter"] / 2,
+                    -connector["depth"],
+                    connector["depth"],
+                )
         for gap in (12, 4.1, 0.5, 0.02, 0):
             overlap = a ^ b.translate(normal * gap)
             assert overlap.status() == md.Error.NoError
@@ -126,7 +125,7 @@ def test_matches_in_sequence_and_collision_free_travel(mode):
 
 def test_wrong_axis_wrong_group_and_pins_sticking_out_are_rejected():
     pieces = [sp.Piece(M.cube((14, 15, 16)).translate((x, 0, 0))) for x in (0, 14)]
-    link = dict(parts=[1, 2], xyz=[14, 7, 5], axis=0, diameter=3, depth=4, loose=False)
+    link = dict(parts=[1, 2], xyz=[14, 7, 5], axis=0, diameter=3, depth=4, loose=True)
     args = pieces, np.zeros(3)
 
     def sp_check(joints, owned):
@@ -195,9 +194,75 @@ def test_only_remove_material_when_both_halves_can_take_the_number():
     assert other["signature"] != result["signature"]
     # The two printable parts share a land just 2 mm wide.
     block = M.cube((32, 32, 15))
-    thin, pieces = sp.plan(block + block.translate((0, 30, 15)), dict(cfg, size=[32, 62, 15]))
-    assert thin["assembly"]["unmarked"] == ["1"]
+    thin_body = block + block.translate((0, 30, 15))
+    with pytest.raises(CutError, match="læsbare samlenumre"):
+        sp.plan(thin_body, dict(cfg, size=[32, 62, 15]))
+    thin, pieces = sp.plan(thin_body, dict(cfg, size=[32, 62, 15], engrave=False))
+    assert not thin["assembly"]["engraved"] and not thin["assembly"]["unmarked"]
+    assert thin["assembly"]["pairs"][0]["label"] is None
     assert not any(p.marks for p in pieces)
+
+
+@pytest.mark.parametrize("mode", ["dowel", "none"])
+def test_number_can_use_a_small_contact_when_readable_but_pin_consent_cannot_waive_it(mode):
+    block = M.cube((32, 32, 15))
+    # One digit fits on this 6.5 x 6.2 mm corner with a 0.4 mm nozzle.
+    # Reserving the number takes priority even when a pin would also fit alone.
+    body = block + block.translate((25.5, 25.8, 15))
+    cfg = options(size=[64, 64, 15], mode=mode, allowMissing=True)
+    result, parts = sp.plan(body, cfg)
+    guide = result["assembly"]
+    assert guide["engraved"] and not guide["unmarked"]
+    assert guide["pairs"][0]["label"]["height"] == (3.2 if mode == "dowel" else 3.4)
+    assert [len(p.marks) for p in parts] == [1, 1]
+    assert all(p.build().volume() < p.solid.volume() for p in parts)
+    assert result["missing"] == ([] if mode == "none" else [[1, 2]])
+    # A wider nozzle needs thicker strokes and a taller digit. These two
+    # halves are exactly 15 mm high, so there is no alternate cut height.
+    with pytest.raises(CutError, match="læsbare samlenumre"):
+        sp.plan(body, dict(cfg, engraveNozzle=0.8))
+    plain, unmarked = sp.plan(body, dict(cfg, engrave=False, engraveNozzle=0.8))
+    assert not plain["assembly"]["engraved"]
+    assert all(not part.marks for part in unmarked)
+    if mode == "dowel":
+        assert plain["joints"] and not plain["missing"]
+    else:
+        assert not plain["joints"] and not plain["packs"]
+
+
+@pytest.mark.parametrize(("width", "fits"), [(9.97, False), (10.2, True)])
+def test_pins_around_reserved_numbers_allow_one_full_wall(monkeypatch, width, fits):
+    # Simulate a contact where we cannot just slide the existing pin.
+    # A new position beside the reserved number needs one 1 mm wall.
+    monkeypatch.setattr(sa, "_alternatives", lambda *args: None)
+    block = M.cube((32, 32, 15))
+    body = block + block.translate((32 - width, 24.5, 15))
+    cfg = options(size=[64, 64, 24], engraveNozzle=0.6)
+    plan, parts = sp.plan(body, cfg)
+    label = plan["assembly"]["pairs"][0]["label"]
+    assert label["height"] == 4.2 and label["compact"]
+    assert [len(p.marks) for p in parts] == [1, 1]
+    assert plan["missing"] == ([] if fits else [[1, 2]])
+    assert len(plan["joints"]) == int(fits)
+    for part in parts:
+        assert len(part.reserved) == len(part.tools) + 1
+        if fits:
+            _, center, spec, _ = part.tools[0]
+            gap = abs(center[0] - label["xyz"][0]) - sa._dimensions("1", 4.2, True)[0] / 2
+            assert spec.reach <= gap < spec.reach + spec.wall
+        assert part.build().status() == md.Error.NoError
+
+
+def test_outer_dimensions_do_not_prove_there_is_material_for_both_recesses():
+    # There is a 20 mm square at the seam. The upper half is solid only
+    # for the first 0.3 mm before a cavity, with a 1 mm rim around it.
+    block = M.cube((20, 20, 30))
+    body = block - M.cube((18, 18, 12)).translate((1, 1, 15.3))
+    cfg = options(size=[20, 20, 15], mode="none")
+    with pytest.raises(CutError, match="læsbare samlenumre"):
+        sp.plan(body, cfg)
+    plain, _ = sp.plan(body, dict(cfg, engrave=False))
+    assert plain["count"] == 2 and len(plain["assembly"]["pairs"]) == 1
 
 
 @pytest.mark.parametrize("height", [3.2, 3.4, 4.9, 5.6])
@@ -254,8 +319,7 @@ def test_readable_counters_baseline_and_spacing(compact):
 
 
 @pytest.mark.parametrize("axis", list(AXES))
-@pytest.mark.parametrize("mode", ["plug", "dowel"])
-def test_shift_matching_pins_only_if_both_numbers_fit(axis, mode):
+def test_shift_matching_pins_only_if_both_numbers_fit(axis):
     axes = AXES[axis]
     k, u, v = axes
     dims = np.full(3, 24.0)
@@ -265,7 +329,7 @@ def test_shift_matching_pins_only_if_both_numbers_fit(axis, mode):
     a = sp.Piece(M.cube(dims))
     b = sp.Piece(M.cube(dims).translate(offset))
     section = sp._contact(a, b, axes, 16)
-    spec = sp.Joint.read(dict(shape="round", mode=mode, side="a"), auto=True)
+    spec = sp.Joint.read(dict(shape="round", mode="dowel", side="a"), auto=True)
     pins, _ = sp._connect(a, b, axes, 16, spec, np.full(3, 50.0), 4, section, True)
     rows = [dict(xyz=xy.tolist()) for xy, _ in pins]
     before = np.array([xy for xy, _ in pins])

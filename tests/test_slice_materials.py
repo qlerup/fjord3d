@@ -31,7 +31,8 @@ def test_transform():
     assert mesh.volume > 0
     with pytest.raises(ValueError):
         geometry.arrange(mesh, geometry.transform(dict(x=99)), (0, 0, 0), (200, 220))
-    for value in (0, True, 1100, float("nan")):
+    assert geometry.transform({"sx": 1100})["sx"] == 1100
+    for value in (0, True, geometry.MAX_SCALE + 1, float("nan")):
         with pytest.raises(ValueError):
             geometry.transform({"sx": value})
 

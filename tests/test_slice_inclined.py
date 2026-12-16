@@ -16,7 +16,7 @@ from slice_planes import Incline, frame
 M = md.Manifold
 
 
-def options(size, mode="plug"):
+def options(size, mode="dowel"):
     return {"size": size, "bed": [240] * 3, "mode": mode, "engrave": True, "guide": True}
 
 
@@ -43,7 +43,73 @@ def staged(body, config, folder):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("mode", ["plug", "dowel"])
+@pytest.mark.parametrize("obstacle", ["neck", "cavity"])
+def test_shift_a_seam_only_when_numbers_are_required(tmp_path, monkeypatch, stream, obstacle):
+    if obstacle == "neck":
+        shoulder = M.cube((32, 20, 20))
+        bridge = M.cube((80, 2, 20)).translate((0, 9, 0))
+        body = shoulder + bridge + shoulder.translate((48, 0, 0))
+    else:
+        # A broad 20 mm square with only 0.3 mm of material behind it.
+        body = M.cube((80, 20, 20)) - M.cube((7, 18, 18)).translate((40.3, 1, 1))
+    cfg = options([52, 24, 24], mode="none")
+    cuts = {1: st.planner.Cut(0, 40.0, 1, 1)}
+    # Force the initial analysis to split at the centre.
+    # Its parts both pass the 15 mm check, but no digit fits at the seam.
+    monkeypatch.setattr(sp, "analysis", lambda *_: cuts)
+    monkeypatch.setattr(sp, "partition", lambda shape, limit, _: sp._planned_tree(shape, limit, cuts))
+
+    def run(engrave):
+        opts = dict(cfg, engrave=engrave)
+        if stream:
+            target = tmp_path / str(engrave)
+            target.mkdir()
+            return staged(body, opts, target)
+        return sp.plan(body, opts)
+
+    plain, bare = run(False)
+    assert plain["nodes"][0][:2] == [0, 40]
+    assert not any(p.marks for p in bare)
+    plan, parts = run(True)
+    assert plan["count"] == 2 and not plan["assembly"]["unmarked"]
+    assert plan["nodes"][0][:2] != [0, 40]
+    assert sum(p.solid.volume() for p in parts) == pytest.approx(body.volume())
+    assert all(max(p.high - p.low) <= 52 and min(p.high - p.low) >= 15 for p in parts)
+    assert [p.marks[0][0] for p in parts] == ["1", "1"]
+    assert all(p.build().volume() < p.solid.volume() for p in parts)
+
+
+def test_seam_shift_can_borrow_space_from_the_next_row():
+    body = M.cube((100, 25, 25))
+    limit = np.array([40, 25, 25])
+    cuts = {1: st.planner.Cut(0, 70, 2, 1), 2: st.planner.Cut(0, 30, 1, 1)}
+    layout = sp.seams.Layout(sp._planned_tree(body, limit, cuts), cuts, limit)
+    changes = layout.follow(layout.group(2), 26)
+    assert {k: c.level for k, c in changes.items()} == {1: 66, 2: 26}
+    pieces, _, _ = sp._planned_tree(body, limit, {**cuts, **changes})
+    assert [p.high[0] - p.low[0] for p in pieces] == pytest.approx([26, 40, 34])
+    assert layout.follow(layout.group(2), 18) is None
+
+
+def test_common_plane_is_restored_when_original_extends_past_analysis_mesh(tmp_path, monkeypatch):
+    # The simplified model has two identical rows. On the original the
+    # first starts 0.2 mm earlier. Clamping only that cut creates a new,
+    # unnumberable strip between the rows.
+    body = M.cube((40, 40, 22)) + M.cube((20, 1, 22)).translate((0, -0.2, 0))
+    monkeypatch.setattr(st.planner, "proxy_mesh", lambda *_: (M.cube((40, 40, 22)), 1.0))
+    cuts = {1: st.planner.Cut(0, 20, 1, 1), 2: st.planner.Cut(1, 25, 1, 1), 3: st.planner.Cut(1, 25, 1, 1)}
+    monkeypatch.setattr(sp, "analysis", lambda *_: cuts)
+    cfg = options([20, 25, 22], mode="none")
+    plan, parts = staged(body, cfg, tmp_path)
+    assert len(parts) == 4 and len(plan["assembly"]["pairs"]) == 4
+    assert all(pair["label"] for pair in plan["assembly"]["pairs"])
+    assert parts[0].high[1] == pytest.approx(parts[2].high[1])
+    assert all((part.high - part.low <= np.array(cfg["size"]) + sp.EPS).all() for part in parts)
+    assert sum(part.solid.volume() for part in parts) == pytest.approx(body.volume())
+    assert not list(tmp_path.glob("*.bin"))
+
+
+@pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize(
     "rotation,size",
     [
@@ -52,9 +118,9 @@ def staged(body, config, folder):
         ((0, 0, -90), [75, 54, 60]),
     ],
 )
-def test_inclined_seam_pins_and_clearance(tmp_path, rotation, size, mode, stream):
+def test_inclined_seam_pins_and_clearance(tmp_path, rotation, size, stream):
     body = bridge(rotation)
-    config = options(size, mode)
+    config = options(size)
     result, parts = staged(body, config, tmp_path) if stream else sp.plan(body, config)
     root = result["nodes"][0]
     assert root[0] == 4 and len(parts) == 2
@@ -75,13 +141,12 @@ def test_inclined_seam_pins_and_clearance(tmp_path, rotation, size, mode, stream
         assert np.all(np.asarray(extent) <= np.asarray(size) + sp.EPS)
     for pin in result["joints"]:
         assert pin["normal"] == step["normal"]
-        assert pin["loose"] == (mode == "dowel")
+        assert pin["loose"]
         point = np.asarray(pin["xyz"])
         assert point @ n == pytest.approx(root[1], abs=1e-5)
-        if pin["loose"]:
-            lower += placed(
-                Incline(tuple(n)), point + origin, "round", pin["diameter"] / 2, -pin["depth"], pin["depth"]
-            )
+        lower += placed(
+            Incline(tuple(n)), point + origin, "round", pin["diameter"] / 2, -pin["depth"], pin["depth"]
+        )
     for distance in (10, 3.2, 0.02, 0):
         overlap = lower ^ upper.translate(distance * n)
         assert overlap.status() == md.Error.NoError
@@ -104,7 +169,7 @@ def test_staggered_profile_keeps_both_projections(tmp_path):
     assert sum(p.solid.volume() for p in parts) == pytest.approx(body.volume())
 
 
-@pytest.mark.parametrize("mode", ["plug", "dowel", "none"])
+@pytest.mark.parametrize("mode", ["dowel", "none"])
 def test_review_and_export_match_on_inclined_staged_model(tmp_path, monkeypatch, mode):
     monkeypatch.setattr(st, "STAGE_AT", 1)
     monkeypatch.setattr(st, "BLOCK", 7)
@@ -168,19 +233,23 @@ def test_wrong_tilt_rejected_even_on_same_principal_axis():
         )
 
 
-def test_repositioned_pin_must_clear_an_earlier_sloping_face():
-    # Both footprints fit at the base. Moving the pin closer to the tilted
-    # face would make its tip collide with the neighbouring part.
+def test_both_dowel_holes_must_clear_a_sloping_face():
     slope = Incline((0.8, 0.0, 0.6))
     poly = M.cube((24, 24, 16)).split_by_plane(slope.normal, 27.8)[1]
-    piece = sp.Piece(poly)
-    piece.halfspaces = [(slope, 27.8, True), (2, 16.0, True)]
-    pin = sp.Joint.read(dict(mode="plug", diameter=2, depth=4))
-    for x, allowed in ((14, True), (20, False)):
-        center = np.array([x, 12.0, 16.0])
-        box = center - [pin.reach, pin.reach, pin.distance("a")], center + [pin.reach, pin.reach, 0]
-        assert piece.available(*box)
-        assert piece.fits(frame(2), center, pin, "a", box) == allowed
+    pin = sp.Joint.read(dict(mode="dowel", diameter=2, depth=4))
+    # Both sockets need the entire wall along the extra hole depth, even
+    # where the outside dimensions of each piece appear wide enough.
+    for side in "ab":
+        piece = sp.Piece(poly if side == "a" else poly.mirror((0, 0, 1)).translate((0, 0, 32)))
+        for x, allowed in ((14, True), (21, False)):
+            center = np.array([x, 12.0, 16.0])
+            z = pin.distance(side)
+            box = (
+                center - [pin.reach, pin.reach, z if side == "a" else 0],
+                center + [pin.reach, pin.reach, z if side == "b" else 0],
+            )
+            assert piece.available(*box)
+            assert piece.fits(frame(2), center, pin, side, box) == allowed
 
 
 def test_full_size_check_discards_infeasible_incline(tmp_path, monkeypatch):
@@ -219,9 +288,23 @@ def test_independent_tilts_preserve_existing_air_gap():
 
 
 @pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("mode", ["dowel", "none"])
+def test_plugs_never_require_an_extra_cut_on_a_full_size_part(tmp_path, stream, mode):
+    source = M.cube((80, 28, 25))
+    config = options([40, 30, 30], mode)
+    plan, parts = staged(source, config, tmp_path) if stream else sp.plan(source, config)
+    assert plan["count"] == 2 and not plan["missing"]
+    assert np.allclose(plan["sizes"][:2], [(40, 28, 25)] * 2)
+    assert bool(plan["joints"]) == bool(plan["packs"]) == (mode == "dowel")
+    assert all(j["loose"] for j in plan["joints"])
+    assert all(pair["label"] for pair in plan["assembly"]["pairs"])
+    assert all(part.build().volume() < part.solid.volume() for part in parts)
+
+
+@pytest.mark.parametrize("stream", [False, True])
 def test_minimum_applies_to_the_model_before_connectors_not_to_loose_pins(tmp_path, stream):
     source = M.cube((30, 30, 30))
-    config = options([15] * 3)
+    config = options([15] * 3, mode="dowel")
     plan, parts = staged(source, config, tmp_path) if stream else sp.plan(source, config)
     assert len(parts) == plan["count"] == 8
     assert all(np.allclose(part.high - part.low, 15) for part in parts)
@@ -286,7 +369,7 @@ def test_full_mesh_can_avoid_grazing_a_small_recess(tmp_path, monkeypatch, maxim
     entry = M.cube((4, 21, 4)).translate((29, 0, 18))
     source = block - (tunnel + entry)
     monkeypatch.setattr(sp, "analysis", lambda *_: {1: st.planner.Cut(0, 40.0, 1, 1)})
-    result, parts = staged(source, options([maximum, 50, 50]), tmp_path)
+    result, parts = staged(source, options([maximum, 50, 50], mode="dowel"), tmp_path)
     assert result["count"] == 2 and result["nodes"][0][:2] == [0, expected]
     assert not list(tmp_path.glob("*.trial"))
     assert sum(q.solid.volume() for q in parts) == pytest.approx(source.volume(), rel=1e-6)

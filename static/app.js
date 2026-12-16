@@ -4989,6 +4989,39 @@
   }
 
   let painted = {};
+  function validScale(percent) {
+    const field=plateEl("geoSX");
+    return Number.isFinite(percent) && Math.abs(percent)>=Number(field.min) && Math.abs(percent)<=Number(field.max);
+  }
+
+  function showScaleMeasurements(size) {
+    for (const axis of "XYZ") {
+      const field=plateEl("scaleMm"+axis), mm=size?.[axis.toLowerCase()];
+      // Retain full precision even if the original miniature rounds to zero.
+      field.dataset.mm=mm || "";
+      field.value=mm>0 ? Number(mm.toFixed(3)) || Number(mm.toPrecision(3)) : "";
+      field.disabled=!(mm>0) || !plateEl("geoLock").checked;
+    }
+  }
+
+  function setPrintDimension(field) {
+    const stage=state.slicePreview?.stage;
+    if (!stage || field.disabled || state.sliceActiveTool!=="scale") return;
+    // Measure after rotation. A uniform multiplier preserves that orientation,
+    // mirror flags and proportions, including when Z is no longer local Z.
+    const ratio=field.valueAsNumber/Number(field.dataset.mm);
+    const inputs=Array.from("XYZ",axis=>plateEl("geoS"+axis));
+    const next=inputs.map(el=>Number((el.valueAsNumber*ratio).toPrecision(14)));
+    if (!field.validity.valid || !(ratio>0) || !next.every(validScale)) {
+      stage.selectBounds();
+      showStatus(els.sliceModalStatus,"Kontrollér det ønskede slutmål i mm.","error");
+      return;
+    }
+    inputs.forEach((el,i)=>{el.value=next[i];});
+    applySlicePreviewRotation();
+    invalidatePlacement();
+    stage.fit("model");
+  }
   function geometrySettings() {
     const values = { x: plateEl("geoX").valueAsNumber, y: plateEl("geoY").valueAsNumber, z:plateEl("geoZ").valueAsNumber };
     for (const axis of "XYZ") {
@@ -5601,7 +5634,7 @@
         if (workPlates.length!==1 || workPlate.parts.length!==1 || part.sourceModel || part.geometry.edits?.length ||
             geometry?.edits?.length || !geometry || !rotation || Object.keys(painted).length) return;
         if (!["x","y","z"].every(k=>now[k]===0 && now["s"+k]===100 && angles[k]===0 &&
-            Math.abs(geometry[k])<=1000 && Math.abs(geometry["s"+k])>=1 && Math.abs(geometry["s"+k])<=1000 &&
+            Math.abs(geometry[k])<=1000 && validScale(geometry["s"+k]) &&
             Math.abs(rotation[k])<=180)) return;
         setGeometryFields(geometry,rotation);
         applySlicePreviewRotation();
@@ -5666,7 +5699,15 @@
       for (const k of "XYZ") plateEl("geoS"+k).value="100";
       applySlicePreviewRotation();
       invalidatePlacement();
+      state.slicePreview?.stage?.fit("plate");
     };
+    for (const axis of "XYZ") {
+      const field=plateEl("scaleMm"+axis);
+      field.onchange=()=>setPrintDimension(field);
+      field.onkeydown=e=>{
+        if (e.key==="Enter") { e.preventDefault(); field.blur(); }
+      };
+    }
     plateEl("sliceGeometry").oninput = e => {
       if (!e.target.matches("input[id^=geo]") || !Number.isFinite(e.target.valueAsNumber)) return;
       if (plateEl("geoLock").checked && e.target.id.startsWith("geoS"))
@@ -5689,6 +5730,7 @@
         for (const axis of "XYZ") plateEl("geoS"+axis).value = value;
       }
       if (Object.values(geometrySettings()).every(Number.isFinite)) applySlicePreviewRotation();
+      if (e.target.id.startsWith("geoS")) state.slicePreview?.stage?.fit("model");
     };
     paintUi=window.bindSlicePaint({
       canvas:els.slicePreviewCanvas,active:()=>state.sliceActiveTool==="paint" && painting(),
@@ -10529,6 +10571,7 @@
     };
     preview.stage = window.createSliceStage({
       preview, read:readPartGeometry, dispose:disposeSlicePreviewObject, render:renderSlicePreview,
+      validScale, measure:showScaleMeasurements,
       project:()=>({plates:workPlates,active:workPlate,tool:state.sliceActiveTool,
         editable:canChangePlate() && !canvas.hasAttribute("aria-busy")}),
       choose:chooseWorkModel, changePlate:selectWorkPlate, fields:setGeometryFields, changed:invalidatePlacement,
@@ -10582,7 +10625,7 @@
       view:"Træk for at dreje kameraet · Rul for at zoome",
       move:"Træk modellen i XY, eller vælg en akse",
       rotate:"Træk i en ring, eller indtast en vinkel",
-      scale:"Skalér i procent · Kæden låser proportionerne",
+      scale:"Indtast et slutmål i mm, når proportionerne er låst",
       mirror:"Spejl om en eller flere akser",
       paint:"Tryk for at male · F1 gendanner grundfarven"
     };

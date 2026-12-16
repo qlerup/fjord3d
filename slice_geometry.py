@@ -22,6 +22,10 @@ MAX_STL_BYTES = 768 * 1024**2
 MAX_MODEL_BYTES = 192 * 1024**2
 MAX_PLATES = 144
 MAX_MODELS = 256
+# Percentages are a unit conversion, not print dimensions. Allow six
+# orders of magnitude either way while keeping the transform invertible.
+MIN_SCALE = 0.0001
+MAX_SCALE = 100_000_000
 
 
 def transform(raw):
@@ -31,8 +35,9 @@ def transform(raw):
     for key in ("x", "y", "z", "sx", "sy", "sz"):
         scale = key.startswith("s")
         value = raw.get(key, 100 if scale else 0)
-        if type(value) not in (int, float) or not -1000 <= value <= 1000 or (scale and abs(value) < 1):
-            raise ValueError("Skalering skal være 1–1000 % og position højst ±1000 mm.")
+        lower, upper = (MIN_SCALE, MAX_SCALE) if scale else (0, 1000)
+        if type(value) not in (int, float) or not lower <= abs(value) <= upper:
+            raise ValueError("Kontrollér skalaen i procent." if scale else "Positionen må højst være ±1000 mm.")
         result[key] = value
     edits = raw.get("edits", [])
     if not isinstance(edits, list) or len(edits) > 1024:
@@ -42,10 +47,10 @@ def transform(raw):
         index = edit.get("part") if isinstance(edit, dict) else None
         matrix = edit.get("matrix") if isinstance(edit, dict) else None
         if (type(index) is not int or index < 0 or index in seen or not isinstance(matrix, list)
-                or len(matrix) != 12 or any(type(x) not in (int, float) or not -10000 <= x <= 10000 for x in matrix)):
+                or len(matrix) != 12 or any(type(x) not in (int, float) or not abs(x) <= MAX_SCALE / 100 for x in matrix)):
             raise ValueError("Ugyldig del eller transformation i 3MF-projektet.")
         values = np.linalg.svd(np.array(matrix).reshape(3, 4)[:, :3], compute_uv=False)
-        if values[-1] < .0001 or values[0] > 100:
+        if values[-1] < MIN_SCALE / 100 or values[0] > MAX_SCALE / 100:
             raise ValueError("Ugyldig skalering af en 3MF-del.")
         result.setdefault("edits", []).append({"part": index, "matrix": matrix})
         seen.add(index)

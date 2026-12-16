@@ -1023,16 +1023,53 @@ def check_partition(page):
     expect(page.locator("#splitStatus")).to_contain_text("under 15 mm")
     expect(page.locator("#splitApply")).to_be_disabled()
     page.click("#sliceToolScaleBtn")
-    page.fill("#geoSX","200")
+    expect(page.locator("#scaleMmZ")).to_have_value("8")
+    page.fill("#scaleMmZ","1750")
+    page.press("#scaleMmZ","Enter")
+    expect(page.locator("#geoSX")).to_have_value("21875")
+    expect(page.locator("#scaleMmY")).to_have_value("3937.5")
+    page.fill("#geoSX","0.5")
+    page.press("#geoSX","Tab")
+    expect(page.locator("#scaleMmZ")).to_have_value("0.04")
+    page.fill("#geoSX","12500")
+    page.press("#geoSX","Tab")
+    expect(page.locator("#scaleMmZ")).to_have_value("1000")
+    page.uncheck("#geoLock")
+    expect(page.locator("#scaleMmZ")).to_be_disabled()
+    page.check("#geoLock")
+    page.fill("#scaleMmZ","16")
+    page.press("#scaleMmZ","Enter")
     expect(page.locator("#geoSZ")).to_have_value("200")
+    previews = []
+
+    def observe(request):
+        if request.method == "POST" and request.url.endswith("/cut") and request.post_data_json["action"] == "preview":
+            previews.append(request.post_data_json["mode"])
+
+    page.on("request",observe)
     page.click("#sliceToolSplitBtn")
     expect(page.locator("#splitMin")).to_be_visible()
+    expect(page.locator("#splitPlugs")).to_be_checked()
+    expect(page.locator("#splitCard")).not_to_contain_text("Faste tapper")
+    expect(page.locator("#splitAnalyze")).to_be_enabled()
+    page.clock.fast_forward(750)
+    assert not previews
     page.fill("#splitX","12")
     expect(page.locator("#splitStatus")).to_contain_text("15 og 2000")
+    expect(page.locator("#splitAnalyze")).to_be_disabled()
     expect(page.locator("#splitApply")).to_be_disabled()
     page.fill("#splitX","24")
     page.fill("#splitY","24")
+    page.clock.fast_forward(750)
+    expect(page.locator("#splitAnalyze")).to_be_enabled()
+    expect(page.locator("#splitApply")).to_be_hidden()
+    assert not previews
+    page.click("#splitAnalyze")
     expect(page.locator("#splitStatus")).to_have_text("4 dele · 1 plade",timeout=25000)
+    assert previews == ["dowel"]
+    expect(page.locator("#splitAnalyze")).to_be_hidden()
+    expect(page.locator("#splitStats")).to_contain_text("løse plugs")
+    expect(page.locator("#splitStats")).not_to_contain_text("faste tapper")
     expect(page.locator("#splitEngrave")).to_be_checked()
     expect(page.locator("#splitGuide")).to_be_checked()
     page.click("#splitSteps summary")
@@ -1054,10 +1091,30 @@ def check_partition(page):
     }""")
     page.mouse.move(*point)
     expect(page.locator("#splitHint")).to_contain_text("Plade 1")
+    page.uncheck("#splitPlugs")
+    expect(page.locator("#splitVisibility")).to_be_hidden()
     page.click("#splitConnectors summary")
+    expect(page.locator("#splitWall")).to_be_visible()
+    expect(page.locator("#splitClearance")).to_be_hidden()
     page.fill("#splitWall","10")
     expect(page.locator("#splitApply")).to_be_disabled()
+    page.clock.fast_forward(750)
+    assert previews == ["dowel"]
+    page.click("#splitAnalyze")
+    expect(page.locator("#splitStatus")).to_contain_text("læsbare samlenumre",timeout=25000)
+    expect(page.locator("#splitApply")).to_be_disabled()
+    expect(page.locator("#splitWarning")).to_be_hidden()
+    page.uncheck("#splitEngrave")
+    expect(page.locator("#splitConnectors")).to_be_hidden()
+    page.click("#splitAnalyze")
+    expect(page.locator("#splitApply")).to_be_enabled(timeout=25000)
+    expect(page.locator("#splitStats")).to_be_empty()
+    page.check("#splitPlugs")
+    expect(page.locator("#splitVisibility")).to_be_visible()
+    expect(page.locator("#splitClearance")).to_be_visible()
+    page.click("#splitAnalyze")
     expect(page.locator("#splitWarning")).to_be_visible(timeout=25000)
+    expect(page.locator("#splitMissing")).to_contain_text("løse plugs")
     page.set_viewport_size(dict(width=390, height=844))
     # Expanded settings and the warning must scroll above the action bar.
     page.click("#splitMissing")
@@ -1070,8 +1127,12 @@ def check_partition(page):
     expect(page.locator("#splitApply")).to_be_enabled()
     page.set_viewport_size(dict(width=1420,height=950))
     page.fill("#splitWall","1")
+    page.check("#splitEngrave")
+    page.click("#splitAnalyze")
     expect(page.locator("#splitStats")).to_contain_text("løse plugs",timeout=25000)
     expect(page.locator("#splitAccept")).not_to_be_checked()
+    assert previews == ["dowel","none","none","dowel","dowel"]
+    page.remove_listener("request",observe)
     with page.expect_response(lambda r:r.url.endswith("/cut")) as output:
         page.click("#splitApply")
     assert output.value.ok,output.value.text()
@@ -1081,16 +1142,20 @@ def check_partition(page):
     published = page.request.get(job_url).json()
     assert published["state"] == "ready"
     plan = published["plan"]
-    assert plan["count"] == 4 and len(plan["packs"]) == 1
+    assert plan["mode"] == "dowel" and all(j["loose"] for j in plan["joints"])
+    assert plan["count"] == 4 and len(plan["packs"]) == 2
+    assert sum(pack["qty"] for pack in plan["packs"]) == len(plan["joints"])
     assert min(min(s) for s in plan["sizes"][:4]) >= 15
     assert len(plan["assembly"]["steps"]) == 3
+    assert plan["assembly"]["engraved"] and all(pair["label"] for pair in plan["assembly"]["pairs"])
     assert published["guide"]["ext"] == ".pdf"
     with page.expect_download() as downloaded:
         page.click("#assemblyDownload")
     assert downloaded.value.path().read_bytes().startswith(b"%PDF-")
     assert output.value.request.post_data_json["signature"] == plan["signature"]
-    expect(page.locator("#plateTree .tree-part")).to_have_count(5)
+    expect(page.locator("#plateTree .tree-part")).to_have_count(6)
     expect(page.locator("#plateTree")).to_contain_text("Plugs 001")
+    expect(page.locator("#plateTree")).to_contain_text("Plugs 002")
     page.wait_for_selector(ready)
     assert page.request.get(urljoin(page.url,"/api/files/1/download")).body() == original
     print("Ghost, wall check, auto-plug, adaptive split and STL output OK")

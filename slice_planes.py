@@ -76,14 +76,12 @@ def coordinates(axes):
     return UNIT[:, [u, v, axis]]
 
 
-def pin_range(center, radius, depth, loose, pin_normal, plane_normal):
-    """Support interval of a cylinder along a given plane normal."""
+def pin_range(center, radius, depth, pin_normal, plane_normal):
+    """Support interval of a loose dowel centred on the mating plane."""
     projection = center @ plane_normal
     dot = float(pin_normal @ plane_normal)
-    reach = radius * np.sqrt(max(0.0, 1 - dot * dot))
-    start = -depth * dot if loose else 0
-    end = depth * dot
-    return projection + min(start, end) - reach, projection + max(start, end) + reach
+    reach = depth * abs(dot) + radius * np.sqrt(max(0.0, 1 - dot * dot))
+    return projection - reach, projection + reach
 
 
 def transform_box(matrix, lo, hi):

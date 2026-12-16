@@ -11,6 +11,7 @@ from slice_planes import Incline, frame, normal
 
 EPS = 1e-5
 MIN_PART = 15.0
+GRID_SLACK = 1.5
 MINIMUM_ERROR = (
     "Der blev ikke fundet en opdeling med mindst 15 mm på alle tre akser. "
     "Øg de maksimale mål, eller rotér modellen."
@@ -18,7 +19,7 @@ MINIMUM_ERROR = (
 
 
 def undersized(span):
-    """Measure model material in print coordinates, before adding any pins."""
+    """Measure the model material in print coordinates, excluding separate plugs."""
     return min(span) < MIN_PART - EPS
 
 
@@ -72,7 +73,20 @@ class Cut:
         return self.axis, min(max(self.level, lo), hi) if lo <= hi else self.level
 
 
-def proxy_mesh(stream, volume, limit):
+def shell_mesh(shells):
+    """Reindex separate boundaries without a Boolean union or a float32 round trip."""
+    if len(shells) == 1:
+        return shells[0]
+    points, faces, offset = [], [], 0
+    for shell in shells:
+        mesh = shell.to_mesh64()
+        points.append(mesh.vert_properties[:, :3])
+        faces.append(mesh.tri_verts + offset)
+        offset += len(points[-1])
+    return md.Manifold(md.Mesh64(np.vstack(points), np.vstack(faces)))
+
+
+def proxy_mesh(stream, volume, limit, *, detailed=False):
     """Cluster adjacent vertices, discarding only collapsed analysis faces.
 
     Retain representative coordinates rather than grid cell centres. This
@@ -80,7 +94,14 @@ def proxy_mesh(stream, volume, limit):
     and temporary memory independently of the size of the original STL.
     """
     span = stream.high - stream.low
-    pitch = max(span.max() / 125, min(limit) / 35)
+    if detailed:
+        # A slow second look only for difficult lettering. Retain the
+        # finer silhouette at narrow contacts, within one leaf's budget.
+        pitch = max(span.max() / 340, min(limit) / 55)
+        capacity = 460_000
+    else:
+        pitch = max(span.max() / 125, min(limit) / 35)
+        capacity = 160_000
     scale = np.ceil(span / pitch).astype(int) + 1
     packed, points = [], []
     total = 0
@@ -90,7 +111,7 @@ def proxy_mesh(stream, volume, limit):
         a, b, c = ids.T
         mask = (a != b) & (b != c) & (a != c)
         total += mask.sum()
-        if total > 160000:
+        if total > capacity:
             return None
         packed.append(ids[mask])
         points.append(block[mask])
@@ -101,9 +122,10 @@ def proxy_mesh(stream, volume, limit):
     v = np.stack([np.bincount(idx, weights=k) for k in pts.T]) / np.bincount(idx)
     mesh = md.Mesh64(np.ascontiguousarray(v.T), idx.reshape(-1, 3).astype("u8"))
     body = md.Manifold(mesh)
+    del mesh, packed, points, pts, idx, v
     if body.status() != md.Error.NoError or body.is_empty():
         return None
-    body = body.simplify(pitch * 0.23)
+    body = body.simplify(min(0.12, pitch * 0.23) if detailed else pitch * 0.23)
     if body.status() != md.Error.NoError or abs(body.volume() - volume) > volume * 0.08:
         return None
     shells = body.decompose()
@@ -111,7 +133,12 @@ def proxy_mesh(stream, volume, limit):
         kept = [p for p in shells if abs(p.volume()) > pitch**3 * 0.2]
         if not kept or len(kept) > 40:
             return None
-        body = md.Manifold.compose(kept) if len(kept) > 1 else kept[0]
+        # Unioning the shells fills enclosed cavities. Keep their signed
+        # boundaries so a thin skin cannot look safe for an engraving.
+        if len(kept) != len(shells):
+            body = shell_mesh(kept)
+            if body.status() != md.Error.NoError or body.is_empty():
+                return None
     low, high = bounds(body)
     if np.max(np.abs(np.stack((low - stream.low, high - stream.high)))) > pitch * 1.75:
         return None
@@ -156,11 +183,11 @@ def _seam(section, span):
     return cost + 0.4 * area / np.prod(span) + 0.9 * rim.length / (2 * sum(span))
 
 
-def shared_levels(low, high, limit, counts, primary, *, align_ends=False):
+def shared_levels(low, high, limit, counts, primary, *, align_ends=False, flush=None):
     """Reference planes for adjacent branches of a large assembly.
 
-    Leave enough depth for a short integral pin. Try sharing the remainder
-    between two layers at one end instead of evenly across the whole run.
+    Allow some slack for adjusting seams on the full-resolution mesh.
+    Share the remainder between two layers at one end of the run.
     This lets several neighbouring rows meet at a common seam even if one
     projection just misses the uniform spacing.
     """
@@ -168,7 +195,7 @@ def shared_levels(low, high, limit, counts, primary, *, align_ends=False):
     for k, n in enumerate(counts):
         if n <= 2 or (k != primary and not align_ends):
             continue
-        pitch = limit[k] - min(1.5, limit[k] - (high[k] - low[k]) / n)
+        pitch = limit[k] if k == flush else max(limit[k] - GRID_SLACK, (high[k] - low[k]) / n)
         first = (high[k] - low[k] - (n - 2) * pitch) / 2
         if first >= MIN_PART:
             offsets = np.r_[first, 2 * first + np.arange(n - 2) * pitch]
