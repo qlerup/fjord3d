@@ -466,8 +466,11 @@ window.createSliceStage = function ({
     const isolate = ["cut","split","paint"].includes(tool);
     p.bedMesh.visible = !isolate && !p.plateGroup;
     if (p.plateGroup) p.plateGroup.visible = !isolate;
-    for (const {group} of models.values()) {
+    for (const {group,mesh} of models.values()) {
       if (group) group.visible = !isolate || group===p.modelGroup;
+      // Imported 3MF objects on one plate share a non-indexed mesh.
+      const ranges=tool==="paint" && group===p.modelGroup ? sub?.ranges : null;
+      if (mesh && (ranges || mesh.geometry.drawRange.count!==Infinity)) window.slicePaint.isolate(mesh,ranges);
     }
     for (const [plate,mat] of mats) {
       mat.node.visible = !isolate;

@@ -116,7 +116,23 @@ window.slicePaint = (() => {
     return links;
   }
 
-  function region(T,mesh,structure,paint,start,{mode,angle,protect}) {
+  // project_mesh emits each object's volumes consecutively, in face order.
+  // Keep the original indices for picking, saved paint and 3MF export.
+  function span(ranges) {
+    if (!ranges?.length) return [0,Infinity];
+    const [,last,count]=ranges[ranges.length-1];
+    return [ranges[0][1],last+count];
+  }
+  function isolate(mesh,ranges) {
+    const [first,end]=span(ranges);
+    const start=first*3, count=(end-first)*3;
+    const {drawRange}=mesh.geometry;
+    if (drawRange.start===start && drawRange.count===count) return;
+    mesh.geometry.setDrawRange(start,count);
+    overlays.get(mesh)?.sync();
+  }
+
+  function region(T,mesh,structure,paint,start,{mode,angle,protect},firstFace,end) {
     const {position,normal}=mesh.geometry.attributes;
     const links=topology(position,structure);
     const seed=paint[start] || 1, useColor=mode==="fill" || (mode==="smart" && protect);
@@ -138,7 +154,7 @@ window.slicePaint = (() => {
         const edge=links[k];
         if (edge<0) continue;
         const other=Math.floor(edge/3);
-        if (seen[other] || (useColor && (paint[other] || 1)!==seed)) continue;
+        if (other<firstFace || other>=end || seen[other] || (useColor && (paint[other] || 1)!==seed)) continue;
         if (mode==="plane" && first.dot(read(m,other))<.9999) continue;
         if (mode==="smart" && n.dot(read(m,other))<threshold) continue;
         seen[other]=1;
@@ -148,7 +164,7 @@ window.slicePaint = (() => {
     return queue.subarray(0,length);
   }
 
-  function dab(T, mesh, point, direction, values, {mode,radius,choice}) {
+  function dab(T, mesh, point, direction, values, {mode,radius,choice}, first, end) {
     const height=mode==="height", limit=radius*radius;
     const {position,normal}=mesh.geometry.attributes;
     const normals=new T.Matrix3().getNormalMatrix(mesh.matrixWorld);
@@ -178,7 +194,7 @@ window.slicePaint = (() => {
       return {node,children};
     }
     const a=new T.Vector3(),b=new T.Vector3(),c=new T.Vector3();
-    for (let i=0;i<position.count;i+=3) {
+    for (let i=first*3;i<end*3;i+=3) {
       const old=values[i/3] || 1;
       if (old===choice) continue;
       if (mode==="brush" && near.fromBufferAttribute(normal,i).applyMatrix3(normals).dot(direction)>=0) continue;
@@ -199,17 +215,17 @@ window.slicePaint = (() => {
 
   function apply(T, mesh, part, values, ray, settings, ranges) {
     const {choice,mode}=settings;
+    const [first,limit]=span(ranges), end=Math.min(limit,mesh.geometry.attributes.position.count/3);
     let changes, faces;
     if (mode==="selection") {
-      const all=ranges || [[0,0,mesh.geometry.attributes.position.count/3]];
-      faces=(function*(){for (const [,start,count] of all) for (let i=start;i<start+count;i++) yield i;})();
+      faces=(function*(){for (let i=first;i<end;i++) yield i;})();
     } else {
       const hit=ray.intersectObject(mesh,false)[0];
-      if (!hit) return false;
+      if (!hit || hit.faceIndex<first || hit.faceIndex>=end) return false;
       if (["brush","sphere","height"].includes(mode))
-        changes=dab(T,mesh,hit.point,ray.ray.direction,values,settings);
+        changes=dab(T,mesh,hit.point,ray.ray.direction,values,settings,first,end);
       else if (mode==="face") faces=[hit.faceIndex];
-      else faces=region(T,mesh,part.structure,values,hit.faceIndex,settings);
+      else faces=region(T,mesh,part.structure,values,hit.faceIndex,settings,first,end);
     }
     const keys=Object.keys(values);
     let total=keys.length, detail=0;
@@ -239,7 +255,7 @@ window.slicePaint = (() => {
   function display(T,mesh,values,colors) {
     const {geometry,material}=mesh;
     const pos=geometry.attributes.position;
-    const current=overlays.get(mesh);
+    const current=overlays.get(mesh)?.surface;
     if (current) {
       mesh.remove(current);
       current.geometry.dispose();
@@ -281,10 +297,14 @@ window.slicePaint = (() => {
       }
     }
     const v=i=>new T.Vector3().fromBufferAttribute(pos,i);
+    const offsets=new Uint32Array(details.length+1);
+    let index=0;
     for (const i of details) {
+      offsets[index++]=at/3;
       const tree=unpack(values[i/3]);
       write(v(i),v(i+1),v(i+2),mesh.userData.mirrored?.[i/3] ? reflect(tree) : tree);
     }
+    offsets[index]=at/3;
     const detail=new T.BufferGeometry();
     detail.setAttribute("position",new T.BufferAttribute(vertices,3));
     detail.setAttribute("color",new T.BufferAttribute(rgb,3));
@@ -292,9 +312,25 @@ window.slicePaint = (() => {
     const surface=new T.Mesh(detail,material.clone());
     Object.assign(surface.material,{polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
     mesh.add(surface);
-    overlays.set(mesh,surface);
+    // Each original triangle can expand to a different number of vertices.
+    // Map both ends of the visible interval to the detailed surface.
+    function offset(vertex) {
+      let low=0,high=details.length;
+      while (low<high) {
+        const mid=(low+high)>>>1;
+        if (details[mid]<vertex) low=mid+1;
+        else high=mid;
+      }
+      return offsets[low];
+    }
+    function sync() {
+      const {start,count}=geometry.drawRange, from=offset(start);
+      detail.setDrawRange(from,offset(start+count)-from);
+    }
+    overlays.set(mesh,{surface,sync});
+    sync();
   }
-  return {apply,display,plan,remap};
+  return {apply,display,isolate,span,plan,remap};
 })();
 
 window.bindSlicePaint = function ({canvas,active,open,close,limit,add,change,setColor,undo,redo,clear,ready}) {

@@ -5051,7 +5051,8 @@
     if (workPlate?.focus) Object.assign(workPlate.focus,{paint:painted, history:paintHistory, redo:paintForward});
   }
   function paintCount() {
-    const n=Object.keys(painted).length;
+    const [first,end]=window.slicePaint.span(state.slicePreview?.stage?.ranges);
+    const n=Object.keys(painted).reduce((n,i)=>n+Number(i>=first && i<end),0);
     plateEl("paintClear").disabled=!n;
     plateEl("paintCount").textContent=n+(n===1?" malet trekant":" malede trekanter");
   }
@@ -5106,6 +5107,20 @@
   function enterPaint() {
     if (!canChangePlate() || !workPlate?.focus) return;
     if (plateEl("useObjects").checked && !confirm("Slå objektfordeling fra og mal på den valgte model?")) return;
+    const stage=state.slicePreview?.stage, part=workPlate.focus;
+    if (stage && !stage.fragment && part.structure?.length>1) {
+      snapshotPlate();
+      stage.selectFragment("object-0");
+      updateWorkTree();
+    }
+    // Undo snapshots include the entire file. Never undo edits on a hidden sibling.
+    const scope=stage?.fragment || null;
+    if ((part.paintScope || null)!==scope) {
+      part.paintScope=scope;
+      paintHistory=[];
+      paintForward=[];
+      savePainting();
+    }
     plateEl("useObjects").checked=false;
     plateEl("plateMode").value="paint";
     setSliceToolMode("paint");
@@ -5781,7 +5796,7 @@
       ready:()=>canChangePlate() && !els.slicePreviewCanvas.hasAttribute("aria-busy") &&
         !els.sliceModal.classList.contains("hidden") && !document.querySelector("dialog[open]"),
       open:enterPaint, close:()=>setSliceToolMode("view"), limit:plateLimit, add:addPlateFilament,
-      change:paintChange,clear:()=>{if (Object.keys(painted).length) replacePaint({});},
+      change:paintChange,clear:()=>paintChange(null,true,{mode:"selection",choice:1}),
       setColor(index,color) {
         const input=index ? plateEl("plateRows").querySelectorAll('input[type="color"]')[index-1]
           : plateEl("plateFirstColor").querySelector("input");

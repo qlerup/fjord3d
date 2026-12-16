@@ -145,6 +145,14 @@ class FakeMakerWorld:
             assert not req.get_header("Authorization")
             sample = source.parent.parent / "browser-model.3mf"
             slice_geometry.painted_project(trimesh.creation.box(extents=[16,12,4]), {}, 1, sample)
+            # Two instances of the same mesh on a single MakerWorld plate.
+            with zipfile.ZipFile(sample) as z:
+                entries={name:z.read(name) for name in z.namelist()}
+            entries["3D/3dmodel.model"]=entries["3D/3dmodel.model"].replace(
+                b'</build>',b'<item objectid="1" transform="1 0 0 0 1 0 0 0 1 30 0 0"/></build>')
+            with zipfile.ZipFile(sample,"w") as z:
+                for name,content in entries.items():
+                    z.writestr(name,content)
             body = sample.read_bytes()
         else:
             raise AssertionError("Unexpected provider endpoint")
@@ -334,6 +342,42 @@ def check_library_previews(page):
 
 
 def check_makerworld(page):
+    probe_stage(page)
+    # Aligned surfaces. The hidden one is both nearer the ray and within
+    # the brush radius, and both have existing subdivided paint.
+    page.evaluate("""async () => {
+        const T=await import("/static/vendor/three/build/three.module.min.js");
+        const geometry=new T.BufferGeometry(), api=window.slicePaint;
+        const positions=[1,0].flatMap(z=>[-1,-1,z, 1,-1,z, 0,1,z]);
+        geometry.setAttribute("position",new T.Float32BufferAttribute(positions,3));
+        geometry.computeVertexNormals();
+        const mesh=new T.Mesh(geometry), part={structure:[{ranges:[[0,0,1],[1,1,1]]}]};
+        const ranges=[[1,1,1]], colors=["#ffffff","#000000","#aedc99"];
+        const ray=new T.Raycaster(new T.Vector3(0,0,5),new T.Vector3(0,0,-1));
+        const paint={0:"48483",1:"84843"};
+        api.display(T,mesh,paint,colors);
+        api.isolate(mesh,ranges);
+        function check() {
+            const {start,count}=mesh.children[0].geometry.drawRange;
+            const hits=ray.intersectObject(mesh,false);
+            if (start!==12 || count!==12 || hits.length!==1 || hits[0].faceIndex!==1)
+                throw Error("Hidden 3MF object remained visible or pickable");
+        }
+        check();
+        api.display(T,mesh,paint,colors);
+        check();
+        for (const mode of ["height","sphere","brush","selection","face","plane","smart","fill"]) {
+            const values={0:2};
+            api.apply(T,mesh,part,values,ray,{choice:3,radius:20,angle:180,mode},ranges);
+            if (values[0]!==2 || values[1]!==3) throw Error(mode+" changed the wrong object");
+        }
+        api.isolate(mesh,null);
+        if (ray.intersectObject(mesh,false).length!==2 || mesh.children[0].geometry.drawRange.count!==24)
+            throw Error("3MF detailed paint was not restored");
+        api.display(T,mesh,null,colors);
+        geometry.dispose();
+        mesh.material.dispose();
+    }""")
     page.set_viewport_size(dict(width=390, height=844))
     if page.is_visible("#mapperAddLinkBtn"):
         page.click("#mapperAddLinkBtn")
@@ -363,7 +407,31 @@ def check_makerworld(page):
     expect(page.locator("#sliceModalFileName")).to_have_text("Testklods - 22.3mf")
     page.wait_for_selector("#sliceModalStartBtn:enabled")
     page.wait_for_selector("#slicePreviewCanvas:not([aria-busy])")
-    print("Mobile MakerWorld profile, verification, import and open in Studio workspace OK")
+    if page.is_visible("#lanLater"):
+        page.click("#lanLater")
+    expect(page.locator("#plateTree .tree-native")).to_have_count(2)
+    page.click("#sliceToolPaintBtn")
+    assert paint_range(page)==[0,36]
+    if page.is_disabled("#paintSelection"):
+        page.click("#paintAdd")
+    page.click("#paintSelection")
+    expect(page.locator("#paintCount")).to_have_text("12 malede trekanter")
+    page.click("#paintFinish")
+    assert paint_range(page)==[0,72]
+    page.locator("#plateTree .tree-native").last.evaluate("e=>e.click()")
+    page.click("#sliceToolPaintBtn")
+    assert paint_range(page)==[36,36]
+    expect(page.locator("#paintCount")).to_have_text("0 malede trekanter")
+    expect(page.locator("#paintBack")).to_be_disabled()
+    page.click("#paintSelection")
+    page.click("#paintClear")
+    expect(page.locator("#paintCount")).to_have_text("0 malede trekanter")
+    page.click("#paintFinish")
+    page.locator("#plateTree .tree-native").first.evaluate("e=>e.click()")
+    page.click("#sliceToolPaintBtn")
+    expect(page.locator("#paintCount")).to_have_text("12 malede trekanter")
+    page.click("#paintFinish")
+    print("Mobile MakerWorld profile, verification, import and isolated paint on one plate OK")
 
 
 def check_model_viewer(page):
@@ -816,8 +884,7 @@ def check_ring(page):
     print("Ring sliced, dense bottom and top, round hole, infill, side view and zoom OK",flush=True)
 
 
-def check_stage(page, touch=False, run_slice=True):
-    """Hit-test the actual WebGL triangles and exercise the browser's input path."""
+def probe_stage(page):
     page.evaluate("""() => {
         if (window.stageProbe) return;
         const build=window.createSliceStage;
@@ -826,6 +893,18 @@ def check_stage(page, touch=False, run_slice=True):
             return build(options);
         };
     }""")
+
+
+def paint_range(page):
+    return page.evaluate("""() => {
+        const mesh=stageProbe.modelGroup.children[0], {start,count}=mesh.geometry.drawRange;
+        return [start, Math.min(count,mesh.geometry.attributes.position.count)];
+    }""")
+
+
+def check_stage(page, touch=False, run_slice=True):
+    """Hit-test the actual WebGL triangles and exercise the browser's input path."""
+    probe_stage(page)
     page.click('.quick-slice[data-file-id="3"]')
     if page.is_visible("#lanLater"):
         page.click("#lanLater")
@@ -1000,6 +1079,11 @@ def check_stage(page, touch=False, run_slice=True):
     if cdp:
         cdp.send("Emulation.setTouchEmulationEnabled",{"enabled":False})
         cdp.detach()
+    page.click("#sliceToolPaintBtn")
+    assert paint_range(page)==([0,36] if run_slice else [36,36])
+    assert visible_meshes()==[1,True,False]
+    page.click("#paintFinish")
+    assert paint_range(page)==[0,72]
     if run_slice:
         with page.expect_response(lambda r:r.url.endswith("/slice")) as req:
             slice_plate(page)
