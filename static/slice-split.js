@@ -1,7 +1,7 @@
 /* Show only cuts returned by the solver. An invalid or pending request
    must never be confused with a printable arrangement. */
 "use strict";
-window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,problem,divide,splitContext,refresh}) => {
+window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,open,selected,input,problem,divide,splitContext,refresh}) => {
   const $=id=>document.getElementById(id);
   const card=$("splitCard"), canvas=$("slicePreviewCanvas");
   const fields=["splitX","splitY","splitZ"].map($);
@@ -10,7 +10,7 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
   const dimensions=size=>size.map(format).join(" × ")+" mm";
   let view,mesh,original,box,context,texture,uniforms,connectors,plan;
   let marked=-1, hoverFrame=0, down, stepIndex=0;
-  let revision=0, timer, queued, reading=false, pending=false;
+  let revision=0, timer, job, pending=false;
 
   function surface() {
     const {THREE:T}=view;
@@ -191,7 +191,8 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
     $("splitStats").textContent=detail;
   }
   function updateApply() {
-    apply.disabled=pending || !plan || plan.count<2 || (!!plan.missing.length && !$("splitAccept").checked);
+    apply.disabled=pending || !plan || plan.count<2 || (!!plan.missing.length && !$("splitAccept").checked) ||
+      (!!plan.islands?.length && !$("splitSurfaceAccept").checked);
   }
   function display(result) {
     plan=result;
@@ -199,11 +200,13 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
     const assembly=plan.assembly;
     $("splitSteps").hidden=!assembly.steps.length;
     $("splitStepCount").textContent=assembly.steps.length+" trin · "+assembly.pairs.length+" fladepar";
-    const messages=[];
-    if (assembly.groups.length>1) messages.push("Originalen består af adskilte dele. Saml hver gruppe for sig.");
-    if (assembly.unmarked.length) messages.push("* Ingen plads til indgravering på "+assembly.unmarked.join(", ")+".");
-    $("splitNoLabel").hidden=!messages.length;
-    $("splitNoLabel").textContent=messages.join(" ");
+    const count=assembly.unmarked.length;
+    $("splitSeparate").hidden=assembly.groups.length<=1;
+    $("splitUnmarked").hidden=!count;
+    $("splitUnmarked").open=count>0 && count<=4;
+    $("splitUnmarkedCount").textContent="Ingen plads til indgravering · "+count+" fladepar";
+    $("splitUnmarkedList").textContent="* "+assembly.unmarked.join(", ");
+    $("splitNoLabel").hidden=!count && $("splitSeparate").hidden;
     result.nodes.forEach((row,i)=>{
       texture.image.data.set(row.slice(0,4),4*i);
       if (row[0]===3) uniforms.splitGap.value.fromArray(row,4);
@@ -226,46 +229,88 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
         $("splitStats").append(span);
       }
     }
+    if (plan.islands?.length) {
+      $("splitSurface").hidden=false;
+      $("splitSurfaceText").textContent="Fortsæt med løse stykker i del "+plan.islands.join(", ")+". De skal placeres enkeltvis.";
+    }
     if (plan.missing.length) {
       $("splitWarning").hidden=false;
       $("splitMissing").textContent="For lidt plads til plugs · "+plan.missing.length+(plan.missing.length===1 ? " snitflade" : " snitflader");
       $("splitPairs").textContent=plan.missing.map(([a,b])=>a+" ↔ "+b).join(" · ");
     }
+    if ((plan.missing.length || plan.islands?.length) && document.activeElement?.type!=="number") {
+      const scroller=$("splitScroll");
+      scroller.scrollTop=scroller.scrollHeight;
+    }
     updateApply();
   }
-  const send=body=>api("/api/files/"+selected().file.id+"/cut",{method:"POST",body});
-  async function analyze() {
-    // At most one preview per editor in flight. Drop outdated responses,
-    // including ones from a different model or a previously closed panel.
-    if (reading || !queued || !view) return;
-    const {id,body}=queued;
-    queued=null;
-    reading=true;
+  function progress(data) {
+    $("splitJob").hidden=false;
+    const bar=$("splitProgress");
+    if (data.percent) bar.value=data.percent;
+    else bar.removeAttribute("value");
+    $("splitPercent").textContent=data.percent ? data.percent+" %" : "";
+    status(data.stage,data.peak_mb ? "Højeste RAM-forbrug · "+data.peak_mb+" MiB" : "",false,true);
+  }
+  async function send(body,id,saved=null) {
+    const part=selected(), running=body.action==="divide";
+    if (running) busy(true);
+    progress({stage:saved?"Henter opgave…":"Starter beregning…"});
+    const task=jobs.run(part,body,data=>{if (id===revision && view) progress(data);},saved);
+    job=task;
+    let result;
     try {
-      const result=await send({...body,action:"preview"});
-      if (view && revision===id) display(result.plan);
+      result=await task.done;
+      if (revision!==id || !view || part!==selected()) return;
+      jobs.forget(task);
+      if (!running) display(result.plan);
     } catch (error) {
       if (view && revision===id) {
         status(error.message,"",true);
+        plan=null;
+        $("splitSteps").hidden=$("splitNoLabel").hidden=true;
+        uniforms.splitGroups.value.set(-1,-1,-1,-1);
+        uniforms.splitReady.value=false;
+        clearConnectors();
+        render();
         $("splitRetry").hidden=false;
+        updateApply();
       }
     } finally {
-      reading=false;
-      if (queued) analyze();
+      if (job===task) {
+        job=null;
+        $("splitJob").hidden=true;
+        if (running) busy(false);
+      }
+    }
+    if (result && running && selected()===part && revision===id) {
+      // Never replace a different plate with a stale layout after a reconnect.
+      const now={...input(),...splitContext()};
+      if (["geometry","rotation","bed","occupied","otherModels","otherPlates","activePlate"].some(k=>JSON.stringify(now[k])!==JSON.stringify(body[k]))) {
+        status("Delene er gemt i mappen. Pladen er ændret, så layoutet er ikke indsat.");
+        return;
+      }
+      close();
+      divide(result);
     }
   }
+  $("splitStop").onclick=()=>jobs.stop(job);
   function params() {
     return {...input(),...context,size:fields.map(el=>el.valueAsNumber),mode:mode.value,
       engrave:$("splitEngrave").checked, guide:$("splitGuide").checked,
       wall:$("splitWall").valueAsNumber,clearance:$("splitClearance").valueAsNumber,extra:$("splitExtra").valueAsNumber};
   }
-  function change() {
+  function change(saved=null) {
     if (!view || pending) return;
     clearTimeout(timer);
     const id=++revision, body=params();
+    if (job) jobs.stop(job);
+    job=null;
+    $("splitJob").hidden=$("splitSurface").hidden=true;
+    $("splitSurfaceAccept").checked=false;
     unmark();
     $("splitTip").hidden=true;
-    plan=queued=null;
+    plan=null;
     $("splitSteps").open=false;
     $("splitSteps").hidden=$("splitNoLabel").hidden=true;
     uniforms.splitGroups.value.set(-1,-1,-1,-1);
@@ -294,14 +339,22 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
       return;
     }
     status("Analyserer modellen…","",false,true);
-    timer=setTimeout(()=>{queued={id,body}; analyze();},260);
+    if (saved?.id && (saved.body.action==="divide" ||
+        ["geometry","rotation","occupied","bed","otherModels","otherPlates","activePlate"].every(
+          k=>JSON.stringify(body[k])===JSON.stringify(saved.body[k])))) {
+      send(saved.body,id,saved);
+    } else {
+      if (saved?.id) jobs.stopPreview(selected(),saved);
+      timer=setTimeout(()=>send({...body,action:"preview"},id),360);
+    }
   }
   function close() {
     if (!view || pending) return;
     revision++;
     clearTimeout(timer);
     unmark();
-    queued=plan=down=null;
+    if (job) jobs.stop(job);
+    job=plan=down=null;
     clearConnectors();
     texture.dispose();
     mesh.material.dispose();
@@ -317,6 +370,8 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
     const active=p?.modelGroup?.children.find(n=>n.isMesh);
     if (!active || canvas.hasAttribute("aria-busy") || !selected()) return problem("Indlæs en model før snittet.");
     if ($("sliceModalStartBtn").disabled) return problem("Vent til slicing er færdig.");
+    const saved=jobs.remembered(selected(),"split");
+    if (saved) restoreTransform(saved.body);
     if (open("split")===false) return;
     view=p;
     mesh=active;
@@ -328,7 +383,17 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
     $("splitCollapse").textContent="Skjul felter";
     $("splitCollapse").setAttribute("aria-expanded","true");
     $("sliceModalStartBtn").disabled=true;
-    change();
+    if (saved?.body?.size) {
+      const o=saved.body;
+      fields.forEach((f,i)=>{f.value=o.size[i];});
+      mode.value=o.mode;
+      $("splitEngrave").checked=o.engrave;
+      $("splitGuide").checked=o.guide;
+      $("splitWall").value=o.wall;
+      $("splitClearance").value=o.clearance;
+      $("splitExtra").value=o.extra;
+    }
+    change(saved);
     if (!matchMedia("(pointer:coarse)").matches) {
       fields[0].focus({preventScroll:true});
       fields[0].select();
@@ -337,7 +402,7 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
   $("splitSettings").oninput=e=>{
     if (e.target===$("splitGuide")) return;
     if (e.target===$("splitShow")) return showConnectors();
-    if (e.target===$("splitAccept")) return updateApply();
+    if (e.target===$("splitAccept") || e.target===$("splitSurfaceAccept")) return updateApply();
     change();
   };
   $("splitCollapse").onclick=()=>{
@@ -354,30 +419,11 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
     $("sliceModal").classList.toggle("cut-pending",value);
     updateApply();
   }
-  apply.onclick=async()=>{
+  apply.onclick=()=>{
     if (!view || pending || !plan || apply.disabled) return;
-    const part=selected();
     unmark();
-    busy(true);
-    status("Opdeler model og fordeler dele…","",false,true);
-    let result;
-    try {
-      result=await send({...params(),action:"divide",signature:plan.signature,allowMissing:$("splitAccept").checked});
-    } catch (error) {
-      status(error.message,"",true);
-      plan=null;
-      $("splitSteps").hidden=$("splitNoLabel").hidden=true;
-      uniforms.splitGroups.value.set(-1,-1,-1,-1);
-      uniforms.splitReady.value=false;
-      clearConnectors();
-      render();
-      $("splitRetry").hidden=false;
-      $("splitRetry").scrollIntoView({block:"nearest"});
-    } finally {busy(false);}
-    if (result && selected()===part) {
-      close();
-      divide(result);
-    }
+    send({...params(),action:"divide",signature:plan.signature,allowMissing:$("splitAccept").checked,
+      acceptSurface:$("splitSurfaceAccept").checked},++revision);
   };
   return {start,close,get active(){return !!view;},get pending(){return pending;}};
 };

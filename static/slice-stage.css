@@ -80,7 +80,8 @@
 #stepMatches {display:flex; flex-wrap:wrap; gap:4px; max-height:76px; overflow:auto}
 #stepMatches span {background:#334254; color:#f3f6fa; border-radius:4px; padding:4px 7px; font-size:11px}
 #splitSteps p,#splitNoLabel {font-size:11px; margin:6px 0 0; color:#b9c9dd; line-height:1.45}
-#splitNoLabel {color:#ffd39e}
+#splitNoLabel,#splitUnmarked summary {color:#ffd39e}
+#splitUnmarked summary {font-size:12px}
 #assemblyDownload {display:flex; justify-content:center; gap:6px; margin-top:10px; text-decoration:none}
 #assemblyDownload[hidden] {display:none!important}
 #splitConnectors[open] .model-row {margin-top:8px; justify-content:start}
@@ -97,7 +98,7 @@
 #splitStats .loose::before {background:#75acff}
 #splitWarning {background:#513326; color:#ffddae; padding:8px; border-radius:6px; flex-wrap:wrap; justify-content:space-between}
 #splitWarning summary {color:#ffcd97}
-#splitPairs {max-height:62px; overflow:auto; margin-top:5px}
+#splitPairs,#splitUnmarkedList {max-height:62px; overflow:auto; margin-top:5px}
 #splitSummary[aria-busy=true] #splitStatus::before {content:""; display:inline-block; border:2px solid #657387; border-top-color:#ff986b;
   width:11px; height:11px; border-radius:50%; vertical-align:-2px; margin-right:7px; animation:split-check 1s linear infinite}
 @keyframes split-check {to {transform:rotate(360deg)}}
@@ -137,6 +138,13 @@
   #splitTip {display:none}
   #cutRange {flex-basis:100%}
   #sliceModal .model-tool .model-apply {padding-inline:10px}
+}
+/* Keep progress, cancellation and the final action in view when warnings
+   or assembly steps make the settings taller than the tool panel. */
+@container (height >= 580px) {
+  #sliceModal #splitCard:not(.minimized) {grid-template-rows:auto minmax(0,1fr)}
+  #splitScroll {min-height:0; align-self:stretch; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+    scroll-padding-block:6px; padding:2px}
 }
 @container (height < 420px) {
   #sliceModal .model-tool {max-height:43cqh}
@@ -255,3 +263,23 @@
   background-repeat:no-repeat; background-size:5px 5px;
   background-position:calc(100% - 13px) 55%, calc(100% - 8px) 55%;
 }
+
+#splitJob {display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:4px 10px}
+#splitJob small {grid-column:1/3; color:#bac9dc; line-height:1.35; font-size:11px}
+#splitJob #splitStop {grid-column:3; grid-row:1/3; pointer-events:auto; border:1px solid #536173; min-height:36px}
+#splitJob progress,#meshRepairProgress {width:100%; min-width:0; accent-color:var(--orange); height:10px}
+#splitSurface {white-space:normal; line-height:1.4; color:#ffddae; background:#513326; padding:8px; border-radius:6px}
+#splitSurface input {flex:none}
+.stage-inputs.stage-camera {flex-wrap:wrap; gap:3px}
+#meshRepairDialog {box-sizing:border-box; width:min(402px,calc(100vw - 28px)); border:1px solid #505e72;
+  background:#19212d; color:#f0f3f8; padding:20px; font-size:14px; border-radius:15px; box-shadow:0 12px 64px #0006}
+#meshRepairDialog::backdrop {background:#080e18ad}
+#meshRepairDialog h3 {margin:0 0 8px; font-size:18px}
+#meshRepairFile {font-size:12px; color:#b6c4d5; overflow-wrap:anywhere}
+#meshRepairDialog p {line-height:1.5; margin:14px 0}
+#meshRepairErrors {color:#ffd2af}
+#meshRepairDialog div {display:flex; flex-wrap:wrap; gap:8px; margin-top:18px}
+#meshRepairDialog button {flex:1 1 148px; padding:10px 8px; color:#fff; font-weight:600; background:#323d4d;
+  border-radius:8px; border:0; min-height:42px; cursor:pointer}
+#meshRepairDialog #meshRepairYes {background:var(--orange); color:#1e1109}
+#meshRepairDialog [hidden] {display:none!important}

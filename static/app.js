@@ -5076,7 +5076,7 @@
 
   // A plate owns its print setup. Each printable instance owns a transform,
   // even when several identical dowels refer to one library file.
-  let workPlates = [], workPlate = null, workId = 0, cutTool = null;
+  let workPlates = [], workPlate = null, workId = 0, cutTool = null, modelJobs = null;
   let workspaceReady = false, workspaceChanged = false;
   function modelPart(file, original=null, name="") {
     const id = ++workId;
@@ -5330,6 +5330,7 @@
       const key=parts[i], batch=key.startsWith("pack");
       const name=(batch ? "Plugs " : "Del ")+key.slice(-3);
       const part=modelPart(file,source,name);
+      if (plan.staged) part.surface={source:1};
       part.assemblyGuide=guide;
       Object.assign(part.geometry,{x,y});
       plates[plate].parts.push(part);
@@ -5538,7 +5539,38 @@
 
   function bindStudio() {
     bindWorkPlates();
+    modelJobs=window.initModelJobs({
+      api, account:()=>state.username, selected:()=>workPlate?.focus,
+      notify:(msg,error=false)=>showStatus(els.sliceModalStatus,msg,error?"error":"ok"),
+      canReplace:()=>canChangePlate() && !cutTool?.active && state.sliceActiveTool!=="paint",
+      replace:async(part,file)=>{
+        workspaceChanged=true;
+        snapshotPlate();
+        if (!canChangePlate() || cutTool?.active || part.sourceModel || part.geometry.edits?.length ||
+            Object.keys(part.paint || {}).length || state.sliceActiveTool==="paint") {
+          showStatus(els.sliceModalStatus,"Kopien er gemt i mappen. Dit projekt er bevaret.","ok");
+          return;
+        }
+        const next=modelPart(file,part);
+        Object.assign(next,{geometry:part.geometry,rotation:part.rotation,lock:part.lock,surface:{source:1}});
+        workPlate.parts.splice(workPlate.parts.indexOf(part),1,next);
+        workPlate.result=null;
+        await selectWorkPlate(workPlate,next,false);
+        showStatus(els.sliceModalStatus,"Den kontrollerede STL-kopi er åbnet. Originalen er bevaret.","ok");
+      }
+    });
     cutTool=window.initSliceCut({
+      jobs:modelJobs,
+      restoreTransform:({geometry,rotation})=>{
+        const part=workPlate.focus, now=geometrySettings(), angles=currentSliceRotation();
+        if (workPlates.length!==1 || workPlate.parts.length!==1 || part.sourceModel || part.geometry.edits?.length ||
+            geometry?.edits?.length || !geometry || !rotation || Object.keys(painted).length) return;
+        if (!["x","y","z"].every(k=>now[k]===0 && now["s"+k]===100 && angles[k]===0 &&
+            Math.abs(geometry[k])<=1000 && Math.abs(geometry["s"+k])>=1 && Math.abs(geometry["s"+k])<=1000 &&
+            Math.abs(rotation[k])<=180)) return;
+        setGeometryFields(geometry,rotation);
+        applySlicePreviewRotation();
+      },
       api,uiIcon,preview:()=>state.slicePreview,bounds:getSliceModelBounds,render:renderSlicePreview,
       dispose:disposeSlicePreviewObject,splitContext,divide:replaceWithDivision,open:mode=>{
         if (state.slicePreview?.stage?.fragment) {
@@ -10537,8 +10569,17 @@
     applySlicePreviewRotation();
   }
 
+  function checkSelectedSurface() {
+    const part=workPlate?.focus;
+    if (!part || !modelJobs) return;
+    if (modelJobs.remembered(part,"split")) {
+      showStatus(els.sliceModalStatus,"Åbn Opdel for at fortsætte din seneste opgave.","ok");
+    } else modelJobs.inspect(part);
+  }
+
   async function loadSlicePreviewModel(file) {
     if (!els.slicePreviewCanvas || (!file && !state.slicePreview)) return;
+    modelJobs?.close();
     const loadToken = ++state.slicePreviewLoadToken;
     els.sliceModelLoading.classList.remove("hidden");
     els.slicePreviewCanvas.setAttribute("aria-busy", "true");
@@ -10548,6 +10589,7 @@
       const preview = await ensureSlicePreviewRenderer();
       if (!preview || loadToken !== state.slicePreviewLoadToken) return;
       await loadSlicePreviewGeometry(preview, file, loadToken);
+      if (loadToken===state.slicePreviewLoadToken && workspaceReady) checkSelectedSurface();
     } catch (err) {
       if (loadToken !== state.slicePreviewLoadToken) return;
       const message = err?.message || String(err);
@@ -10566,24 +10608,28 @@
   async function readPartGeometry(part) {
     const {THREE,STLLoader}=await ensureThreeModules();
     const loader=new STLLoader(), file=part.file;
+    function positions(bytes,offset=0) {
+      if (offset%4 || bytes.byteLength<=offset || (bytes.byteLength-offset)%36)
+        throw Error("Modellen blev ikke indlæst helt. Prøv igen.");
+      const geometry=new THREE.BufferGeometry();
+      geometry.setAttribute("position",new THREE.BufferAttribute(new Float32Array(bytes,offset),3));
+      return geometry;
+    }
     if (fileNormalizedExt(file)!==".3mf") {
       if (!file.content_url) throw Error("Kunne ikke finde STL.");
       if (file.file_size < 32*1024**2 || !file.id || !file.file_size) return loader.loadAsync(file.content_url);
-      const response=await fetch("/api/files/"+file.id+"/slice-preview/stl");
+      const response=await fetch("/api/files/"+file.id+"/slice-preview/stl?coordinates=1");
       if (!response.ok) {
         const problem=await response.json().catch(()=>null);
         throw Error(problem?.error || "Kunne ikke indlæse STL-filen.");
       }
       const bytes=await response.arrayBuffer();
       if (response.headers.get("Content-Type")?.startsWith("model/stl")) return loader.parse(bytes);
-      const geometry=new THREE.BufferGeometry();
-      geometry.setAttribute("position",new THREE.BufferAttribute(new Float32Array(bytes),3));
-      geometry.computeVertexNormals();
-      return geometry;
+      return positions(bytes);
     }
     // Read names and printable geometry from the very same 3MF traversal.
     const model=part.sourceModel ? "&model="+part.sourceModel : "";
-    const response=await fetch("/api/files/"+file.id+"/slice-preview/model?plate="+part.source+"&structure=1"+model);
+    const response=await fetch("/api/files/"+file.id+"/slice-preview/model?plate="+part.source+"&structure=1&coordinates=1"+model);
     if (!response.ok) {
       const problem=await response.json().catch(()=>null);
       throw Error(problem?.error || "Kunne ikke indlæse den valgte 3MF-plade.");
@@ -10596,6 +10642,7 @@
       Object.assign(part.paint,metadata.paint);
       part.pendingPaint=false;
     }
+    if (response.headers.get("X-Fjord3D-Geometry")==="xyz-f32") return positions(buffer,4+size);
     return loader.parse(buffer.slice(4+size));
   }
 
@@ -10942,6 +10989,7 @@
 
   function closeSliceModal() {
     if (cutTool?.pending) return;
+    modelJobs?.close();
     printers?.closeSlicer();
     cutTool?.close();
     workPlates=[];
@@ -11280,6 +11328,7 @@
     }
     if (!workPlates.includes(openingPlate)) return;
     workspaceReady=true;
+    if (!els.slicePreviewCanvas.hasAttribute("aria-busy")) checkSelectedSurface();
     plateEl("sliceToolPaintBtn").disabled=plateEl("sliceSaveProject").disabled=false;
     if (isSlicePending(file)) startSliceResultWatch(file.id, file.slice_job_id);
   }

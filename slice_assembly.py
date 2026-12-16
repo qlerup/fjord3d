@@ -6,7 +6,7 @@ from functools import lru_cache
 import manifold3d as md
 import numpy as np
 
-from slice_connectors import CutError, _candidates, contains
+from slice_connectors import CutError, _candidates
 
 DEPTH = 0.5
 EPS = 0.00005
@@ -129,8 +129,8 @@ def _place(a, b, axes, level, section, number, wall, origin):
                     continue
                 attempts += 1
                 if all(
-                    p.box or contains(p.solid, md.Manifold.cube(hi - lo).translate(lo))
-                    for p, (lo, hi) in zip((a, b), envelopes, strict=True)
+                    p.box or p.encloses(md.Manifold.cube(hi - lo).translate(lo), axes, side)
+                    for p, side, (lo, hi) in zip((a, b), "ab", envelopes, strict=True)
                 ):
                     for p, side, box in zip((a, b), "ab", envelopes, strict=True):
                         p.reserved.append(box)
@@ -185,7 +185,7 @@ def _check_slide(pieces, origin, joints, axis, level, left, right, members):
             _blocked()
 
 
-def assembly(nodes, pieces, origin, contacts, joints, engrave, wall):
+def assembly(nodes, pieces, origin, contacts, joints, engrave, wall, progress=None):
     """Group all simultaneous matches into one post-order insertion per plane."""
     steps, pairs, unmarked = [], [], []
     pending = dict(contacts)
@@ -210,6 +210,12 @@ def assembly(nodes, pieces, origin, contacts, joints, engrave, wall):
         step = len(steps) + 1
         for seq, (i, j) in enumerate(matching, 1):
             axes, plane, section, pins = pending.pop((i, j))
+            if progress:
+                done = len(contacts) - len(pending)
+                progress(
+                    61 + int(9 * done / len(contacts)),
+                    f"Kontrollerer samletrin · {done} af {len(contacts)}",
+                )
             if axes[0] != axis or abs(plane - level) > EPS:
                 _blocked()
             number = str(step) if len(matching) == 1 else f"{step}.{seq}"

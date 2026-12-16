@@ -65,6 +65,7 @@ import slice_paint
 import slice_project
 import slice_project_api
 import slice_progress
+import slice_cut_jobs
 import slice_stl
 import thumbnail_mesh
 import thumbnail_sources
@@ -8559,7 +8560,7 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
         source_path_for_debug = source_path
         if ext == ".3mf":
             model = slice_geometry.project_mesh(source_path, plate=payload.get("source_plate", 1),
-                                                source_model=payload.get("source_model"))
+                                                source_model=payload.get("source_model"), compact=True)
             if (payload.get("geometry") or {}).get("edits"):
                 payload["geometry"]["volume_counts"] = model.metadata["volume_counts"]
             source_path = workdir / "import.stl"
@@ -8803,6 +8804,7 @@ def _start_slice_worker_if_needed() -> None:
 
 
 def resume_slice_queue() -> None:
+    cut_queue.start()
     with closing(get_conn()) as conn:
         if conn.execute("SELECT 1 FROM files WHERE slice_status IN ('queued','processing','publishing') LIMIT 1").fetchone():
             _start_slice_worker_if_needed()
@@ -10374,6 +10376,7 @@ def init_db() -> None:
         if "slice_status" not in file_cols:
             conn.execute("ALTER TABLE files ADD COLUMN slice_status TEXT DEFAULT 'none'")
         _init_slice_jobs(conn)
+        slice_cut_jobs.init(conn)
         printer_store.init(conn)
         if "slice_job_id" not in file_cols:
             conn.execute("ALTER TABLE files ADD COLUMN slice_job_id TEXT")
@@ -17908,14 +17911,12 @@ def _import_studio_project(path, plate=1, private=()):
                 settings=overrides, warning=warning)
 
 
-_cut_lock = threading.BoundedSemaphore(1)
-
-
-def _store_cut_parts(source, directory, keys, *, guide=False):
+def _store_cut_parts(source, directory, keys, *, guide=False, actor=None, complete=None):
     """Publish every output together. A failed cut never replaces a library file."""
+    actor = actor or current_user
     folder, destination = folder_abs_path(source["folder_path"])
     stem = Path(source["filename"]).stem.encode("utf-8")[:180].decode("utf-8", "ignore")
-    labels = {"a": "A", "b": "B", "pins": "Dyvel"}
+    labels = {"a": "A", "b": "B", "pins": "Dyvel", "repaired": "Repareret"}
     created, records = [], []
     try:
         with closing(get_conn()) as conn, conn:
@@ -17923,7 +17924,7 @@ def _store_cut_parts(source, directory, keys, *, guide=False):
             current = conn.execute("SELECT * FROM files WHERE id=?", (source["id"],)).fetchone()
             if (not current or current["rel_path"] != source["rel_path"]
                     or current["uploaded_at"] != source["uploaded_at"]
-                    or not user_can_access_file(current_user, current, "upload")):
+                    or not user_can_access_file(actor, current, "upload")):
                 raise ValueError("Originalen er flyttet eller ændret. Åbn modellen igen.")
             guide_record = None
             if guide:
@@ -17932,7 +17933,7 @@ def _store_cut_parts(source, directory, keys, *, guide=False):
                 with (directory / "assembly.pdf").open("rb") as src, path.open("xb") as dst:
                     created.append(path)
                     shutil.copyfileobj(src, dst)
-                guide_record = upsert_file_record(folder, name, path, current_user.username,
+                guide_record = upsert_file_record(folder, name, path, actor.username,
                                                   None, transaction=conn)
             for key in keys:
                 label = labels.get(key)
@@ -17946,8 +17947,10 @@ def _store_cut_parts(source, directory, keys, *, guide=False):
                 with (directory / (key + ".stl")).open("rb") as src, path.open("xb") as dst:
                     created.append(path)
                     shutil.copyfileobj(src, dst)
-                records.append(upsert_file_record(folder, name, path, current_user.username,
+                records.append(upsert_file_record(folder, name, path, actor.username,
                                                   None, transaction=conn))
+            if complete:
+                complete(conn, records, guide_record)
     except Exception:
         for path in created:
             path.unlink(missing_ok=True)
@@ -17957,6 +17960,8 @@ def _store_cut_parts(source, directory, keys, *, guide=False):
             enqueue_thumbnail(row["id"])
         except Exception:
             app.logger.exception("Could not enqueue cut thumbnail")
+    if complete:
+        return
     return [serialize_file_row(row) for row in records], serialize_file_row(guide_record) if guide_record else None
 
 
@@ -17978,35 +17983,44 @@ def api_cut_model(file_id):
     if (not source.is_file() or source.suffix.lower() not in {".stl", ".3mf"}
             or source.name.lower().endswith(".gcode.3mf")):
         return jsonify(ok=False, error="Vælg en STL- eller 3MF-model."), 400
-    if not _cut_lock.acquire(blocking=False):
-        return jsonify(ok=False, error="Et andet snit er i gang. Prøv igen om lidt."), 409
+    if body.pop("background", False) is True or body.get("action") in ("inspect", "repair"):
+        return cut_queue.submit(row, source, body)
     try:
-        with tempfile.TemporaryDirectory(prefix="fjord-cut-") as workdir:
-            worker = subprocess.run(
-                [sys.executable, str(ROOT_DIR / "slice_cut.py"), str(source), workdir],
-                input=json.dumps(body).encode(), capture_output=True, timeout=75,
-                # Native geometry threads can otherwise reserve one large malloc
-                # arena per core, exhausting the worker's virtual memory limit.
-                env={**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MALLOC_ARENA_MAX": "2"})
-            if worker.returncode:
-                return jsonify(ok=False, error="Modellen kunne ikke skæres. Kontrollér filen og snittet."), 400
-            result = json.loads(worker.stdout)
-            if result.get("error"):
-                return jsonify(ok=False, error=result["error"]), 400
+        with cut_queue.exclusive(block=False), tempfile.TemporaryDirectory(prefix="fjord-cut-") as workdir:
+            result = slice_cut_jobs.run(source, body, Path(workdir))
             if body.get("action") in ("preview", "auto"):
                 return jsonify(ok=True, **result)
             items, guide = _store_cut_parts(row, Path(workdir), result["parts"], guide=result.pop("guide", False))
             return jsonify(ok=True, items=items, guide=guide, **result)
-    except subprocess.TimeoutExpired:
-        return jsonify(ok=False, error="Snittet tog for lang tid. Prøv en enklere model."), 408
+    except BlockingIOError:
+        return jsonify(ok=False, error="Et andet snit er i gang. Prøv igen om lidt."), 409
+    except slice_cut_jobs.JobError as exc:
+        return jsonify(ok=False, error=str(exc)), 408 if str(exc) == slice_cut_jobs.TIMEOUT else 400
     except ValueError as exc:
         return jsonify(ok=False, error=str(exc)), 400
     except Exception:
         app.logger.exception("Could not store cut model")
         return jsonify(ok=False, error="Kunne ikke gemme delene i mappen."), 500
-    finally:
-        _cut_lock.release()
 
+
+def _point_preview(chunks, count, structure=None):
+    """Send only positions. The editor computes normals after centering each part."""
+    header = b""
+    if structure is not None:
+        metadata = json.dumps(structure, separators=(",", ":")).encode()
+        # A Float32Array can reference the response directly at an aligned offset.
+        metadata += b" " * (-len(metadata) % 4)
+        header = len(metadata).to_bytes(4, "little") + metadata
+
+    def body():
+        if header:
+            yield header
+        yield from chunks
+
+    response = app.response_class(body(), mimetype="application/octet-stream")
+    response.headers["X-Fjord3D-Geometry"] = "xyz-f32"
+    response.content_length = len(header) + count * 36
+    return response
 
 
 @app.get("/api/files/<int:file_id>/slice-preview/<kind>")
@@ -18021,15 +18035,28 @@ def api_slice_preview(file_id, kind):
         # Send large text STLs as float32 corners. Preserve facet order, avoid
         # turning hundreds of megabytes into a browser string plus JS arrays.
         try:
-            if slice_stl.binary_count(path) is not None:
-                return send_file(path, mimetype="model/stl")
             if path.stat().st_size > slice_geometry.MAX_STL_BYTES:
                 return jsonify(ok=False, error="STL-filen er større end 768 MB."), 413
-            stream = io.BytesIO()
-            for points in slice_stl.triangles(path, slice_geometry.MAX_FACES):
-                stream.write(points.astype("<f4", copy=False).tobytes())
-            stream.seek(0)
-            return send_file(stream, mimetype="application/octet-stream")
+            count = slice_stl.binary_count(path)
+            if count is not None and request.args.get("coordinates") != "1":
+                return send_file(path, mimetype="model/stl")
+            triangles = slice_stl.triangles(path, slice_geometry.MAX_STL_BYTES // 50)
+            if count is not None:
+                return _point_preview((block.tobytes() for block in triangles), count)
+            # Text STL has no reliable count. Validate before starting the
+            # response and spool the converted coordinates to temporary disk.
+            stream = tempfile.SpooledTemporaryFile(max_size=4 * 1024**2)
+            try:
+                for points in triangles:
+                    stream.write(points.astype("<f4", copy=False).tobytes())
+                length = stream.tell()
+                stream.seek(0)
+                response = send_file(stream, mimetype="application/octet-stream")
+                response.content_length = length
+                return response
+            except Exception:
+                stream.close()
+                raise
         except ValueError as exc:
             return jsonify(ok=False, error=str(exc)), 400
     if path.suffix.lower() != ".3mf":
@@ -18055,9 +18082,12 @@ def api_slice_preview(file_id, kind):
             source_model = int(request.args["model"]) if "model" in request.args else None
             paint = {} if source_model is not None else None
             mesh = slice_geometry.project_mesh(path, plate=plate, structure=structure, paint=paint,
-                                               source_model=source_model)
+                                               source_model=source_model, compact=paint is None)
             if source_model is not None:
                 structure = dict(structure=structure, paint=slice_project.local_paint(path, plate, paint, len(mesh.faces)))
+            if request.args.get("coordinates") == "1":
+                return _point_preview(slice_stl.preview_blocks(mesh), len(mesh.faces),
+                                      structure if request.args.get("structure") == "1" else None)
             data = mesh.export(file_type="stl")
             response = send_file(io.BytesIO(data), mimetype="model/stl")
             # Keep large project structures out of HTTP headers.
@@ -24332,6 +24362,7 @@ import printer_api
 printer_api.register(sys.modules[__name__])
 filament_profiles.register(sys.modules[__name__])
 slice_project_api.register(sys.modules[__name__])
+cut_queue = slice_cut_jobs.register(sys.modules[__name__])
 
 from hub_session_guard import install as install_hub_session_guard
 app.extensions['hub_session_call'] = lambda *args, **kwargs: _hub_api(*args, **kwargs)

@@ -1,6 +1,7 @@
 """STL block boundaries, preview-only diagnostics and bounded mesh reduction."""
 
 import gzip
+import json
 import os
 import struct
 import zipfile
@@ -37,6 +38,24 @@ def test_binary_solid_header_preserves_the_painted_facet_order(tmp_path):
     np.testing.assert_array_equal(mesh.triangles, sample())
     with pytest.raises(ValueError, match="trekanter"):
         slice_stl.mesh(p, 1)
+
+
+def test_preview_preserves_source_order_and_aligns_positions(tmp_path, monkeypatch):
+    import app
+
+    p = tmp_path / "source.stl"
+    p.write_bytes(binary(sample()))
+    mesh = slice_stl.mesh(p, 2)
+    monkeypatch.setattr(slice_stl, "BLOCK", 36)
+    parts = [{"name": "Æske", "ranges": [[0, 0, 2]]}]
+    response = app._point_preview(slice_stl.preview_blocks(mesh), len(mesh.faces), parts)
+    assert response.is_streamed
+    header, first, second = list(response.response)
+    assert len(header) % 4 == 0
+    assert len(header) == int.from_bytes(header[:4], "little") + 4
+    assert json.loads(header[4:]) == parts
+    assert response.content_length == len(header) + 72
+    np.testing.assert_array_equal(np.frombuffer(first + second, dtype="<f4").reshape(-1, 3, 3), sample())
 
 
 def test_ascii_whitespace_and_block_boundaries(tmp_path, monkeypatch):

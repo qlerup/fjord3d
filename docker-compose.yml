@@ -17,6 +17,8 @@ services:
       args:
         BAMBUSTUDIO_APPIMAGE_URL: ${BAMBUSTUDIO_APPIMAGE_URL:-https://github.com/bambulab/BambuStudio/releases/download/v02.09.02.65/BambuStudio_ubuntu22.04-v02.09.02.65-20261208150728.AppImage}
     container_name: fjord3d
+    ulimits:
+      core: 0
     ports:
       - "${APP_PORT:-9090}:8080"
     extra_hosts:
@@ -36,6 +38,10 @@ services:
     environment:
       FJORD3D_DISCOVERY_SOCKET: /run/fjord3d-discovery/ipc/search.sock
       DATA_DIR: /data
+      CUT_CPUS: ${CUT_CPUS:-2}
+      CUT_MEMORY_MB: ${CUT_MEMORY_MB:-1536}
+      CUT_DISK_MB: ${CUT_DISK_MB:-3072}
+      CUT_TIMEOUT_SEC: ${CUT_TIMEOUT_SEC:-1200}
       UPLOAD_ROOT: /uploads
       TUS_TMP_DIR: ${TUS_TMP_DIR:-/uploads/.tus_uploads}
       THUMBS_DIR: /thumbs

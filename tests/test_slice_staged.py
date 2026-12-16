@@ -1,0 +1,155 @@
+"""Surface repair, staged cuts and supervisor limits without private model files."""
+
+import zipfile
+
+import numpy as np
+import pytest
+import trimesh
+
+import slice_cut
+import slice_cut_jobs as jobs
+import slice_geometry
+import slice_repair
+import slice_staged
+import slice_stl
+from slice_connectors import CutError
+
+
+def report(*_):
+    pass
+
+
+@pytest.mark.parametrize("defect", ["hole", "inverted", "flipped", "duplicate", "degenerate", "collinear"])
+def test_verify_repaired_copy_preserves_source_and_scale(tmp_path, defect):
+    model = trimesh.creation.box(extents=[16, 8, 10])
+    source = tmp_path / "source.stl"
+    faces = model.faces.copy()
+    if defect == "hole":
+        model.update_faces(model.face_normals[:, 2] < 0.9)
+    elif defect == "flipped":
+        faces[:3] = faces[:3, ::-1]
+        model.faces = faces
+    elif defect == "inverted":
+        model.invert()
+    elif defect == "duplicate":
+        model.faces = np.vstack([faces, faces[:2]])
+    elif defect == "degenerate":
+        model.faces = np.vstack([faces, faces[0][[0, 0, 1]]])
+    else:
+        a, b, c = faces[0]
+        m = len(model.vertices)
+        model.vertices = np.vstack([model.vertices, (model.vertices[a] + model.vertices[b]) / 2])
+        model.faces = np.vstack([faces[1:], [a, m, c], [m, b, c], [b, a, m]])
+    model.export(source)
+    raw = source.read_bytes()
+    info = slice_cut.execute(source, {"action": "inspect"}, tmp_path, report)["inspection"]
+    assert info["needsRepair"] and list(tmp_path.iterdir()) == [source]
+    request = {"action": "repair", "signature": info["signature"]}
+    with pytest.raises(CutError, match="bekræft"):
+        slice_cut.execute(source, request, tmp_path, report)
+    with pytest.raises(CutError, match="igen"):
+        slice_cut.execute(source, dict(request, confirmRepair=True, signature="old"), tmp_path, report)
+    assert list(tmp_path.iterdir()) == [source]
+    result = slice_cut.execute(source, dict(request, confirmRepair=True), tmp_path, report)
+    assert not result["inspection"]["needsRepair"]
+    mesh = slice_stl.mesh(tmp_path / "repaired.stl", 100)
+    assert mesh.is_volume and mesh.volume == pytest.approx(16 * 8 * 10)
+    assert source.read_bytes() == raw
+
+
+def test_refuse_flat_copy(tmp_path):
+    source = tmp_path / "open.stl"
+    model = trimesh.creation.box()
+    model.update_faces([0])
+    model.export(source)
+    info = slice_repair.inspect(source, {}, tmp_path, report).info()
+    with pytest.raises(CutError):
+        slice_cut.execute(
+            source,
+            {"action": "repair", "confirmRepair": True, "signature": info["signature"]},
+            tmp_path,
+            report,
+        )
+    assert source.is_file()
+
+
+@pytest.mark.parametrize("project", [True, False])
+def test_streamed_caps_with_holes_and_mirrored_coordinates(tmp_path, monkeypatch, project):
+    monkeypatch.setattr(slice_staged, "STAGE_AT", 1)
+    monkeypatch.setattr(slice_staged, "BLOCK", 7)
+    model = trimesh.creation.annulus(r_min=6, r_max=23, height=9, sections=64)
+    if project:
+        source = tmp_path / "ring.3mf"
+        slice_geometry.painted_project(model, {}, 1, source)
+        small = slice_geometry.project_mesh(source)
+        compact = slice_geometry.project_mesh(source, compact=True)
+        assert np.array_equal(small.faces, compact.faces)
+        assert np.allclose(small.vertices, compact.vertices)
+    else:
+        source = tmp_path / "ring.stl"
+        model.export(source)
+    options = {
+        "action": "preview",
+        "size": [50, 50, 5],
+        "bed": [120] * 3,
+        "mode": "none",
+        "engrave": False,
+        "geometry": {"sy": -100},
+    }
+    events = []
+    plan = slice_cut.execute(source, options, tmp_path, lambda p, s: events.append(p))["plan"]
+    assert plan["staged"] and plan["count"] == 2 and events == sorted(events)
+    assert list(tmp_path.iterdir()) == [source]
+    options.update(action="divide", signature="stale")
+    with pytest.raises(CutError, match="forhåndsvisning"):
+        slice_cut.execute(source, options, tmp_path, report)
+    options["signature"] = plan["signature"]
+    out = slice_cut.execute(source, options, tmp_path, report)
+    parts = [slice_stl.mesh(tmp_path / (key + ".stl"), 4096) for key in out["parts"]]
+    assert all(p.is_volume and p.euler_number == 0 for p in parts)
+    assert sum(p.volume for p in parts) == pytest.approx(model.volume, rel=1e-5)
+    assert not list(tmp_path.glob("*.bin"))
+
+
+def test_staged_parts_use_same_labels_and_plugs_as_preview(tmp_path, monkeypatch):
+    monkeypatch.setattr(slice_staged, "STAGE_AT", 0)
+    source = tmp_path / "box.stl"
+    trimesh.creation.box(extents=[24, 18, 8]).export(source)
+    options = {
+        "action": "preview",
+        "size": [12, 12, 10],
+        "bed": [200] * 3,
+        "mode": "plug",
+        "engrave": True,
+        "guide": True,
+    }
+    plan = slice_cut.execute(source, options, tmp_path, report)["plan"]
+    options.update(action="divide", signature=plan["signature"])
+    out = slice_cut.execute(source, options, tmp_path, report)
+    assert out["plan"] == plan and plan["count"] == 4 and len(plan["assembly"]["steps"]) == 3
+    assert plan["joints"] and not plan["missing"] and out["guide"]
+    assert (tmp_path / "assembly.pdf").read_bytes().startswith(b"%PDF")
+    assert len(out["parts"]) == len(plan["sizes"])
+
+
+def test_compact_xml_rejects_doctype(tmp_path):
+    source = tmp_path / "invalid.3mf"
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr("3D/3dmodel.model", '<!DOCTYPE model [<!ENTITY size "42">]><model/>')
+    with pytest.raises(ValueError, match="XML"):
+        slice_geometry.project_mesh(source, compact=True)
+
+
+def test_supervisor_reports_limit_and_runs_next_request(tmp_path, monkeypatch):
+    source = tmp_path / "box.stl"
+    trimesh.creation.box().export(source)
+    with monkeypatch.context() as m:
+        m.setattr(jobs, "_memory", lambda pid: (5000, 5100))
+        with pytest.raises(jobs.JobError, match="Hukommelsesgrænsen"):
+            jobs.run(source, {"action": "inspect"}, tmp_path)
+    with monkeypatch.context() as m:
+        m.setattr(jobs, "_disk", lambda directory: 99999 * jobs.MIB)
+        with pytest.raises(jobs.JobError, match="diskplads"):
+            jobs.run(source, {"action": "inspect"}, tmp_path)
+    result = jobs.run(source, {"action": "inspect"}, tmp_path)
+    assert not result["inspection"]["needsRepair"] and result["inspection"]["triangles"] == 12

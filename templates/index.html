@@ -1470,6 +1470,17 @@
         </section>
       </aside>
 
+      <dialog id="meshRepairDialog" aria-labelledby="meshRepairTitle">
+        <h3 id="meshRepairTitle">Fejl i modellens overflade</h3>
+        <strong id="meshRepairFile"></strong>
+        <p id="meshRepairErrors"></p>
+        <p id="meshRepairText" role="status"></p>
+        <progress id="meshRepairProgress" aria-label="Reparation" max="100" hidden></progress>
+        <div>
+          <button type="button" id="meshRepairNo" autofocus>Nej, behold originalen</button>
+          <button type="button" id="meshRepairYes">Ja, reparér en kopi</button>
+        </div>
+      </dialog>
       <section class="slice-studio-stage">
         <div class="slice-stage-toolbar" role="toolbar" aria-label="Slicer værktøjer">
           <div class="slice-stage-tool-strip">
@@ -1851,6 +1862,7 @@
 <script src="{{ url_for('static', filename='slice-stage.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-layer-view.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-fit.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='slice-jobs.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-split.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-cut.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='printer-setup.js', v=app_build) }}"></script>

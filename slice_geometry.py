@@ -1,4 +1,5 @@
 """Import printable 3MF geometry without forwarding uploaded scripts to Studio."""
+from array import array
 import math
 import os
 import posixpath
@@ -106,6 +107,67 @@ def _read_model(archive, member):
     return root, {o.get("id"): o for o in root.findall("{*}resources/{*}object")}
 
 
+class _CutModelReader(ET.TreeBuilder):
+    """Keep 3MF references, but pack millions of geometry tags as numbers.
+
+    Cutting doesn't use paint or face metadata. Avoid materializing the XML
+    element tree and two additional Python lists of lists for every triangle.
+    """
+
+    def __init__(self, chunks):
+        super().__init__()
+        self.chunks = chunks
+        self.mesh = None
+        self.count = 0
+
+    def doctype(self, *args):
+        raise ValueError("Ugyldig 3MF XML.")
+
+    def start(self, tag, attrs):
+        kind = tag.rsplit("}", 1)[-1]
+        if self.mesh is not None and kind in ("vertex", "triangle"):
+            if kind == "vertex":
+                self.vertices.extend(float(attrs[k]) for k in "xyz")
+                if len(self.vertices) > 9 * MAX_FACES:
+                    raise ValueError("For mange punkter i 3MF.")
+            else:
+                self.faces.extend(int(attrs[k]) for k in ("v1", "v2", "v3"))
+                self.count += 1
+                if self.count > MAX_FACES:
+                    raise ValueError("For mange trekanter i 3MF.")
+            return
+        elem = super().start(tag, attrs)
+        if kind == "mesh":
+            self.mesh = elem
+            self.vertices, self.faces = array("d"), array("I")
+        return elem
+
+    def data(self, data):
+        # The model traversal reads attributes, never free text.
+        pass
+
+    def end(self, tag):
+        kind = tag.rsplit("}", 1)[-1]
+        if self.mesh is not None and kind in ("vertex", "triangle"):
+            return
+        if kind == "mesh":
+            self.chunks[self.mesh] = (np.frombuffer(self.vertices, dtype=np.float64).reshape(-1, 3),
+                                      np.frombuffer(self.faces, dtype=np.uint32).reshape(-1, 3))
+            self.mesh = None
+        return super().end(tag)
+
+
+def _read_cut_model(archive, member, chunks):
+    parser = ET.XMLParser(target=_CutModelReader(chunks))
+    with archive.open(member) as stream:
+        while block := stream.read(1024 * 1024):
+            if b"\0" in block:
+                raise ValueError("Ugyldig 3MF XML.")
+            parser.feed(block)
+    root = parser.close()
+    return root, {o.get("id"): o for o in root.findall("{*}resources/{*}object")}
+
+
 class _PackedObjects:
     """Keep independent XML fragments instead of a large live vertex tree."""
 
@@ -151,7 +213,7 @@ def _editor_document(archive, member):
         return header, packed
 
 
-def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=None, source_model=None):
+def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=None, source_model=None, compact=False):
     """Read an entire printable plate or one original model from our editable 3MF.
 
     In the editor only, recover the original local vertices. Its validated
@@ -173,6 +235,7 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
     parts = []
     remaining = MAX_FACES
     documents = {}
+    chunks = {}
     detail_left = slice_paint.MAX_DETAIL
     visits = 0
     with zipfile.ZipFile(path) as archive:
@@ -186,7 +249,10 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
                 if name not in names:
                     raise ValueError("Manglende 3MF-model.")
                 read = _editor_document if name == main and source_model is not None else _read_model
-                documents[name] = read(archive, names[name])
+                if compact and paint is None and read is _read_model:
+                    documents[name] = _read_cut_model(archive, names[name], chunks)
+                else:
+                    documents[name] = read(archive, names[name])
             return documents[name]
 
         settings = {obj.get("id"): obj for obj in config.findall("object")}
@@ -233,14 +299,21 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
             mesh = obj.find("{*}mesh")
             if mesh is None:
                 return
-            vertices = mesh.findall("{*}vertices/{*}vertex")
-            faces = mesh.findall("{*}triangles/{*}triangle")
+            if mesh in chunks:
+                v, f = chunks[mesh]
+                # Apply instance transforms only to private coordinates.
+                v = v.copy()
+            else:
+                vertices = mesh.findall("{*}vertices/{*}vertex")
+                faces = mesh.findall("{*}triangles/{*}triangle")
+                if len(faces) > remaining or len(vertices) > 3 * len(faces):
+                    raise ValueError("For stor eller ugyldig 3MF-geometri.")
+                v = np.array([[float(n.get(k)) for k in "xyz"] for n in vertices])
+                f = np.array([[int(n.get(k)) for k in ("v1", "v2", "v3")] for n in faces])
             first = MAX_FACES - remaining
-            remaining -= len(faces)
-            if remaining < 0 or len(vertices) > 3 * len(faces):
+            remaining -= len(f)
+            if remaining < 0 or len(v) > 3 * len(f):
                 raise ValueError("For stor eller ugyldig 3MF-geometri.")
-            v = np.array([[float(n.get(k)) for k in "xyz"] for n in vertices])
-            f = np.array([[int(n.get(k)) for k in ("v1", "v2", "v3")] for n in faces])
             if not len(f) or f.min() < 0 or f.max() >= len(v) or not np.isfinite(v).all():
                 raise ValueError("Ugyldige trekanter i 3MF.")
             if paint is not None:
@@ -267,7 +340,7 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
                 part = next((p for p in root_obj.findall("part") if p.get("id") == oid), None) if root_obj is not None else None
                 label = part_name(part, obj.get("name") or f"Del {len(structure[-1]['parts']) + 1}")
                 structure[-1]["parts"].append(label[:240])
-                structure[-1].setdefault("ranges", []).append([len(parts) - 1, first, len(faces)])
+                structure[-1].setdefault("ranges", []).append([len(parts) - 1, first, len(f)])
 
         main = "3d/3dmodel.model"
         root, _ = document(main)
@@ -294,7 +367,7 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
         raise ValueError("Ukendt objekt på pladen. Kontrollér 3MF-projektet.")
     if not parts:
         raise ValueError("Projektet har ingen printbare objekter.")
-    combined = trimesh.util.concatenate(parts)
+    combined = parts[0] if len(parts) == 1 else trimesh.util.concatenate(parts)
     combined.metadata["volume_counts"] = [len(piece.faces) for piece in parts]
     return combined
 

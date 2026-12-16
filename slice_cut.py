@@ -1,8 +1,30 @@
 """Bounded solid-model cutting worker. All dimensions are in printable mm."""
 
 import json
+import os
 import sys
+import tempfile
+import zipfile
 from pathlib import Path
+from xml.etree import ElementTree as ET
+
+# Set affinity before the geometry libraries initialise native thread pools.
+if __name__ == "__main__" and sys.platform == "linux":
+    import ctypes
+    import resource
+    import signal
+
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    # Kill the child if the queue process holding the lock dies. Check for
+    # parent death during startup, before PR_SET_PDEATHSIG could take effect.
+    if "FJORD_CUT_PARENT" in os.environ and (
+        ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0)
+        or os.getppid() != int(os.environ["FJORD_CUT_PARENT"])
+    ):
+        sys.exit(1)
+    cpus = sorted(os.sched_getaffinity(0))
+    os.sched_setaffinity(0, cpus[: int(os.environ.get("FJORD_CUT_CPUS", "2"))])
+    os.nice(8)
 
 import manifold3d as md
 import numpy as np
@@ -10,6 +32,7 @@ import trimesh
 
 import slice_geometry as geometry
 import slice_partition as partition
+import slice_staged
 import slice_stl
 from slice_connectors import (
     AXES,
@@ -45,11 +68,6 @@ def solid_of(mesh):
         return md.Manifold(data)
 
     body = convert()
-    if body.status() != md.Error.NoError or body.volume() <= 0:
-        # Weld, drop zero-area and duplicate faces, then fix inverted normals.
-        # Avoid filling arbitrary holes in an uploaded model.
-        mesh.process(validate=True)
-        body = convert()
     if body.status() != md.Error.NoError or body.is_empty() or body.volume() <= 0:
         raise CutError("Modellen har åbne kanter eller fejl i overfladen. Reparér modellen før snittet.")
     return body
@@ -60,8 +78,56 @@ def mesh_of(body):
         raise CutError("Snittet giver en tom eller ugyldig del. Flyt snitplanet eller samlingerne.")
     if body.num_tri() > geometry.MAX_FACES:
         raise CutError("En del efter snittet har flere end 2.000.000 trekanter.")
-    data = body.to_mesh()
+    data = body.to_mesh64()
     return trimesh.Trimesh(vertices=data.vert_properties[:, :3], faces=data.tri_verts, process=False)
+
+
+def _print_mesh(model):
+    """Preserve distinct indexed fans when STL rounds to coincident corners.
+
+    Manifold can separate a pinched surface into two vertices at exactly
+    the same location. STL has no vertex indices. A subsequent weld would
+    merge those fans again. Move only such duplicates toward their own
+    neighbours, by a few float32 units and never outside the original box.
+    """
+    v = np.array(model.vertices, dtype=np.float32, order="C", copy=True)
+    f = np.asarray(model.faces)
+    v[v == 0] = 0
+    _, inverse, counts = np.unique(v.view("V12").ravel(), return_inverse=True, return_counts=True)
+    mask = counts[inverse] > 1
+    if mask.any():
+        ids = np.flatnonzero(mask)
+        if len(ids) > 20000:
+            raise CutError("For mange sammenfaldende punkter. Kontrollér modellens overflade.")
+        # Accumulate neighbouring positions only for the affected corners.
+        neighbours = np.zeros_like(v, dtype="d")
+        for i in range(3):
+            adjacent = f[mask[f[:, i]]]
+            np.add.at(
+                neighbours,
+                adjacent[:, i],
+                v[adjacent[:, i - 1]] + v[adjacent[:, i - 2]] - 2 * v[adjacent[:, i]],
+            )
+        low, high = v.min(0), v.max(0)
+        occupied = set()
+        for i in ids:
+            xyz = v[i]
+            key = tuple(xyz)
+            if key in occupied:
+                direction = neighbours[i]
+                length = np.linalg.norm(direction)
+                if length:
+                    direction /= length
+                for n in range(1, 9):
+                    trial = np.clip(xyz + direction * n * 0.00001, low, high).astype("f")
+                    if tuple(trial) not in occupied:
+                        xyz[:] = trial
+                        break
+            occupied.add(tuple(xyz))
+    keep = np.ones(len(f), dtype=bool)
+    for i in range(3):
+        keep &= np.any(v[f[:, i]] != v[f[:, i - 1]], axis=1)
+    return trimesh.Trimesh(v, f[keep], process=False)
 
 
 def join(parts, body, options, axes, plane):
@@ -145,11 +211,11 @@ def auto_pins(mesh, options):
         raise CutError(
             f"Ingen plads til en sikker samling med {spec.wall:g} mm væg. Flyt snittet, eller skift side."
         )
-    return dict(
-        pins=[(xy - center[[u, v]]).round(5).tolist() for xy in points],
-        diameter=chosen.diameter,
-        depth=chosen.depth,
-    )
+    return {
+        "pins": [(xy - center[[u, v]]).round(5).tolist() for xy in points],
+        "diameter": chosen.diameter,
+        "depth": chosen.depth,
+    }
 
 
 def cut(mesh, options):
@@ -176,14 +242,14 @@ def cut(mesh, options):
     return result
 
 
-def process(mesh, options, output, source_name="Model"):
+def process(mesh, options, output, source_name="Model", *, staged=None, report=None):
     """Report a preview without writing, or materialise exactly the reviewed plan."""
     action = options.get("action", "cut")
     if action == "auto":
         return {"suggestion": auto_pins(mesh, options)}
     if action in ("preview", "divide"):
-        body = prepared(mesh, options)
-        plan, pieces = partition.plan(body, options)
+        body = None if staged else prepared(mesh, options)
+        plan, pieces = partition.plan(body, options, staged=staged)
         if action == "preview":
             return {"plan": plan}
         if plan["count"] < 2:
@@ -192,19 +258,20 @@ def process(mesh, options, output, source_name="Model"):
             raise CutError("Opdelingen er ændret. Tjek den nye forhåndsvisning.")
         if plan["missing"] and options.get("allowMissing") is not True:
             raise CutError("Bekræft de snitflader, hvor der mangler plads til en plug.")
+        if plan.get("islands") and options.get("acceptSurface") is not True:
+            raise CutError("Bekræft delene med løse stykker før opdelingen.")
         make_guide = options.get("guide") is True and bool(plan["assembly"]["steps"])
         if make_guide:
             import slice_guide
 
-            origin = bounds(body)[0]
+            origin = staged.origin if staged else bounds(body)[0]
             meshes = []
         keys = []
-        total = 0
         for (key, solid), size in zip(partition.build(plan, pieces), plan["sizes"], strict=True):
+            if report:
+                n = len(plan["sizes"])
+                report(70 + int(18 * len(keys) / n), f"Gemmer del {len(keys) + 1} af {n}")
             model = mesh_of(solid)
-            total += len(model.faces)
-            if total > geometry.MAX_FACES:
-                raise CutError("Delene har tilsammen flere end 2.000.000 trekanter. Vælg større dele.")
             if make_guide and key.startswith("part"):
                 meshes.append(slice_guide.illustration_mesh(solid, origin))
             model.apply_translation([*-model.bounds.mean(axis=0)[:2], -model.bounds[0, 2]])
@@ -214,12 +281,31 @@ def process(mesh, options, output, source_name="Model"):
                 extents, size, rtol=1e-6, atol=partition.EPS
             ):
                 raise CutError("En færdig del overskrider målene. Justér delstørrelsen.")
-            model.export(output / (key + ".stl"))
+            path = output / (key + ".stl")
+            _print_mesh(model).export(path)
+            del model, solid
+            if staged:
+                # Welding and rounding happen at STL export. Verify the actual
+                # end product before any files can be published to the library.
+                import slice_repair
+
+                with tempfile.TemporaryDirectory(dir=output) as check_dir:
+                    check = slice_repair.inspect(path, {}, Path(check_dir), lambda *_: None)
+                    if check.info()["needsRepair"] or check.volume <= 0:
+                        raise CutError(f"Overfladefejl i del {len(keys) + 1} efter snittet. Prøv andre mål.")
             keys.append(key)
         if make_guide:
             active = int(number(options.get("activePlate", 1), 1, geometry.MAX_PLATES, "Aktiv plade"))
             other = int(options.get("otherPlates", 0))
-            slice_guide.write_guide(output / "assembly.pdf", source_name, plan, meshes, active, other)
+            slice_guide.write_guide(
+                output / "assembly.pdf",
+                source_name,
+                plan,
+                meshes,
+                active,
+                other,
+                report=report,
+            )
         return {"parts": keys, "plan": plan, "guide": make_guide}
     if action != "cut":
         raise CutError("Ukendt snitværktøj.")
@@ -229,38 +315,96 @@ def process(mesh, options, output, source_name="Model"):
     return {"parts": list(parts)}
 
 
-def run():
-    # Keep native geometry work out of the web worker, with a separate
-    # deadline in the parent and a memory limit where the OS supports it.
-    if sys.platform == "linux":
-        import resource
-
-        limit = 3 * 1024**3
-        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
-    source, output = map(Path, sys.argv[1:])
-    options = json.load(sys.stdin)
+def execute(source, options, output, report):
     if not isinstance(options, dict):
         raise CutError("Kontrollér indstillingerne for snittet.")
-    if source.suffix.lower() == ".3mf":
-        if source.stat().st_size > 128 * 1024**2:
+    project = source.suffix.lower() == ".3mf"
+    divide = options.get("action") in ("preview", "divide")
+    size = source.stat().st_size
+    if project:
+        if size > 128 * 1024**2:
             raise CutError("Snit understøtter 3MF-filer på op til 128 MB.")
+        with zipfile.ZipFile(source) as archive:
+            model_bytes = sum(
+                i.file_size for i in archive.infolist() if i.filename.lower().endswith(".model")
+            )
+        large = model_bytes > slice_staged.STAGE_AT * 48
+    else:
+        if size > geometry.MAX_STL_BYTES:
+            raise CutError("Snit understøtter STL-filer på op til 768 MB.")
+        large = size > slice_staged.STAGE_AT * 50
+    if options.get("action") in ("inspect", "repair"):
+        import slice_repair
+
+        return slice_repair.execute(source, options, output, report)
+    if divide and large:
+        with tempfile.TemporaryDirectory(dir=output) as scratch:
+            staged = slice_staged.Staged(source, options, scratch, report)
+            return process(None, options, output, source.name, staged=staged, report=report)
+    report(5, "Læser modellen")
+    if project:
         mesh = geometry.project_mesh(
-            source, plate=options.get("source_plate", 1), source_model=options.get("source_model")
+            source,
+            plate=options.get("source_plate", 1),
+            source_model=options.get("source_model"),
+            compact=True,
         )
     else:
-        if source.stat().st_size > geometry.MAX_STL_BYTES:
-            raise CutError("Snit understøtter STL-filer på op til 768 MB og 2.000.000 trekanter.")
         try:
             mesh = slice_stl.mesh(source, geometry.MAX_FACES)
         except ValueError as exc:
             raise CutError(str(exc)) from exc
-    print(json.dumps(process(mesh, options, output, source.name), allow_nan=False))
+    report(15, "Beregner snit og samlinger")
+    return process(mesh, options, output, source.name, report=report)
+
+
+def run():
+    if sys.platform == "linux":
+        # Separate virtual and resident budgets. The parent monitors RSS.
+        limit = int(os.environ.get("FJORD_CUT_AS_MB", "4096")) * 1024**2
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        maximum = int(os.environ.get("FJORD_CUT_DISK_MB", "3072")) * 1024**2
+        resource.setrlimit(resource.RLIMIT_FSIZE, (maximum, maximum))
+    source, output = map(Path, sys.argv[1:])
+    options = json.load(sys.stdin)
+
+    def report(percent, stage):
+        if options.get("action") == "preview":
+            percent = min(98, int(percent * 1.4))
+        tmp = output / "progress.tmp"
+        tmp.write_text(json.dumps({"percent": percent, "stage": stage}))
+        tmp.replace(output / "progress.json")
+
+    try:
+        result = execute(source, options, output, report)
+    except MemoryError:
+        result = {"error": "Snittet kræver for meget hukommelse. Prøv mindre dele under Opdel model."}
+    except (CutError, geometry.ProjectError) as error:
+        result = {"error": str(error)}
+    except (
+        zipfile.BadZipFile,
+        ET.ParseError,
+        OverflowError,
+        TypeError,
+        KeyError,
+        ValueError,
+    ) as error:
+        print(type(error).__name__, file=sys.stderr)
+        result = {"error": "Kontrollér model, plade og indstillinger for snittet."}
+    except OSError as error:
+        print(f"OS error {error.errno}", file=sys.stderr)
+        result = {"error": slice_staged.DISK_ERROR}
+    if sys.platform == "linux":
+        # ru_maxrss includes the forked web process before exec. VmHWM
+        # measures the worker itself, like the supervisor's periodic samples.
+        try:
+            with open("/proc/self/status", encoding="ascii") as status:
+                peak = next(int(line.split()[1]) for line in status if line.startswith("VmHWM:"))
+        except (OSError, StopIteration, ValueError):
+            peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        result["peak_mb"] = peak // 1024
+    print(json.dumps(result, allow_nan=False))
 
 
 if __name__ == "__main__":
-    try:
-        run()
-    except MemoryError:
-        print(json.dumps({"error": "Der er ikke nok hukommelse til snittet. Prøv en enklere model."}))
-    except (CutError, geometry.ProjectError) as error:
-        print(json.dumps({"error": str(error)}))
+    run()

@@ -5,55 +5,70 @@
     <button id="splitCollapse" type="button" aria-expanded="true" aria-controls="splitSettings">Skjul felter</button>
     <button id="splitClose" type="button" aria-label="Annuller opdeling" title="Annuller opdeling">{{ icon("x") }}</button>
   </div>
-  <fieldset id="splitSettings">
-    <div class="model-row">
-      <div id="splitSize" class="model-row">
-        <strong>Maks. pr. del</strong>
-        {% for axis in ['X','Y','Z'] %}
-        <label class="dim-{{ axis }}">{{ axis }}<input type="number" class="input" id="split{{ axis }}" aria-label="Maks. {{ axis }} i mm" min="1" max="2000" step="0.1" value="100" required></label>
-        {% endfor %}
-        <span>mm</span>
-      </div>
-      <label>Samlinger
-        <select id="splitMode">
-          <option value="plug">Auto-plug</option>
-          <option value="dowel">Løse plugs</option>
-          <option value="none">Ingen</option>
-        </select>
-      </label>
-      <label id="splitVisibility"><input id="splitShow" type="checkbox" checked>Vis samlinger</label>
-    </div>
-    <div class="model-row assembly-options">
-      <label><input id="splitEngrave" type="checkbox" checked>Indgrav samlenumre</label>
-      <label><input id="splitGuide" type="checkbox" checked>Gem samlevejledning (PDF)</label>
-    </div>
-    <details id="splitConnectors">
-      <summary>Væg og tolerance</summary>
+  <div id="splitScroll">
+    <fieldset id="splitSettings">
       <div class="model-row">
-        <label>Min. væg <input id="splitWall" class="input" type="number" min="1" max="10" step="0.1" value="1"> mm</label>
-        <label>Tolerance pr. side <input id="splitClearance" class="input" type="number" min="0" max="5" step="0.01" value="0.15"> mm</label>
-        <label>Ekstra huldybde <input id="splitExtra" class="input" type="number" min="0" max="5" step="0.01" value="0.2"> mm</label>
+        <div id="splitSize" class="model-row">
+          <strong>Maks. pr. del</strong>
+          {% for axis in ['X','Y','Z'] %}
+          <label class="dim-{{ axis }}">{{ axis }}<input type="number" class="input" id="split{{ axis }}" aria-label="Maks. {{ axis }} i mm" min="1" max="2000" step="0.1" value="100" required></label>
+          {% endfor %}
+          <span>mm</span>
+        </div>
+        <label>Samlinger
+          <select id="splitMode">
+            <option value="plug">Auto-plug</option>
+            <option value="dowel">Løse plugs</option>
+            <option value="none">Ingen</option>
+          </select>
+        </label>
+        <label id="splitVisibility"><input id="splitShow" type="checkbox" checked>Vis samlinger</label>
       </div>
-      <p id="splitExplain">Auto-plug bruger faste tapper, hvor der er plads. Ellers får du løse plugs med huller i begge dele.</p>
-    </details>
-    <p id="splitNoLabel" hidden></p>
-    <details id="splitSteps" hidden>
-      <summary>Samlerækkefølge <span id="splitStepCount"></span></summary>
-      <div class="model-row step-controls">
-        <button id="stepPrev" type="button" aria-label="Forrige samletrin">‹</button>
-        <span id="stepIndex" aria-live="polite"></span>
-        <button id="stepNext" type="button" aria-label="Næste samletrin">›</button>
-        <span id="stepParts"><b id="stepHold"></b> ← <b id="stepMove"></b></span>
-        <span id="stepDirection"></span>
+      <div class="model-row assembly-options">
+        <label><input id="splitEngrave" type="checkbox" checked>Indgrav samlenumre</label>
+        <label><input id="splitGuide" type="checkbox" checked>Gem samlevejledning (PDF)</label>
       </div>
-      <div id="stepMatches"></div>
-      <p>Hold blå fast. Skub orange på. Par med samme trinnummer samles samtidig.</p>
-    </details>
-    <div id="splitWarning" hidden>
-      <details><summary id="splitMissing"></summary><div id="splitPairs"></div></details>
-      <label><input id="splitAccept" type="checkbox">Fortsæt uden plugs på disse flader</label>
-    </div>
-  </fieldset>
+      <details id="splitConnectors">
+        <summary>Væg og tolerance</summary>
+        <div class="model-row">
+          <label>Min. væg <input id="splitWall" class="input" type="number" min="1" max="10" step="0.1" value="1"> mm</label>
+          <label>Tolerance pr. side <input id="splitClearance" class="input" type="number" min="0" max="5" step="0.01" value="0.15"> mm</label>
+          <label>Ekstra huldybde <input id="splitExtra" class="input" type="number" min="0" max="5" step="0.01" value="0.2"> mm</label>
+        </div>
+        <p id="splitExplain">Auto-plug bruger faste tapper, hvor der er plads. Ellers får du løse plugs med huller i begge dele.</p>
+      </details>
+      <div id="splitNoLabel" hidden>
+        <div id="splitSeparate" hidden>Originalen består af adskilte dele. Saml hver gruppe for sig.</div>
+        <details id="splitUnmarked" hidden>
+          <summary id="splitUnmarkedCount"></summary>
+          <div id="splitUnmarkedList"></div>
+        </details>
+      </div>
+      <details id="splitSteps" hidden>
+        <summary>Samlerækkefølge <span id="splitStepCount"></span></summary>
+        <div class="model-row step-controls">
+          <button id="stepPrev" type="button" aria-label="Forrige samletrin">‹</button>
+          <span id="stepIndex" aria-live="polite"></span>
+          <button id="stepNext" type="button" aria-label="Næste samletrin">›</button>
+          <span id="stepParts"><b id="stepHold"></b> ← <b id="stepMove"></b></span>
+          <span id="stepDirection"></span>
+        </div>
+        <div id="stepMatches"></div>
+        <p>Hold blå fast. Skub orange på. Par med samme trinnummer samles samtidig.</p>
+      </details>
+      <label id="splitSurface" hidden><input type="checkbox" id="splitSurfaceAccept"><span id="splitSurfaceText"></span></label>
+      <div id="splitWarning" hidden>
+        <details><summary id="splitMissing"></summary><div id="splitPairs"></div></details>
+        <label><input id="splitAccept" type="checkbox">Fortsæt uden plugs på disse flader</label>
+      </div>
+    </fieldset>
+  </div>
+  <div id="splitJob" hidden>
+    <progress id="splitProgress" max="100" aria-label="Opdeling"></progress>
+    <span id="splitPercent"></span>
+    <small>Du kan lukke browseren og åbne modellen igen.</small>
+    <button id="splitStop" type="button">Stop opgave</button>
+  </div>
   <div class="model-actions">
     <div id="splitSummary" role="status">
       <strong id="splitStatus"></strong>

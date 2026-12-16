@@ -108,3 +108,11 @@ def mesh(path, max_faces):
     points[points == 0] = 0  # Canonicalise negative zero before comparing bytes.
     _, selected, faces = np.unique(points.view("V12").ravel(), return_index=True, return_inverse=True)
     return trimesh.Trimesh(vertices=points[selected], faces=faces.reshape(-1, 3), process=False)
+
+
+def preview_blocks(mesh):
+    """Unindexed points in source triangle order, without a second full STL."""
+    step = BLOCK // 36
+    for start in range(0, len(mesh.faces), step):
+        triangles = mesh.vertices[mesh.faces[start : start + step]]
+        yield triangles.astype("<f4", copy=False).tobytes()

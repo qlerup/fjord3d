@@ -152,7 +152,7 @@ def _size(n):
     return f"{n:g}".replace(".", ",")
 
 
-def write_guide(path, name, plan, meshes, active_plate=1, other_plates=0):
+def write_guide(path, name, plan, meshes, active_plate=1, other_plates=0, *, report=None):
     """Keep the engraved identifiers and the step drawings in lockstep."""
     doc = Canvas(str(path), pagesize=A4, pageCompression=1)
     doc.setTitle("Samlevejledning - " + name)
@@ -257,6 +257,8 @@ def write_guide(path, name, plan, meshes, active_plate=1, other_plates=0):
     rule(y + 1)
     y += 14
     for step_number, step in enumerate(steps, 1):
+        if report:
+            report(88 + int(9 * step_number / len(steps)), f"Samlevejledning · trin {step_number} af {len(steps)}")
         ids = step["matches"]
         # Keep each diagram with its complete list whenever it fits on one page.
         needed = 141 + 19 * len(ids)

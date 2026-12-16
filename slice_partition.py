@@ -63,6 +63,9 @@ class Piece:
             return False
         return not any(np.all(low < end) and np.all(high > start) for start, end in self.reserved)
 
+    def encloses(self, probe, axes, side):
+        return contains(self.solid, probe)
+
     def fits(self, axes, xyz, spec, side, region):
         if not self.available(*region):
             return False
@@ -70,7 +73,7 @@ class Piece:
             return True
         length = spec.distance(side)
         start, end = (-length, 0) if side == "a" else (0, length)
-        return contains(self.solid, placed(axes, xyz, spec.shape, spec.outer, start, end))
+        return self.encloses(placed(axes, xyz, spec.shape, spec.outer, start, end), axes, side)
 
     def build(self):
         solid = self.solid
@@ -330,6 +333,20 @@ def _empty_gap(piece):
     return min(options)[2:]
 
 
+def contacts_at(pieces, contacts, first, mid, axis, level):
+    axes = AXES["xyz"[axis]]
+    for i in range(first, mid):
+        a = pieces[i]
+        if abs(a.high[axis] - level) > EPS:
+            continue
+        for j in range(mid, len(pieces)):
+            b = pieces[j]
+            if abs(b.low[axis] - level) > EPS:
+                continue
+            if all(min(a.high[k], b.high[k]) - max(a.low[k], b.low[k]) > EPS for k in axes[1:]):
+                contacts.append((i, j, axes, level))
+
+
 def _tree(body, limit, choose, *, separate=False):
     """Split only occupied volumes and re-measure both children at every cut."""
     origin = bounds(body)[0]
@@ -360,17 +377,7 @@ def _tree(body, limit, choose, *, separate=False):
         mid = len(pieces)
         right = visit(upper, path * 2 + 1)
         nodes[here] = [axis, round(float(level - origin[axis]), 6), left, right]
-        axes = AXES["xyz"[axis]]
-        for i in range(first, mid):
-            a = pieces[i]
-            if abs(a.high[axis] - level) > EPS:
-                continue
-            for j in range(mid, len(pieces)):
-                b = pieces[j]
-                if abs(b.low[axis] - level) > EPS:
-                    continue
-                if all(min(a.high[k], b.high[k]) - max(a.low[k], b.low[k]) > EPS for k in axes[1:]):
-                    contacts.append((i, j, axes, level))
+        contacts_at(pieces, contacts, first, mid, axis, level)
         return here
 
     visit(body, 1)
@@ -735,7 +742,7 @@ def pack(sizes, bed, occupied):
     return locations
 
 
-def plan(body, options):
+def plan(body, options, *, staged=None):
     limit = _dimensions(options.get("size"), "maksimal delstørrelse")
     bed = _dimensions(options.get("bed"), "printerens byggevolumen")
     limit = np.minimum(limit, bed)
@@ -745,15 +752,24 @@ def plan(body, options):
     spec = None
     if mode != "none":
         spec = Joint.read({**options, "shape": "round", "side": "a", "mode": mode}, auto=True)
-    pieces, nodes, contacts = partition(body, limit, spec)
-    origin = bounds(body)[0]
+    if staged:
+        pieces, nodes, contacts = staged.partition(limit)
+        origin = staged.origin
+    else:
+        pieces, nodes, contacts = partition(body, limit, spec)
+        origin = bounds(body)[0]
     joints, loose, missing = [], Counter(), []
     faces = {}
     engrave = options.get("engrave", mode != "none")
     if type(engrave) is not bool:
         raise CutError("Vælg, om samlenumre skal indgraveres.")
     wall = spec.wall if spec else number(options.get("wall", 1), 1, 10, "Kantafstand")
-    for i, j, axes, level in contacts:
+    for index, (i, j, axes, level) in enumerate(contacts, 1):
+        if staged:
+            staged.report(
+                39 + int(22 * index / len(contacts)),
+                f"Beregner samlinger · {index} af {len(contacts)}",
+            )
         section = pieces[i].aligned(axes).slice(level - 0.0001) ^ pieces[j].aligned(axes).slice(
             level + 0.0001
         )
@@ -762,7 +778,15 @@ def plan(body, options):
         first = len(joints)
         if spec:
             pins, _ = _connect(
-                pieces[i], pieces[j], axes, level, spec, limit, MAX_JOINTS - len(joints), section, engrave
+                pieces[i],
+                pieces[j],
+                axes,
+                level,
+                spec,
+                limit,
+                MAX_JOINTS - len(joints),
+                section,
+                engrave,
             )
             if not pins:
                 if len(joints) >= MAX_JOINTS:
@@ -782,7 +806,16 @@ def plan(body, options):
                     )
                 )
         faces[i + 1, j + 1] = (axes, level, section, list(range(first, len(joints))))
-    instructions = assembly(nodes, pieces, origin, faces, joints, engrave, wall)
+    instructions = assembly(
+        nodes,
+        pieces,
+        origin,
+        faces,
+        joints,
+        engrave,
+        wall,
+        progress=staged.report if staged else None,
+    )
     packs = list(_packs(loose, limit))
     sizes = [(p.top - p.low).round(6).tolist() for p in pieces] + [p["size"] for p in packs]
     existing = number(options.get("otherModels", 0), 0, MAX_MODELS, "Andre modeller")
@@ -805,6 +838,8 @@ def plan(body, options):
         layout=locations,
         plates=plates,
     )
+    if staged:
+        result.update(staged=True, islands=staged.islands)
     result["signature"] = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
     return result, pieces
 

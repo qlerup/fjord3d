@@ -113,6 +113,12 @@ ring = source.with_name("Ring.stl")
 trimesh.creation.annulus(r_min=6,r_max=23,height=9,sections=96).export(ring)
 app.upsert_file_record(folder, ring.name, ring, user.username, None)
 
+invalid = source.with_name("Test med hul.stl")
+broken = trimesh.creation.box(extents=[24,18,8])
+broken.update_faces([i for i in range(len(broken.faces)) if i != 1])
+broken.export(invalid)
+app.upsert_file_record(folder, invalid.name, invalid, user.username, None)
+
 @app.app.get('/' + os.environ.pop('QA_LOGIN'))
 def qa_login():
     app.login_user(user)
@@ -804,6 +810,27 @@ def check_stage(page, touch=False, run_slice=True):
     print("Three plates, independent part, camera, tool priority, six handles and manual fields OK",flush=True)
 
 
+def check_repair(page):
+    """Declining keeps the original. Accepting opens a second library file."""
+    page.set_viewport_size(dict(width=390, height=844))
+    original = urljoin(page.url, "/api/files/5/download")
+    raw = page.request.get(original).body()
+    page.click('.quick-slice[data-file-id="5"]')
+    page.wait_for_selector("#sliceModalStartBtn:enabled")
+    if page.is_visible("#lanLater"):
+        page.click("#lanLater")
+    expect(page.locator("#meshRepairDialog")).to_be_visible(timeout=25000)
+    expect(page.locator("#meshRepairTitle")).to_have_text("Manifoldfejl fundet")
+    expect(page.locator("#meshRepairErrors")).to_contain_text("3 åbne kanter")
+    page.click("#meshRepairNo")
+    expect(page.locator("#sliceModalFileName")).to_contain_text("Test med hul")
+    page.click("#checkSurface")
+    page.click("#meshRepairYes")
+    expect(page.locator("#sliceModalFileName")).to_contain_text("Repareret", timeout=25000)
+    assert page.request.get(original).body() == raw
+    print("Surface confirmation and verified copy OK")
+
+
 def check_partition(page):
     """Use a real mesh, renderer, native solid worker and STL library writes."""
     page.set_viewport_size(dict(width=1420,height=950))
@@ -878,19 +905,32 @@ def check_partition(page):
     page.fill("#splitWall","10")
     expect(page.locator("#splitApply")).to_be_disabled()
     expect(page.locator("#splitWarning")).to_be_visible(timeout=25000)
+    page.set_viewport_size(dict(width=390, height=844))
+    # Expanded settings and the warning must scroll above the action bar.
+    page.click("#splitMissing")
+    assert page.evaluate("""() => {
+        const bounds = selector => document.querySelector(selector).getBoundingClientRect();
+        return bounds('#splitScroll').bottom <= bounds('#splitCard .model-actions').top &&
+               bounds('#splitApply').bottom <= bounds('#splitCard').bottom;
+    }""")
     page.check("#splitAccept")
     expect(page.locator("#splitApply")).to_be_enabled()
+    page.set_viewport_size(dict(width=1420,height=950))
     page.fill("#splitWall","1")
     expect(page.locator("#splitStats")).to_contain_text("løse plugs",timeout=25000)
     expect(page.locator("#splitAccept")).not_to_be_checked()
     with page.expect_response(lambda r:r.url.endswith("/cut")) as output:
         page.click("#splitApply")
     assert output.value.ok,output.value.text()
-    plan = output.value.json()["plan"]
+    assert output.value.status == 202
+    expect(page.locator("#assemblyDownload")).to_be_visible(timeout=25000)
+    job_url = output.value.url.removesuffix("/cut") + "/cut-jobs/" + output.value.json()["job_id"]
+    published = page.request.get(job_url).json()
+    assert published["state"] == "ready"
+    plan = published["plan"]
     assert plan["count"] == 4 and len(plan["packs"]) == 1
     assert len(plan["assembly"]["steps"]) == 3
-    assert output.value.json()["guide"]["ext"] == ".pdf"
-    expect(page.locator("#assemblyDownload")).to_be_visible()
+    assert published["guide"]["ext"] == ".pdf"
     with page.expect_download() as downloaded:
         page.click("#assemblyDownload")
     assert downloaded.value.path().read_bytes().startswith(b"%PDF-")
@@ -1665,6 +1705,8 @@ def verify(url, login):
             check_stage(page,touch,run_slice=touch)
         page.click("#sliceModalCloseBtn")
         check_partition(page)
+        page.click("#sliceModalCloseBtn")
+        check_repair(page)
         page.click("#sliceModalCloseBtn")
         check_ring(page)
         page.click("#sliceModalCloseBtn")
