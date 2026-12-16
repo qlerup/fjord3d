@@ -12,10 +12,13 @@ import numpy as np
 import trimesh
 
 import slice_paint
+import slice_stl
 
 UNITS = {"micron": .001, "millimeter": 1, "centimeter": 10, "meter": 1000,
          "inch": 25.4, "foot": 304.8}
-MAX_FACES = 1_000_000
+MAX_FACES = 2_000_000
+MAX_STL_BYTES = 768 * 1024**2
+MAX_MODEL_BYTES = 192 * 1024**2
 MAX_PLATES = 144
 MAX_MODELS = 256
 
@@ -174,7 +177,7 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
     visits = 0
     with zipfile.ZipFile(path) as archive:
         if len(archive.infolist()) > 4096 or sum(i.file_size for i in archive.infolist()
-                                                 if i.filename.lower().endswith(".model")) > 100_000_000:
+                                                 if i.filename.lower().endswith(".model")) > MAX_MODEL_BYTES:
             raise ValueError("3MF-projektet er for stort.")
         names = {p.lower(): p for p in archive.namelist() if p.lower().endswith(".model")}
 
@@ -299,6 +302,8 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
 def load(path):
     if path.suffix.lower() == ".3mf":
         return project_mesh(path)
+    if path.stat().st_size >= 16 * 1024**2 and slice_stl.binary_count(path) is None:
+        return slice_stl.mesh(path, MAX_FACES)
     return trimesh.load(str(path), file_type="stl", force="mesh", process=False)
 
 
@@ -369,7 +374,7 @@ def combine_parts(primary, parts, bed):
         mesh = (project_mesh(source, plate=item["source_plate"], source_model=item.get("source_model"))
                 if source.suffix.lower() == ".3mf" else load(source))
         total += len(mesh.faces)
-        if total > 4 * MAX_FACES:
+        if total > 4_000_000:
             raise ValueError("Der er for mange trekanter på pladen. Flyt en del til en ny plade.")
         arrange(mesh, item["geometry"], item["rotation"], bed)
         lo, hi = mesh.bounds

@@ -95,7 +95,7 @@
   function filePreviewHtml(file) {
     const displayName = fileDisplayName(file);
     if (file.thumb_url) {
-      return `<img class="${file.is_3d_openable ? "mesh-thumb" : ""}" src="${esc(file.thumb_url)}" alt="${esc(displayName)}" loading="lazy">`;
+      return window.modelThumbnailHtml(file, displayName, esc);
     }
     if (file.external_cover_url) {
       return `<img src="${esc(file.external_cover_url)}" alt="${esc(displayName || "Link")}" loading="lazy" decoding="async">`;
@@ -177,7 +177,7 @@
   }
 
   function pendingThumbs() {
-    return state.files.filter(f => f.thumb_supported && !f.thumb_url && ["queued", "processing"].includes(f.thumb_status));
+    return state.files.filter(f => f.thumb_supported && ["queued", "processing"].includes(f.thumb_status));
   }
 
   function syncThumbPoller() {

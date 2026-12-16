@@ -27,57 +27,120 @@
 .stage-inputs input[type=checkbox] {width:16px; height:16px; margin:0; accent-color:var(--orange)}
 .slice-stage-tool-hint {white-space:nowrap; color:#b5c2d3; font-size:11px; text-shadow:0 1px 5px #000b}
 .slice-stage-tool-hint:empty {display:none}
-/* Both cut tools take over the inspector, leaving the full canvas for the
-   selected mesh. The previous workspace tab is preserved on cancel. */
-#sliceModal.model-editing :is(.workspace-tabs,.workspace-panel,.slice-studio-footer,#sliceLoadModel,#sliceSaveProject,#showProcess) {display:none}
-#sliceModal.model-editing .slice-studio-sidebar {grid-template-rows:minmax(0,1fr)}
-#sliceModal :is(#cutCard,#splitCard) {min-height:0; display:flex; flex-direction:column; gap:14px; padding:0 18px;
-  overflow:auto; overscroll-behavior:contain; scroll-padding-block:66px; color:var(--text); font-size:13px}
-#sliceModal :is(#cutCard,#splitCard)>* {flex:none}
-:is(#cutSettings,#splitSettings) :is(.select,input[type=number]) {width:100%; min-width:0; min-height:33px; border-radius:7px;
-  border:1px solid var(--border); background:var(--panel-2); color:var(--text); padding:6px 7px; font-size:13px}
-:is(#cutCard,#splitCard) .hint {color:var(--quiet); font-size:12px}
-#cutStatus.error,#splitStatus.error,#cutPins .invalid label {color:var(--danger)}
-#cutPins .invalid input {border-color:var(--danger)}
-#cutFit {align-self:center}
+/* Use the stage toolbar for isolated edits. The regular inspector keeps
+   its selected tab and scroll position while the model uses the full width. */
+#sliceModal.model-editing :is(.slice-studio-sidebar,.slice-studio-footer,#sliceLoadModel,#sliceSaveProject,#showProcess) {display:none}
+#sliceModal.model-editing .slice-studio-layout {grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr)}
+#sliceModal.model-editing .slice-stage-toolbar {width:min(766px,calc(100% - 16px))}
+#sliceModal.model-editing .stage-options {width:100%}
+#sliceModal .model-tool {display:grid; grid-template-columns:minmax(0,1fr); justify-content:stretch; align-items:start;
+  width:100%; min-width:0; max-height:min(46cqh,420px); padding:0 12px 9px; gap:8px;
+  overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#637186 transparent;
+  color-scheme:dark; color:#d5dce7; font-variant-numeric:tabular-nums}
+#sliceModal .model-tool:is(.hidden,[hidden]),#sliceModal .model-tool [hidden] {display:none!important}
+#sliceModal .model-tool :is(label,strong) {font-size:12px; color:#f0f3f8}
+#sliceModal .model-tool .dim-X {color:#ff9790}
+#sliceModal .model-tool .dim-Y {color:#87e8b6}
+#sliceModal .model-tool .dim-Z {color:#88bcff}
+#sliceModal .model-tool :is(input[type=number],select) {appearance:auto; color-scheme:dark; background:#303947; color:#fff;
+  border:1px solid #536173; border-radius:6px; height:30px; min-height:0; padding:2px 6px; width:auto;
+  min-width:0; font:inherit; font-weight:500; text-align:left}
+#sliceModal .model-tool input[type=number] {appearance:textfield; width:63px; text-align:center}
+#sliceModal .model-tool :is(input,select,button,summary):focus-visible {outline:1px solid #ff986b; outline-offset:1px}
+#sliceModal .model-tool button:disabled {opacity:.48; cursor:not-allowed}
+#sliceModal .model-tool .model-apply {background:var(--accent-2,#bd410f); color:white; padding-inline:16px}
+#sliceModal .model-tool .model-apply:hover:not(:disabled) {background:#d9480f}
+.model-heading,.model-heading strong,.model-actions,.model-row,#splitSummary,#splitWarning {display:flex; align-items:center; gap:8px}
+.model-heading {min-height:36px; border-bottom:1px solid #ffffff21; justify-content:space-between; color:#b3c1d3}
+.model-heading strong {white-space:nowrap; margin-right:4px}
+.model-heading strong .ui-icon {color:#ff986b}
+.model-heading button {flex:none}
+.model-heading span {margin-right:auto; font-size:11px}
+.model-heading :is(#splitClose,#cutClose) {background:transparent}
+.model-tool :is(#cutCollapse,#splitCollapse) {display:none}
+:is(#cutSettings,#splitSettings,#cutConnections) {display:grid; grid-template-columns:minmax(0,1fr); min-width:0;
+  padding:0; margin:0; border:0; gap:8px}
+.model-row {gap:8px 14px; flex-wrap:wrap; justify-content:space-between}
+#splitSize {gap:7px}
+.model-tool summary {cursor:pointer; color:#d7e2ef; font-weight:580; width:fit-content}
+.model-tool summary:hover {color:#ff986b}
+.assembly-options,.step-controls {justify-content:start}
+#splitSteps {border-radius:8px; background:#202936; padding:7px 10px; font-size:12px}
+#splitSteps summary {display:flex; align-items:center; gap:5px; width:100%}
+#splitSteps summary::before {content:"›"; color:#ff986b; font-size:17px; line-height:12px}
+#splitSteps[open] summary::before {transform:rotate(90deg)}
+#splitStepCount {color:#b8c8db; font-weight:500; margin-left:auto}
+.step-controls {margin-block:8px; gap:8px}
+#sliceModal #splitSteps button {font-size:20px; line-height:1; min-width:30px}
+#stepIndex {text-align:center; min-width:76px}
+#stepParts {display:flex; gap:6px; align-items:center; margin-left:6px}
+#stepHold {color:#85d5ff}
+#stepMove {color:#ffb387}
+#stepDirection {margin-left:auto}
+#stepMatches {display:flex; flex-wrap:wrap; gap:4px; max-height:76px; overflow:auto}
+#stepMatches span {background:#334254; color:#f3f6fa; border-radius:4px; padding:4px 7px; font-size:11px}
+#splitSteps p,#splitNoLabel {font-size:11px; margin:6px 0 0; color:#b9c9dd; line-height:1.45}
+#splitNoLabel {color:#ffd39e}
+#assemblyDownload {display:flex; justify-content:center; gap:6px; margin-top:10px; text-decoration:none}
+#assemblyDownload[hidden] {display:none!important}
+#splitConnectors[open] .model-row {margin-top:8px; justify-content:start}
+#splitExplain,#splitTip,#cutConnections span {font-size:11px; color:#b9c9dd; margin:0}
+#splitExplain {margin-top:5px}
+#splitTip {text-align:left}
+.model-actions {justify-content:space-between; border-top:1px solid #ffffff21; padding-top:7px}
+.model-actions .cut-buttons {margin-left:auto; flex:none}
+#splitSummary,#splitStats {flex-wrap:wrap; gap:5px 13px}
+#splitStats {display:flex}
+#splitStats:empty {display:none}
+#splitStats span::before {content:""; display:inline-block; width:8px; height:8px; border-radius:50%;
+  margin-right:5px; background:#ffdd52}
+#splitStats .loose::before {background:#75acff}
+#splitWarning {background:#513326; color:#ffddae; padding:8px; border-radius:6px; flex-wrap:wrap; justify-content:space-between}
+#splitWarning summary {color:#ffcd97}
+#splitPairs {max-height:62px; overflow:auto; margin-top:5px}
+#splitSummary[aria-busy=true] #splitStatus::before {content:""; display:inline-block; border:2px solid #657387; border-top-color:#ff986b;
+  width:11px; height:11px; border-radius:50%; vertical-align:-2px; margin-right:7px; animation:split-check 1s linear infinite}
+@keyframes split-check {to {transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce) {#splitSummary[aria-busy=true] #splitStatus::before {animation:none}}
+#sliceModal .model-tool :is(#cutStatus.error,#splitStatus.error,#cutPins .invalid label) {color:#ff9e96}
+#sliceModal .model-tool .invalid input {border-color:#ff9e96}
+#cutRange {flex:1; width:auto; min-width:94px; accent-color:#ff854e; margin:0}
+#cutConnections {border-top:1px solid #ffffff21; padding-top:8px}
+#cutConnections .model-row:has(#cutPins:not(:empty))>span {display:none}
+#cutPins {display:flex; gap:5px 10px; align-items:center; flex:1; min-width:0; overflow:auto; scrollbar-width:thin}
+#cutConnections .model-row:has(#cutPins) {min-height:36px}
+#cutPins:empty {display:none}
+#cutPins .cut-pin {flex:none; gap:7px; padding:2px 4px; background:#ffffff08; border-radius:6px}
+#cutPins .icon-btn {color:#cad6e5; border:none}
 :is(#cutHint,#splitHint) {position:absolute; z-index:2; bottom:14px; left:50%; transform:translateX(-50%); pointer-events:none;
   color:#b5ffe5; background:#072f2cee; border:1px solid #63dfbe; border-radius:9px; font-size:12px;
   padding:7px 12px; font-weight:600; text-align:center; width:max-content; max-width:94%; font-variant-numeric:tabular-nums}
 #splitHint {background:#171d27f5; color:#f6f7fa; border-color:#64748b}
-#splitStats {display:flex; flex-wrap:wrap; gap:4px 14px}
-#splitStats span::before {content:""; display:inline-block; width:9px; height:9px; border-radius:50%;
-  margin-right:5px; background:#ffdd52; border:1px solid #0002}
-#splitStats .loose::before {background:#173468}
 #cutHint.error {border-color:#fca7a7; color:#fff; background:#931a1af5}
 #slicePreviewCanvas.cut-invalid {cursor:not-allowed}
-#splitSize {grid-template-columns:repeat(3,minmax(0,1fr)); margin-top:8px}
-#splitSettings,#splitConnectors {display:grid; border:0; margin:0; padding:0; min-width:0; gap:10px}
-#splitSettings details>div {margin-top:8px}
-#splitSettings summary {cursor:pointer; font-weight:600}
-.split-mode {display:grid; align-items:center; grid-template-columns:auto minmax(0,1fr); gap:12px}
-#splitSummary,#splitWarning {display:grid; gap:5px; padding:10px; border-radius:8px; background:var(--panel-2)}
-#splitSummary .hint:empty {display:none}
-#splitWarning {background:#fff3dc; color:#8d3906; gap:10px}
-#splitPairs {font-variant-numeric:tabular-nums; max-height:72px; overflow:auto}
-#splitWarning label {align-items:start}
-:is(#cutTitle,#splitTitle),.cut-buttons {position:sticky; background:#fff; z-index:1}
-:is(#cutTitle,#splitTitle) {top:0; padding-block:14px; border-bottom:1px solid var(--border)}
-.cut-buttons {margin-top:auto; bottom:0; padding-block:12px; border-top:1px solid var(--border)}
-:is(#cutCollapse,#splitCollapse) {margin-left:auto; display:none}
-:is(#cutClose,#splitClose) {margin-left:auto}
-@media (max-width:880px) and (min-height:571px), (max-width:629px) {
-  #sliceModal.model-editing .slice-studio-layout {grid-template-rows:minmax(0,42dvh) minmax(0,1fr)}
-  #sliceModal.model-editing .slice-studio-layout:has(:is(#cutCard,#splitCard).minimized:not(.hidden)) {
-    grid-template-rows:minmax(0,1fr) 60px}
-  #sliceModal :is(#cutCard,#splitCard) {padding:0 12px; gap:10px}
-  :is(#cutTitle,#splitTitle),.cut-buttons {padding-block:8px}
-  :is(#cutCollapse,#splitCollapse) {display:flex}
-  :is(#cutClose,#splitClose) {margin-left:0}
-  :is(#cutCard,#splitCard).minimized>:not(#cutTitle,#splitTitle) {display:none}
-  #sliceModal :is(#cutSettings,#splitSettings) input[type=number] {font-size:16px}
+@container (width < 720px) or (height < 650px) {
+  #sliceModal .model-tool {padding:0 8px 7px; gap:6px; scroll-padding-block:42px}
+  .model-tool :is(#cutCollapse,#splitCollapse) {display:flex; margin-left:auto; white-space:nowrap}
+  .model-tool .model-heading {position:sticky; top:0; z-index:1; background:#171d27}
+  #sliceModal .model-tool.minimized {padding-bottom:0}
+  #sliceModal .model-tool.minimized>:not(.model-heading) {display:none}
+  .model-row {justify-content:center; gap:6px 10px}
+  .model-actions {flex-wrap:wrap}
+  #splitSize {justify-content:center}
+  #sliceModal .model-tool label {font-size:11px}
+  #sliceModal .model-tool input[type=number] {width:clamp(50px,14vw,64px); font-size:16px; padding:2px}
 }
-@media (max-height:470px) {
-  :is(#cutTitle,#splitTitle),.cut-buttons {position:static}
+@container (width < 520px) {
+  .model-heading {flex-wrap:wrap; gap:0 4px; padding-block:4px}
+  .model-heading span {order:4; flex-basis:100%}
+  #splitSize strong {flex-basis:100%; text-align:center}
+  #splitTip {display:none}
+  #cutRange {flex-basis:100%}
+  #sliceModal .model-tool .model-apply {padding-inline:10px}
+}
+@container (height < 420px) {
+  #sliceModal .model-tool {max-height:43cqh}
+  .model-heading span {display:none}
 }
 @container (width < 370px) {
   .slice-stage-tool-strip {gap:1px}

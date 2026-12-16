@@ -85,8 +85,6 @@
 .tree-actions #removePart {color:var(--danger)}
 #partsHint,#cutCard p {margin:0}
 #cutSettings,#cutConnections {border:none; min-width:0; margin:0; padding:0; display:grid; gap:11px}
-.cut-grid {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px}
-.cut-grid label {display:grid; gap:6px; align-content:end}
 #cutRange {width:100%; accent-color:var(--accent); margin:0}
 #cutSizes {display:block; font-variant-numeric:tabular-nums; text-align:center}
 #cutPins {display:grid; gap:6px}

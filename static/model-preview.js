@@ -23,6 +23,13 @@ window.loadFjordThree = async function () {
   throw lastError;
 };
 
+window.modelThumbnailHtml = function (file, displayName, esc) {
+  const warning = file.thumb_status === "ready" && file.thumb_error
+    ? `<span class="mesh-warning" title="${esc(file.thumb_error)}" aria-label="${esc(file.thumb_error)}">Ufuldstændig</span>`
+    : "";
+  return `<img class="${file.thumb_supported ? "mesh-thumb" : ""}" src="${esc(file.thumb_url)}" alt="${esc(displayName)}" loading="lazy" decoding="async">${warning}`;
+};
+
 /* A single canvas follows the active library card or the full preview.
    Coordinates match the slicer: X = width, Y = depth, Z = height. */
 window.initModelPreview = function ({ modules, grid, fileById, formatSize, selecting, canSlice, slice }) {
@@ -52,18 +59,25 @@ window.initModelPreview = function ({ modules, grid, fileById, formatSize, selec
 
   async function loadObject(file, lib, signal, thumbnail) {
     const { THREE:T, STLLoader, OBJLoader } = lib;
-    const url = file.ext === ".3mf" ? file.preview_model_url : file.content_url;
-    if (!url || new URL(url, location.href).origin !== location.origin) throw Error("missing model");
+    // Every card uses its own small, precomputed mesh. Never download the
+    // original upload on hover. The full viewer is a separate, explicit action.
+    const source = thumbnail ? file.thumb_url : file.ext === ".3mf" ? file.preview_model_url : file.content_url;
+    if (!source) throw Error("missing model");
+    const url = new URL(source, location.href);
+    if (url.origin !== location.origin) throw Error("external resource");
+    if (thumbnail) url.searchParams.set("turntable", "1");
     const response = await fetch(url, { signal, redirect:"error" });
-    if (!response.ok) throw Error("load failed");
-    if (thumbnail && Number(response.headers.get("content-length")) > 16 * 1024 * 1024) {
-      await response.body?.cancel();
-      throw Error("large preview");
-    }
+    if (!response.ok || response.status === 204) throw Error("model unavailable");
     const bytes = await response.arrayBuffer();
     signal.throwIfAborted();
     let object;
-    if (file.ext === ".stl") {
+    if (thumbnail) {
+      if (!bytes.byteLength || bytes.byteLength % 36 || bytes.byteLength > 200000*36) throw Error("invalid mesh");
+      const geometry = new T.BufferGeometry();
+      geometry.setAttribute("position",new T.BufferAttribute(new Float32Array(bytes),3));
+      geometry.computeVertexNormals();
+      object = new T.Mesh(geometry);
+    } else if (file.ext === ".stl") {
       const geometry = new STLLoader().parse(bytes);
       geometry.computeVertexNormals();
       object = new T.Mesh(geometry);
@@ -82,7 +96,7 @@ window.initModelPreview = function ({ modules, grid, fileById, formatSize, selec
     }
     const model = new T.Group();
     model.add(object);
-    if (native(file)) object.rotateOnWorldAxis(new T.Vector3(1,0,0), Math.PI/2);
+    if (!thumbnail && native(file)) object.rotateOnWorldAxis(new T.Vector3(1,0,0), Math.PI/2);
     object.traverse(node => {
       if (!node.isMesh) return;
       if (!thumbnail && !native(file)) {
@@ -451,8 +465,7 @@ window.initModelPreview = function ({ modules, grid, fileById, formatSize, selec
     if (!card || card === hovered) return;
     stopHover();
     const file = fileById(card.dataset.fileId);
-    if (!file?.is_3d_openable || file.is_external_link || file.file_size > 16*1024*1024 ||
-        !card.querySelector(".file-preview>img")) return;
+    if (!file?.thumb_url || file.is_external_link || !card.querySelector(".file-preview>img.mesh-thumb")) return;
     hovered = card;
     hoverTimer = setTimeout(() => {
       if (card === hovered && card.isConnected && card.matches(":hover") && !selecting() &&

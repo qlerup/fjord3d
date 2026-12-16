@@ -651,8 +651,16 @@ window.createSliceStage = function ({
     pointercancel:cancel,lostpointercapture:finish,wheel:()=>{follow=null;}})) {
     canvas.addEventListener(event,callback,{capture:true,signal:listeners.signal});
   }
+  // Changing a connector mode can add several rows below the toolbar.
+  // Leave the camera alone after the user has orbited or zoomed the model.
+  const toolbar = canvas.closest(".slice-studio-stage")?.querySelector(".slice-stage-toolbar");
+  const toolResize = toolbar && typeof ResizeObserver!=="undefined" ? new ResizeObserver(()=>{
+    if (live && follow==="model" && ["cut","split"].includes(project().tool)) fit("model");
+  }) : null;
+  toolResize?.observe(toolbar);
   function destroy() {
     live = false;
+    toolResize?.disconnect();
     listeners.abort();
     svg.replaceChildren();
     delete svg.dataset.tool;

@@ -227,7 +227,6 @@ def main():
         # A published plate also queues a thumbnail. Let its database write
         # finish before TemporaryDirectory removes the test storage.
         app.THUMB_QUEUE.join()
-        app.THUMB_DETAIL_QUEUE.join()
         print(f"{len(cases)-failed}/{len(cases)} passed")
         if failed:
             raise SystemExit(1)

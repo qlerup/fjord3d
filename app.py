@@ -16,7 +16,6 @@ import secrets
 import signal
 import shutil
 import sqlite3
-import struct
 import subprocess
 import tempfile
 import time
@@ -66,6 +65,9 @@ import slice_paint
 import slice_project
 import slice_project_api
 import slice_progress
+import slice_stl
+import thumbnail_mesh
+import thumbnail_sources
 import printer_store
 from tracking_providers import TrackingLookupResult, fetch_tracking, normalize_tracking_number
 
@@ -211,16 +213,13 @@ PRESUPPORTED_SORT_NAME_RE = re.compile(
     r"(?:^|\s)(?:pre\s*support(?:ed|s|et|eret)?|presupport(?:ed|s|et|eret)?|support(?:ed|s|et|eret|er)?)(?:\s|$)",
     re.IGNORECASE,
 )
-THUMB_RENDER_FACE_LIMIT = 200_000
+THUMB_RENDER_FACE_LIMIT = thumbnail_mesh.MAX_PREVIEW_FACES
 THUMB_SIZE_PX = int(str(os.getenv("THUMB_SIZE_PX", "320")) or "320")
-THUMB_FAST_SIZE_PX = int(str(os.getenv("THUMB_FAST_SIZE_PX", "220")) or "220")
-THUMB_FAST_SIZE_PX = max(96, min(THUMB_SIZE_PX, THUMB_FAST_SIZE_PX))
 try:
     THUMB_FAST_RENDER_FACE_LIMIT = int(str(os.getenv("THUMB_FAST_RENDER_FACE_LIMIT", "35000")) or "35000")
 except Exception:
     THUMB_FAST_RENDER_FACE_LIMIT = 35_000
 THUMB_FAST_RENDER_FACE_LIMIT = max(5_000, min(THUMB_RENDER_FACE_LIMIT, THUMB_FAST_RENDER_FACE_LIMIT))
-THUMB_DETAIL_PASS_ENABLED = str(os.getenv("THUMB_DETAIL_PASS_ENABLED", "1")).strip().lower() in {"1", "true", "yes", "on"}
 try:
     THUMB_WORKER_COUNT = int(str(os.getenv("THUMB_WORKER_COUNT", "2")) or "2")
 except Exception:
@@ -236,7 +235,7 @@ try:
 except Exception:
     THUMB_MESH_RENDER_MAX_BYTES = 512 * 1024 * 1024
 THUMB_MESH_RENDER_MAX_BYTES = max(0, min(50 * 1024 * 1024 * 1024, THUMB_MESH_RENDER_MAX_BYTES))
-THUMB_RENDER_STYLE_VERSION = "11"
+THUMB_RENDER_STYLE_VERSION = "12"
 FOLDER_PREVIEW_THUMB_LIMIT = 4
 THREEMF_THUMBNAIL_MAX_IMAGE_BYTES = 32 * 1024 * 1024
 LYS_MANIFEST_READ_BYTES = 2 * 1024 * 1024
@@ -364,15 +363,10 @@ if HEIC_CONVERSION_AVAILABLE:
 THUMB_QUEUE: "queue_mod.Queue[int]" = queue_mod.Queue()
 THUMB_QUEUE_LOCK = threading.Lock()
 THUMB_QUEUED_IDS: set[int] = set()
-THUMB_DETAIL_QUEUE: "queue_mod.Queue[int]" = queue_mod.Queue()
-THUMB_DETAIL_QUEUE_LOCK = threading.Lock()
-THUMB_DETAIL_QUEUED_IDS: set[int] = set()
 THUMB_CANCEL_LOCK = threading.Lock()
 THUMB_CANCELLED_IDS: set[int] = set()
 THUMB_WORKER_LOCK = threading.Lock()
 THUMB_WORKER_STARTED = False
-THUMB_DETAIL_WORKER_LOCK = threading.Lock()
-THUMB_DETAIL_WORKER_STARTED = False
 THUMB_DEFER_LOCK = threading.Lock()
 THUMB_DEFER_TOKENS: dict[str, float] = {}
 SLICE_WAKE = threading.Event()
@@ -1391,6 +1385,7 @@ def _safe_remove_thumbnail(rel_name: str) -> None:
         return
     try:
         thumb_path = _thumbnail_abs_path_from_rel(rel)
+        thumbnail_mesh.turntable_path(thumb_path).unlink(missing_ok=True)
         if thumb_path.exists() and thumb_path.is_file():
             thumb_path.unlink(missing_ok=True)
     except Exception:
@@ -1849,7 +1844,7 @@ def _set_file_thumbnail_state(
                 safe_status,
                 safe_rel or None,
                 safe_error[:1000] or None,
-                now_iso(),
+                datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"),
                 int(file_id),
             ),
         )
@@ -9216,7 +9211,9 @@ def _ensure_mesh_render_source_within_limit(mesh_path: Path, *, context: str = "
 def _load_mesh_for_thumbnail(mesh_path: Path):
     import trimesh
 
-    if mesh_path.suffix.lower() == ".3mf":
+    if mesh_path.suffix.lower() == ".stl" and mesh_path.stat().st_size >= 16 * 1024**2:
+        loaded = slice_geometry.load(mesh_path)
+    elif mesh_path.suffix.lower() == ".3mf":
         # Use the same bounded, plate-aware geometry importer as the slicer.
         # The generic trimesh 3MF loader requires optional dependencies and
         # can merge multiple build plates into one oversized scene.
@@ -9398,182 +9395,38 @@ def _render_turntable_frame(triangles: Any, output_png: Path, size: int) -> None
                 _TURNTABLE_FRAMES.pop(next(iter(_TURNTABLE_FRAMES)))
 
 
-def _render_triangles_thumbnail(triangles: Any, output_png: Path, *, size_px: int) -> None:
+def _render_triangles_thumbnail(triangles: Any, output_png: Path, *, size_px: int):
     import numpy as np
 
     triangles = np.asarray(triangles, dtype=float)
-    if triangles.ndim != 3 or triangles.shape[1:] != (3, 3) or len(triangles) == 0:
-        raise RuntimeError("Mesh is empty")
-    finite_mask = np.isfinite(triangles).all(axis=(1, 2))
-    triangles = triangles[finite_mask]
-    if len(triangles) == 0:
-        raise RuntimeError("Mesh is empty")
-
-    edge_a = triangles[:, 1] - triangles[:, 0]
-    edge_b = triangles[:, 2] - triangles[:, 0]
-    face_normals = np.cross(edge_a, edge_b)
-    norm_len = np.linalg.norm(face_normals, axis=1, keepdims=True)
-    valid_mask = norm_len[:, 0] > 1e-9
-    triangles = triangles[valid_mask]
-    face_normals = face_normals[valid_mask]
-    norm_len = norm_len[valid_mask]
-    if len(triangles) == 0:
-        raise RuntimeError("Mesh is empty")
-
-    safe_size_px = max(96, int(size_px or THUMB_SIZE_PX))
-    if _turntable_available():
-        try:
-            _render_turntable_frame(triangles, output_png, safe_size_px)
-            return
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            app.logger.warning("Could not capture first turntable frame: %s", exc)
-
-    # Development hosts without Studio's browser runtime can still generate previews.
-    import matplotlib
-    matplotlib.use("Agg")
-    from matplotlib import pyplot as plt
-    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
-
-    fig = plt.figure(figsize=(safe_size_px / 100.0, safe_size_px / 100.0), dpi=100)
-    ax = fig.add_subplot(111, projection="3d")
-    fig.patch.set_facecolor("none")
-    ax.set_facecolor("none")
-    ax.set_axis_off()
-
-    # Directional light similar to viewer; use smoothed per-face normals.
-    light = np.array([0.25, 0.45, 0.85], dtype=float)
-    light = light / np.linalg.norm(light)
-
-    safe_normals = face_normals / np.maximum(norm_len, 1e-9)
-
-    # Use abs(dot) to avoid random black patches from inconsistent winding,
-    # add a soft ambient floor and slight gamma for "solid" look.
-    intensity = np.clip(np.abs(safe_normals.dot(light)), 0.22, 1.0)
-    intensity = np.power(intensity, 0.9)
-    base_rgb = np.array([0.58, 0.70, 0.86], dtype=float)
-    face_rgb = np.clip((0.38 + 0.62 * intensity[:, None]) * base_rgb, 0.0, 1.0)
-    face_rgba = np.concatenate([face_rgb, np.ones((face_rgb.shape[0], 1), dtype=float)], axis=1)
-
-    poly = Poly3DCollection(triangles, linewidths=0.0, antialiaseds=False)
-    # Prefer average z-sort for better solidity in mplot3d (best-effort).
-    try:
-        poly.set_zsort("average")
-    except Exception:
-        pass
-    poly.set_facecolor(face_rgba)
-    poly.set_edgecolor((0.0, 0.0, 0.0, 0.0))
-    ax.add_collection3d(poly)
-
-    all_verts = triangles.reshape(-1, 3)
-    mins = all_verts.min(axis=0)
-    maxs = all_verts.max(axis=0)
-    center = (mins + maxs) / 2.0
-    span = float(max((maxs - mins).max(), 1e-8))
-    half = span * 0.58
-    ax.set_xlim(center[0] - half, center[0] + half)
-    ax.set_ylim(center[1] - half, center[1] + half)
-    ax.set_zlim(center[2] - half, center[2] + half)
-    ax.view_init(elev=24, azim=-38)
-    # All three limits have the same span. Applying model dimensions a
-    # second time squashed flat parts and exaggerated the height of tall ones.
-    ax.set_box_aspect((1.0, 1.0, 1.0))
-
-    try:
-        fig.tight_layout(pad=0.0)
-        if Image is None or ImageOps is None:
-            fig.savefig(str(output_png), dpi=100)
-            return
-        # The projected footprint varies considerably for flat and round models.
-        # Fit the visible pixels to the same margin, keeping the transparent background.
-        fig.set_dpi(175)
-        fig.canvas.draw()
-        image = Image.fromarray(np.asarray(fig.canvas.buffer_rgba()))
-        area = image.getbbox()
-        if not area:
-            raise RuntimeError("Empty thumbnail")
-        side = round(safe_size_px * .78)
-        image = ImageOps.contain(image.crop(area), (side, side), method=Image.Resampling.LANCZOS)
-        canvas = Image.new("RGBA", (safe_size_px, safe_size_px))
-        canvas.alpha_composite(image, ((safe_size_px-image.width)//2, (safe_size_px-image.height)//2))
-        canvas.save(output_png, format="PNG")
-    finally:
-        plt.close(fig)
-
-
-def _binary_stl_triangle_count(stl_path: Path) -> Optional[int]:
-    try:
-        size = int(stl_path.stat().st_size)
-        if size < 84:
-            return None
-        with stl_path.open("rb") as fh:
-            header = fh.read(84)
-        if len(header) < 84:
-            return None
-        count = int(struct.unpack("<I", header[80:84])[0])
-        expected = 84 + (count * 50)
-        if expected == size:
-            return count
-        if expected < size and (size - expected) <= 1024:
-            return count
-    except Exception:
-        return None
-    return None
-
-
-def _sample_binary_stl_triangles(stl_path: Path, *, face_limit: int):
-    import numpy as np
-
-    total = _binary_stl_triangle_count(stl_path)
-    if not total or total <= 0:
-        raise ThumbnailSkipped("Thumbnail sprunget over: stor ASCII/ukendt STL kan ikke samples sikkert.")
-
-    safe_limit = max(1000, int(face_limit or THUMB_FAST_RENDER_FACE_LIMIT))
-    sample_count = min(int(total), safe_limit)
-    if sample_count <= 0:
-        raise RuntimeError("Mesh is empty")
-
-    if sample_count == 1:
-        indices = [0]
-    else:
-        max_index = int(total) - 1
-        indices = [
-            min(max_index, int(round((i * max_index) / float(sample_count - 1))))
-            for i in range(sample_count)
-        ]
-
-    triangles = np.empty((len(indices), 3, 3), dtype=np.float32)
-    written = 0
-    with stl_path.open("rb") as fh:
-        for tri_index in indices:
-            try:
-                fh.seek(84 + (int(tri_index) * 50) + 12)
-                raw = fh.read(36)
-            except Exception:
-                continue
-            if len(raw) != 36:
-                continue
-            triangles[written] = np.frombuffer(raw, dtype="<f4", count=9).reshape(3, 3)
-            written += 1
-
-    if written <= 0:
-        raise RuntimeError("Mesh is empty")
-    return triangles[:written]
+    if triangles.ndim != 3 or triangles.shape[1:] != (3, 3) or not np.isfinite(triangles).all():
+        raise ValueError("Ugyldige trekanter i miniaturebilledet.")
+    normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+    triangles = triangles[np.linalg.norm(normals, axis=1) > 1e-9]
+    if not len(triangles):
+        raise ValueError("Modellen indeholder ingen flader.")
+    if not _turntable_available():
+        raise RuntimeError("3D-visningen kræver Fjord3D-containerens WebKit og Three.js.")
+    _render_turntable_frame(triangles, output_png, max(96, int(size_px or THUMB_SIZE_PX)))
+    return triangles
 
 
 def _render_large_stl_thumbnail(stl_path: Path, output_png: Path, *, size_px: int, face_limit: int) -> bool:
-    if _binary_stl_triangle_count(stl_path) is None:
-        return False
-    sample_limit = max(1000, min(int(face_limit or THUMB_FAST_RENDER_FACE_LIMIT), THUMB_FAST_RENDER_FACE_LIMIT))
-    triangles = _sample_binary_stl_triangles(stl_path, face_limit=sample_limit)
+    # Bound working memory independently of the size on disk. A thumbnail may
+    # simplify the surface, but should never drop every other face or add holes.
+    if stl_path.stat().st_size > 10 * 1024**3:
+        raise ThumbnailSkipped("STL-filen er større end 10 GB.")
+    blocks = slice_stl.triangles(stl_path, max_faces=200_000_000)
+    triangles = thumbnail_mesh.compact(blocks, face_limit)
     _render_triangles_thumbnail(triangles, output_png, size_px=size_px)
     return True
 
 
 def _render_mesh_thumbnail(mesh_path: Path, output_png: Path, *, size_px: int, face_limit: int) -> None:
+    if mesh_path.suffix.lower() == ".stl" and mesh_path.stat().st_size > 8 * 1024**2:
+        _render_large_stl_thumbnail(mesh_path, output_png, size_px=size_px, face_limit=face_limit)
+        return
     _ensure_mesh_render_source_within_limit(mesh_path, context="Thumbnail")
-
-    import numpy as np
-
     mesh = _load_mesh_for_thumbnail(mesh_path)
     try:
         mesh.remove_degenerate_faces()
@@ -9585,11 +9438,10 @@ def _render_mesh_thumbnail(mesh_path: Path, output_png: Path, *, size_px: int, f
 
     safe_face_limit = max(1000, int(face_limit or THUMB_RENDER_FACE_LIMIT))
     if len(faces) > safe_face_limit:
-        # Keep contiguous surface appearance instead of random sparse sampling.
-        step = max(1, int(np.ceil(len(faces) / float(safe_face_limit))))
-        faces = faces[::step]
-
-    triangles = verts[faces]
+        blocks = (verts[faces[i:i+50000]] for i in range(0, len(faces), 50000))
+        triangles = thumbnail_mesh.compact(blocks, safe_face_limit)
+    else:
+        triangles = verts[faces]
     if mesh_path.suffix.lower() in {".glb", ".gltf"}:
         # Match the Y-up to Z-up rotation applied by the browser viewer.
         triangles = triangles[:, :, [0, 2, 1]]
@@ -9597,80 +9449,54 @@ def _render_mesh_thumbnail(mesh_path: Path, output_png: Path, *, size_px: int, f
     _render_triangles_thumbnail(triangles, output_png, size_px=size_px)
 
 
-def _generate_thumbnail_file(file_row: sqlite3.Row, *, detailed: bool = False) -> str:
+def _generate_thumbnail_file(file_row: sqlite3.Row) -> tuple[str, str]:
+    """One bounded model supplies the poster and every frame during hover."""
     ext = str(file_row["ext"] or "").lower()
-    file_id = int(file_row["id"])
-    rel_name = _thumbnail_rel_name(file_id)
-    thumb_path = _thumbnail_abs_path_from_rel(rel_name)
-
-    source_path = file_disk_path(file_row)
-    if not source_path.exists() or not source_path.is_file():
+    rel_name = _thumbnail_rel_name(int(file_row["id"]))
+    poster = _thumbnail_abs_path_from_rel(rel_name)
+    source = file_disk_path(file_row)
+    if not source.is_file():
         raise RuntimeError("Source file missing on disk")
-
     THUMBS_DIR.mkdir(parents=True, exist_ok=True)
-    temp_output = thumb_path.with_suffix(".tmp.png")
-    if temp_output.exists():
-        temp_output.unlink(missing_ok=True)
+    warnings = set()
 
-    render_source = source_path
-    render_size_px = THUMB_SIZE_PX if detailed else THUMB_FAST_SIZE_PX
-    render_face_limit = THUMB_RENDER_FACE_LIMIT if detailed else THUMB_FAST_RENDER_FACE_LIMIT
-    with tempfile.TemporaryDirectory(prefix="thumb-", dir=str(DATA_DIR)) as tmp:
-        tmp_dir = Path(tmp)
+    with tempfile.TemporaryDirectory(prefix=".card-", dir=THUMBS_DIR) as tmp:
+        pending = Path(tmp) / rel_name
         if ext == ".3mf":
-            # The slicer already wrote a preview for this exact plate. Reuse it
-            # for print archives rather than rebuilding the source mesh.
-            if _is_slice_output_ext(ext, source_path.name) and _write_3mf_embedded_thumbnail(
-                source_path, temp_output, size_px=render_size_px
-            ):
-                temp_output.replace(thumb_path)
-                return rel_name
-            # Use the same lighting, camera and transparent canvas as STL. Keep a
-            # vendor preview for sliced archives or projects without readable meshes.
-            try:
-                _render_mesh_thumbnail(source_path, temp_output, size_px=render_size_px, face_limit=render_face_limit)
-            except Exception:
-                if not _write_3mf_embedded_thumbnail(source_path, temp_output, size_px=render_size_px):
-                    raise
-            temp_output.replace(thumb_path)
-            return rel_name
-        if ext in {".lys", ".lyt"}:
-            if _write_lys_embedded_thumbnail(source_path, temp_output, size_px=render_size_px):
-                temp_output.replace(thumb_path)
-                return rel_name
-            raise RuntimeError("LYS/LYT preview.png not found")
-        if ext == ".pwscene":
-            if _write_pwscene_embedded_thumbnail(source_path, temp_output, size_px=render_size_px):
-                temp_output.replace(thumb_path)
-                return rel_name
-            raise RuntimeError("PWSCENE preview image not found")
-
-        if ext == ".stl" and _mesh_render_source_exceeds_limit(source_path):
-            if _render_large_stl_thumbnail(
-                source_path,
-                temp_output,
-                size_px=render_size_px,
-                face_limit=render_face_limit,
-            ):
-                temp_output.replace(thumb_path)
-                return rel_name
-
-        _ensure_mesh_render_source_within_limit(source_path, context="Thumbnail")
-        if ext in {".step", ".stp"}:
-            converted_obj, convert_error = _convert_step_to_obj(source_path, tmp_dir)
-            if not converted_obj:
-                raise RuntimeError(f"STEP conversion failed: {convert_error}")
-            render_source = converted_obj
-
-        _render_mesh_thumbnail(
-            render_source,
-            temp_output,
-            size_px=render_size_px,
-            face_limit=render_face_limit,
-        )
-
-    temp_output.replace(thumb_path)
-    return rel_name
+            # An image-only print archive has no model to rotate.
+            with zipfile.ZipFile(source) as archive:
+                has_model = any(i.filename.lower() == "3d/3dmodel.model" for i in archive.infolist())
+            if not has_model and _is_slice_output_ext(ext, source.name):
+                if not _write_3mf_embedded_thumbnail(source, pending, size_px=THUMB_SIZE_PX):
+                    raise ValueError("Printfilen indeholder ingen model eller pladevisning.")
+                pending.replace(poster)
+                thumbnail_mesh.turntable_path(poster).unlink(missing_ok=True)
+                return rel_name, ""
+            blocks = thumbnail_sources.project(source)
+        elif ext in {".lys", ".lyt"}:
+            blocks = thumbnail_sources.scene(source, *_read_lys_manifest(source))
+        elif ext == ".pwscene":
+            blocks = thumbnail_sources.scene(source)
+        elif ext == ".stl":
+            blocks = thumbnail_sources.stl(source, warnings)
+        elif ext == ".obj":
+            blocks = thumbnail_sources.obj(source)
+        else:
+            _ensure_mesh_render_source_within_limit(source, context="Thumbnail")
+            if ext in {".step", ".stp"}:
+                converted, error = _convert_step_to_obj(source, Path(tmp))
+                if not converted:
+                    raise RuntimeError(f"STEP conversion failed: {error}")
+                blocks = thumbnail_sources.obj(converted)
+            else:
+                mesh = _load_mesh_for_thumbnail(source)
+                blocks = thumbnail_sources.gltf(mesh)
+        points = thumbnail_mesh.compact(blocks, THUMB_RENDER_FACE_LIMIT)
+        vertices = _render_triangles_thumbnail(points, pending, size_px=THUMB_SIZE_PX)
+        thumbnail_mesh.write_turntable(pending, vertices)
+        thumbnail_mesh.turntable_path(pending).replace(thumbnail_mesh.turntable_path(poster))
+        pending.replace(poster)
+    return rel_name, " ".join(sorted(warnings))
 
 
 def _thumbnail_cancel_mark(file_id: int) -> None:
@@ -9716,10 +9542,7 @@ def _process_thumbnail_for_file_id(file_id: int) -> None:
 
     _set_file_thumbnail_state(int(file_id), "processing", thumb_rel=existing_rel, error="")
     try:
-        # A single full-resolution capture avoids starting a second browser and
-        # briefly showing a mesh with sampled-out triangles for small uploads.
-        complete = ext in {".stl", ".obj", ".3mf", ".glb", ".gltf"} and _turntable_available()
-        rel_name = _generate_thumbnail_file(row, detailed=complete)
+        rel_name, warning = _generate_thumbnail_file(row)
         if _thumbnail_cancel_requested(int(file_id)):
             if rel_name and rel_name != existing_rel:
                 _safe_remove_thumbnail(rel_name)
@@ -9727,13 +9550,7 @@ def _process_thumbnail_for_file_id(file_id: int) -> None:
             return
         if existing_rel and existing_rel != rel_name:
             _safe_remove_thumbnail(existing_rel)
-        _set_file_thumbnail_state(int(file_id), "ready", thumb_rel=rel_name, error="")
-        try:
-            is_large_stl = ext == ".stl" and _mesh_render_source_exceeds_limit(file_disk_path(row))
-        except Exception:
-            is_large_stl = False
-        if not complete and not is_large_stl:
-            enqueue_thumbnail_detail(int(file_id))
+        _set_file_thumbnail_state(int(file_id), "ready", thumb_rel=rel_name, error=warning)
     except ThumbnailSkipped as exc:
         if _thumbnail_cancel_requested(int(file_id)):
             _set_file_thumbnail_state(int(file_id), "cancelled", thumb_rel=existing_rel, error="")
@@ -9855,86 +9672,6 @@ def enqueue_pending_thumbnails_if_ready(limit: int = 1000) -> int:
     for row in rows:
         enqueue_thumbnail(int(row["id"]))
     return len(rows)
-
-
-def _thumbnail_quick_queue_is_idle() -> bool:
-    with THUMB_QUEUE_LOCK:
-        return len(THUMB_QUEUED_IDS) == 0
-
-
-def _wait_for_thumbnail_quick_queue_idle() -> None:
-    while not _thumbnail_quick_queue_is_idle():
-        time.sleep(0.35)
-
-
-def _process_thumbnail_detail_for_file_id(file_id: int) -> None:
-    fid = int(file_id)
-    if _thumbnail_cancel_requested(fid):
-        return
-
-    with closing(get_conn()) as conn:
-        row = conn.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
-
-    if row is None:
-        return
-
-    ext = str(row["ext"] or "").lower()
-    if not _supports_thumbnail_for_ext(ext):
-        return
-
-    status_now = str(row["thumb_status"] or "none").strip().lower()
-    if status_now in {"cancelled", "error", "none"}:
-        return
-
-    existing_rel = str(row["thumb_rel"] or "").strip()
-    if not existing_rel:
-        return
-
-    try:
-        rel_name = _generate_thumbnail_file(row, detailed=True)
-        if _thumbnail_cancel_requested(fid):
-            return
-        _set_file_thumbnail_state(fid, "ready", thumb_rel=rel_name, error="")
-    except Exception:
-        # Keep quick thumbnail even if detail pass fails.
-        return
-
-
-def _thumbnail_detail_worker_loop() -> None:
-    while True:
-        file_id = THUMB_DETAIL_QUEUE.get()
-        fid = int(file_id)
-        try:
-            _wait_for_thumbnail_quick_queue_idle()
-            _process_thumbnail_detail_for_file_id(fid)
-        except Exception:
-            pass
-        finally:
-            with THUMB_DETAIL_QUEUE_LOCK:
-                THUMB_DETAIL_QUEUED_IDS.discard(fid)
-            THUMB_DETAIL_QUEUE.task_done()
-
-
-def _start_thumbnail_detail_worker_if_needed() -> None:
-    global THUMB_DETAIL_WORKER_STARTED
-    with THUMB_DETAIL_WORKER_LOCK:
-        if THUMB_DETAIL_WORKER_STARTED:
-            return
-        THUMB_DETAIL_WORKER_STARTED = True
-    t = threading.Thread(target=_thumbnail_detail_worker_loop, daemon=True, name="thumbnail-detail-worker")
-    t.start()
-
-
-def enqueue_thumbnail_detail(file_id: int) -> None:
-    if not THUMB_DETAIL_PASS_ENABLED:
-        return
-    fid = int(file_id)
-    with THUMB_DETAIL_QUEUE_LOCK:
-        if fid in THUMB_DETAIL_QUEUED_IDS:
-            return
-        THUMB_DETAIL_QUEUED_IDS.add(fid)
-    _start_thumbnail_detail_worker_if_needed()
-    THUMB_DETAIL_QUEUE.put(fid)
 
 
 def _serialize_zip_job_row(row: sqlite3.Row) -> dict:
@@ -10168,7 +9905,6 @@ def _bootstrap_thumbnail_queue() -> None:
           AND lower(COALESCE(thumb_status,'')) NOT IN ('cancelled','skipped')
           AND (thumb_rel IS NULL OR TRIM(thumb_rel)='' OR lower(COALESCE(thumb_status,'')) IN ('queued','processing','error'))
         ORDER BY id DESC
-        LIMIT 2000
     """
     with closing(get_conn()) as conn:
         rows = conn.execute(sql, tuple(sorted(THUMBABLE_3D_EXTENSIONS))).fetchall()
@@ -11989,63 +11725,29 @@ def _send_project_printed_sms(
 
 
 def migrate_thumbnail_render_style_if_needed() -> None:
-    current = str(get_setting("thumb_render_style_version", "") or "").strip()
-    if current == THUMB_RENDER_STYLE_VERSION:
+    """Schedule every missing turntable once, without blanking library cards."""
+    key = "thumb_render_style_version"
+    if get_setting(key) == THUMB_RENDER_STYLE_VERSION:
         return
-    if current in {"9", "10"}:
-        # Keep serving existing images. Version 10 already rendered the meshes,
-        # but an empty first plate could leave a completely transparent fallback.
-        with closing(get_conn()) as conn:
-            rows = conn.execute("""SELECT id, thumb_rel FROM files
-                                   WHERE lower(ext)='.3mf' AND thumb_status='ready'""").fetchall()
-            rebuild = []
-            for row in rows:
-                if current == "10" and Image is not None:
-                    try:
-                        with Image.open(_thumbnail_abs_path_from_rel(row["thumb_rel"])) as image:
-                            if image.getbbox():
-                                continue
-                    except (OSError, ValueError, Image.DecompressionBombError):
-                        pass
-                rebuild.append((row["id"],))
-            conn.executemany("UPDATE files SET thumb_status='queued' WHERE id=? AND thumb_status='ready'", rebuild)
-            conn.commit()
-        set_setting("thumb_render_style_version", THUMB_RENDER_STYLE_VERSION)
-        return
-
-    rels_to_remove: list[str] = []
+    placeholders = ",".join("?" for _ in THUMBABLE_3D_EXTENSIONS)
     with closing(get_conn()) as conn:
         rows = conn.execute(
-            f"""
-            SELECT id, thumb_rel
-            FROM files
-            WHERE lower(COALESCE(ext,'')) IN ({",".join("?" for _ in THUMBABLE_3D_EXTENSIONS)})
-            """,
+            f"""SELECT id, thumb_rel, thumb_updated_at
+                FROM files WHERE lower(ext) IN ({placeholders})
+                AND lower(COALESCE(thumb_status,'')) != 'cancelled'""",
             tuple(sorted(THUMBABLE_3D_EXTENSIONS)),
-        ).fetchall()
-
-        for row in rows:
-            rel = str(row["thumb_rel"] or "").strip()
-            if rel:
-                rels_to_remove.append(rel)
-
-        conn.execute(
-            f"""
-            UPDATE files
-            SET thumb_rel='',
-                thumb_status='queued',
-                thumb_error='',
-                thumb_updated_at=?
-            WHERE lower(COALESCE(ext,'')) IN ({",".join("?" for _ in THUMBABLE_3D_EXTENSIONS)})
-            """,
-            (now_iso(), *tuple(sorted(THUMBABLE_3D_EXTENSIONS))),
         )
-        conn.commit()
-
-    for rel in rels_to_remove:
-        _safe_remove_thumbnail(rel)
-
-    set_setting("thumb_render_style_version", THUMB_RENDER_STYLE_VERSION)
+        rebuild = []
+        for row in rows:
+            if (poster := file_thumb_path(row)) and thumbnail_mesh.current_turntable(poster):
+                continue
+            rebuild.append((row["id"], row["thumb_updated_at"]))
+        # An already running upload may have finished while checking the cache.
+        with conn:
+            conn.executemany("""UPDATE files SET thumb_status='queued', thumb_error=NULL
+                                WHERE id=? AND thumb_updated_at IS ? AND lower(COALESCE(thumb_status,''))!='cancelled'""", rebuild)
+            conn.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                         (key, THUMB_RENDER_STYLE_VERSION))
 
 
 def _clean_folder_kind(value: str) -> str:
@@ -13103,6 +12805,16 @@ def _thumb_url_for_row(row: sqlite3.Row, endpoint: str, **params: Any) -> str:
 
 
 def _send_thumb_response_cached(thumb_path: Path) -> Any:
+    if request.args.get("turntable") == "1":
+        model = thumbnail_mesh.current_turntable(thumb_path)
+        if not model:
+            return "", 204
+        response = send_file(model, mimetype="application/octet-stream", conditional=False)
+        response.headers["Content-Encoding"] = "gzip"
+        response.headers["Cache-Control"] = "private, no-cache"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.make_conditional(request)
+        return response
     response = send_file(thumb_path, mimetype="image/png", as_attachment=False)
     response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
     return response
@@ -13421,9 +13133,8 @@ def serialize_file_row(
     can_slice = (_supports_slicing_for_ext(_effective_file_ext(ext, str(row["filename"] or "")))
                  and not str(row["filename"]).lower().endswith(".gcode.3mf"))
     slice_status = str(row["slice_status"] or "none").strip().lower() or "none"
-    # 3MF uses a cached GLB exported from the first populated plate.
-    # .lys/.lyt/.pwscene thumbnails are extracted from embedded preview images, not rendered as 3D preview models.
-    preview_3d_thumbnail = ext in THUMBABLE_3D_EXTENSIONS and ext not in {".lys", ".lyt", ".pwscene"} and not _is_slice_output_ext(ext, row["filename"])
+    # The full viewer uses separate resources from the small turntable on each card.
+    full_preview = ext in THUMBABLE_3D_EXTENSIONS and ext not in {".lys", ".lyt", ".pwscene"} and not _is_slice_output_ext(ext, row["filename"])
     thumb_supported = _supports_thumbnail_for_ext(ext)
     thumb_status = str(row["thumb_status"] or "none").strip().lower() or "none"
     thumb_rel = str(row["thumb_rel"] or "").strip()
@@ -13447,7 +13158,7 @@ def serialize_file_row(
             token=share_token,
             file_id=int(row["id"]),
         ) if has_thumb else ""
-        if preview_3d_thumbnail:
+        if full_preview:
             if ext in {".glb", ".gltf"}:
                 preview_model_url = content_url
             else:
@@ -13460,7 +13171,7 @@ def serialize_file_row(
             "api_file_thumb",
             file_id=int(row["id"]),
         ) if has_thumb else ""
-        if preview_3d_thumbnail:
+        if full_preview:
             if ext in {".glb", ".gltf"}:
                 preview_model_url = content_url
             else:
@@ -13496,7 +13207,7 @@ def serialize_file_row(
         "thumb_url": thumb_url,
         "is_3d": is_3d,
         "is_3d_openable": is_3d_openable and not is_external_link,
-        "preview_3d_thumbnail": preview_3d_thumbnail,
+        "preview_3d_thumbnail": bool(thumb_supported and has_thumb and not is_external_link),
         "preview_model_url": preview_model_url,
         "thumb_supported": bool(thumb_supported),
         "is_external_link": bool(is_external_link),
@@ -18200,7 +17911,7 @@ def _import_studio_project(path, plate=1, private=()):
 _cut_lock = threading.BoundedSemaphore(1)
 
 
-def _store_cut_parts(source, directory, keys):
+def _store_cut_parts(source, directory, keys, *, guide=False):
     """Publish every output together. A failed cut never replaces a library file."""
     folder, destination = folder_abs_path(source["folder_path"])
     stem = Path(source["filename"]).stem.encode("utf-8")[:180].decode("utf-8", "ignore")
@@ -18214,6 +17925,15 @@ def _store_cut_parts(source, directory, keys):
                     or current["uploaded_at"] != source["uploaded_at"]
                     or not user_can_access_file(current_user, current, "upload")):
                 raise ValueError("Originalen er flyttet eller ændret. Åbn modellen igen.")
+            guide_record = None
+            if guide:
+                name = _allocate_unique_move_filename(conn, folder, f"{stem} - Samlevejledning.pdf", 0)
+                path = destination / name
+                with (directory / "assembly.pdf").open("rb") as src, path.open("xb") as dst:
+                    created.append(path)
+                    shutil.copyfileobj(src, dst)
+                guide_record = upsert_file_record(folder, name, path, current_user.username,
+                                                  None, transaction=conn)
             for key in keys:
                 label = labels.get(key)
                 if label is None:
@@ -18237,7 +17957,7 @@ def _store_cut_parts(source, directory, keys):
             enqueue_thumbnail(row["id"])
         except Exception:
             app.logger.exception("Could not enqueue cut thumbnail")
-    return [serialize_file_row(row) for row in records]
+    return [serialize_file_row(row) for row in records], serialize_file_row(guide_record) if guide_record else None
 
 
 @app.post("/api/files/<int:file_id>/cut")
@@ -18265,7 +17985,9 @@ def api_cut_model(file_id):
             worker = subprocess.run(
                 [sys.executable, str(ROOT_DIR / "slice_cut.py"), str(source), workdir],
                 input=json.dumps(body).encode(), capture_output=True, timeout=75,
-                env={**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"})
+                # Native geometry threads can otherwise reserve one large malloc
+                # arena per core, exhausting the worker's virtual memory limit.
+                env={**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MALLOC_ARENA_MAX": "2"})
             if worker.returncode:
                 return jsonify(ok=False, error="Modellen kunne ikke skæres. Kontrollér filen og snittet."), 400
             result = json.loads(worker.stdout)
@@ -18273,8 +17995,8 @@ def api_cut_model(file_id):
                 return jsonify(ok=False, error=result["error"]), 400
             if body.get("action") in ("preview", "auto"):
                 return jsonify(ok=True, **result)
-            items = _store_cut_parts(row, Path(workdir), result["parts"])
-            return jsonify(ok=True, items=items, **result)
+            items, guide = _store_cut_parts(row, Path(workdir), result["parts"], guide=result.pop("guide", False))
+            return jsonify(ok=True, items=items, guide=guide, **result)
     except subprocess.TimeoutExpired:
         return jsonify(ok=False, error="Snittet tog for lang tid. Prøv en enklere model."), 408
     except ValueError as exc:
@@ -18295,6 +18017,21 @@ def api_slice_preview(file_id, kind):
     if not current_user.is_admin or row is None or not user_can_access_file(current_user, row, "view"):
         return jsonify(ok=False, error="Ingen adgang."), 403
     path = file_disk_path(row)
+    if kind == "stl" and path.suffix.lower() == ".stl" and path.is_file():
+        # Send large text STLs as float32 corners. Preserve facet order, avoid
+        # turning hundreds of megabytes into a browser string plus JS arrays.
+        try:
+            if slice_stl.binary_count(path) is not None:
+                return send_file(path, mimetype="model/stl")
+            if path.stat().st_size > slice_geometry.MAX_STL_BYTES:
+                return jsonify(ok=False, error="STL-filen er større end 768 MB."), 413
+            stream = io.BytesIO()
+            for points in slice_stl.triangles(path, slice_geometry.MAX_FACES):
+                stream.write(points.astype("<f4", copy=False).tobytes())
+            stream.seek(0)
+            return send_file(stream, mimetype="application/octet-stream")
+        except ValueError as exc:
+            return jsonify(ok=False, error=str(exc)), 400
     if path.suffix.lower() != ".3mf":
         return jsonify(ok=False, error="Vælg en 3MF-fil."), 400
     try:
@@ -23750,7 +23487,7 @@ def api_share_files(token: str):
         if not ids:
             return jsonify(ok=False, error="Vælg mellem 1 og 200 filer"), 400
         placeholders = ",".join("?" for _ in ids)
-        query = ("SELECT id, folder_path, printed, thumb_rel, thumb_updated_at, thumb_status "
+        query = ("SELECT id, folder_path, printed, thumb_rel, thumb_updated_at, thumb_status, thumb_error "
                  f"FROM files WHERE ({where_sql}) AND id IN ({placeholders})")
         params = [*params, *ids]
     else:
@@ -23771,6 +23508,7 @@ def api_share_files(token: str):
     if thumbnails_only:
         return jsonify(ok=True, items=[
             dict(id=r["id"], thumb_status=r["thumb_status"] or "none",
+                 thumb_error=r["thumb_error"] if r["thumb_status"] == "ready" else "",
                  thumb_url=_thumb_url_for_row(r, "api_share_file_thumb", token=token, file_id=r["id"])
                  if r["thumb_rel"] else "") for r in rows
         ])

@@ -32,6 +32,8 @@
     <label class="dim-{{ axis }}"><input type="checkbox" id="geoM{{ axis }}"> Spejl {{ axis }}</label>
     {% endfor %}
   </div>
+  {% include 'slice-cut.html' %}
+  {% include 'slice-split.html' %}
   <div data-tool="paint" id="paintPanel" hidden class="stage-inputs">
     <div class="paint-row">
       <select aria-label="Maleværktøj" id="paintMode">

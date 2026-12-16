@@ -10,6 +10,7 @@ import trimesh
 
 import slice_geometry as geometry
 import slice_partition as partition
+import slice_stl
 from slice_connectors import (
     AXES,
     MAX_PINS,
@@ -33,7 +34,7 @@ def solid_of(mesh):
         or not np.isfinite(mesh.vertices).all()
         or np.max(np.abs(mesh.vertices)) > 1e6
     ):
-        raise CutError("Vælg en gyldig model med højst 1.000.000 trekanter.")
+        raise CutError("Vælg en gyldig model med højst 2.000.000 trekanter.")
 
     def convert():
         data = md.Mesh(
@@ -58,7 +59,7 @@ def mesh_of(body):
     if body.status() != md.Error.NoError or body.is_empty() or body.volume() <= 0:
         raise CutError("Snittet giver en tom eller ugyldig del. Flyt snitplanet eller samlingerne.")
     if body.num_tri() > geometry.MAX_FACES:
-        raise CutError("En del efter snittet har flere end 1.000.000 trekanter.")
+        raise CutError("En del efter snittet har flere end 2.000.000 trekanter.")
     data = body.to_mesh()
     return trimesh.Trimesh(vertices=data.vert_properties[:, :3], faces=data.tri_verts, process=False)
 
@@ -175,13 +176,14 @@ def cut(mesh, options):
     return result
 
 
-def process(mesh, options, output):
+def process(mesh, options, output, source_name="Model"):
     """Report a preview without writing, or materialise exactly the reviewed plan."""
     action = options.get("action", "cut")
     if action == "auto":
         return {"suggestion": auto_pins(mesh, options)}
     if action in ("preview", "divide"):
-        plan, pieces = partition.plan(prepared(mesh, options), options)
+        body = prepared(mesh, options)
+        plan, pieces = partition.plan(body, options)
         if action == "preview":
             return {"plan": plan}
         if plan["count"] < 2:
@@ -190,13 +192,21 @@ def process(mesh, options, output):
             raise CutError("Opdelingen er ændret. Tjek den nye forhåndsvisning.")
         if plan["missing"] and options.get("allowMissing") is not True:
             raise CutError("Bekræft de snitflader, hvor der mangler plads til en plug.")
+        make_guide = options.get("guide") is True and bool(plan["assembly"]["steps"])
+        if make_guide:
+            import slice_guide
+
+            origin = bounds(body)[0]
+            meshes = []
         keys = []
         total = 0
         for (key, solid), size in zip(partition.build(plan, pieces), plan["sizes"], strict=True):
             model = mesh_of(solid)
             total += len(model.faces)
             if total > geometry.MAX_FACES:
-                raise CutError("Delene har tilsammen flere end 1.000.000 trekanter. Vælg større dele.")
+                raise CutError("Delene har tilsammen flere end 2.000.000 trekanter. Vælg større dele.")
+            if make_guide and key.startswith("part"):
+                meshes.append(slice_guide.illustration_mesh(solid, origin))
             model.apply_translation([*-model.bounds.mean(axis=0)[:2], -model.bounds[0, 2]])
             # Verify the same float32 vertices the printer will receive.
             extents = np.ptp(np.asarray(model.vertices, dtype=np.float32), axis=0)
@@ -206,7 +216,11 @@ def process(mesh, options, output):
                 raise CutError("En færdig del overskrider målene. Justér delstørrelsen.")
             model.export(output / (key + ".stl"))
             keys.append(key)
-        return {"parts": keys, "plan": plan}
+        if make_guide:
+            active = int(number(options.get("activePlate", 1), 1, geometry.MAX_PLATES, "Aktiv plade"))
+            other = int(options.get("otherPlates", 0))
+            slice_guide.write_guide(output / "assembly.pdf", source_name, plan, meshes, active, other)
+        return {"parts": keys, "plan": plan, "guide": make_guide}
     if action != "cut":
         raise CutError("Ukendt snitværktøj.")
     parts = cut(mesh, options)
@@ -225,19 +239,28 @@ def run():
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
     source, output = map(Path, sys.argv[1:])
     options = json.load(sys.stdin)
-    if not isinstance(options, dict) or source.stat().st_size > 128 * 1024**2:
-        raise CutError("Snit understøtter modeller på op til 128 MB.")
+    if not isinstance(options, dict):
+        raise CutError("Kontrollér indstillingerne for snittet.")
     if source.suffix.lower() == ".3mf":
+        if source.stat().st_size > 128 * 1024**2:
+            raise CutError("Snit understøtter 3MF-filer på op til 128 MB.")
         mesh = geometry.project_mesh(
             source, plate=options.get("source_plate", 1), source_model=options.get("source_model")
         )
     else:
-        mesh = geometry.load(source)
-    print(json.dumps(process(mesh, options, output), allow_nan=False))
+        if source.stat().st_size > geometry.MAX_STL_BYTES:
+            raise CutError("Snit understøtter STL-filer på op til 768 MB og 2.000.000 trekanter.")
+        try:
+            mesh = slice_stl.mesh(source, geometry.MAX_FACES)
+        except ValueError as exc:
+            raise CutError(str(exc)) from exc
+    print(json.dumps(process(mesh, options, output, source.name), allow_nan=False))
 
 
 if __name__ == "__main__":
     try:
         run()
+    except MemoryError:
+        print(json.dumps({"error": "Der er ikke nok hukommelse til snittet. Prøv en enklere model."}))
     except (CutError, geometry.ProjectError) as error:
         print(json.dumps({"error": str(error)}))

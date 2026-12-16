@@ -108,7 +108,57 @@ def test_share_thumbnails_keep_share_filters(library, monkeypatch):
         conn.execute("UPDATE files SET printed=1 WHERE id IN (1,3,809,810)")
         conn.commit()
     result = client.post("/api/share/example/thumbnails", json=dict(file_ids=[1, 2, 3, 809, 810]))
-    assert result.json["items"] == [dict(id=1, thumb_url="", thumb_status="none")]
+    assert result.json["items"] == [dict(id=1, thumb_url="", thumb_status="none", thumb_error="")]
+
+
+def test_turntables_respect_library_and_share_permissions(library, tmp_path, monkeypatch):
+    import gzip
+    import struct
+
+    from PIL import Image
+
+    monkeypatch.setattr(app, "THUMBS_DIR", tmp_path)
+    monkeypatch.setattr(app, "touch_share_used", lambda *a: None)
+    img = tmp_path / "809.png"
+    Image.new("RGB",(80,80),"orange").save(img)
+    app.thumbnail_mesh.write_turntable(img,[[[0,0,0],[1,0,0],[0,1,0]]])
+    with closing(app.get_conn()) as conn, conn:
+        conn.execute("UPDATE files SET thumb_rel='809.png', thumb_status='ready', ext='.stl' WHERE id=809")
+    api = "/api/files/809/thumb?turntable=1"
+    public = app.app.test_client()
+    assert public.get(api).status_code == 401
+    assert library(3).get(api).status_code == 403
+    with library(1).get(api) as r:
+        assert r.status_code == 200 and r.headers["Content-Encoding"] == "gzip"
+        assert r.headers["Cache-Control"] == "private, no-cache"
+        assert gzip.decompress(r.data) == struct.pack("<9f",0,0,0,1,0,0,0,1,0)
+        etag=r.headers["ETag"]
+    assert library(1).get(api, headers={"If-None-Match":etag}).status_code==304
+    shared = "/api/share/example/file/809/thumb?turntable=1"
+    share={"id":9, "file_ids_json":"[1,2]", "printed_only":0}
+    monkeypatch.setattr(app, "share_access", lambda *a, **k:(share,None,["users/a"]))
+    assert public.get(shared).status_code==403
+    share["file_ids_json"]="[809]"
+    with public.get(shared) as r:
+        assert r.status_code == 200 and len(gzip.decompress(r.data))==36
+    app.thumbnail_mesh.turntable_path(img).unlink()
+    assert library(1).get(api).status_code==204
+    assert public.get(shared).status_code==204
+    app.thumbnail_mesh.write_turntable(img,[[[0,0,0],[1,0,0],[0,1,0]]])
+    app._safe_remove_thumbnail("809.png")
+    assert not img.exists() and not app.thumbnail_mesh.turntable_path(img).exists()
+
+
+def test_rebuild_is_not_limited_to_first_two_thousand(library, monkeypatch):
+    enqueued=[]
+    monkeypatch.setattr(app, "_start_thumbnail_worker_if_needed", lambda: None)
+    monkeypatch.setattr(app, "enqueue_thumbnail", enqueued.append)
+    with closing(app.get_conn()) as conn, conn:
+        conn.executemany("""INSERT INTO files (folder_path, rel_path, filename, ext, thumb_status, uploaded_by, uploaded_at)
+              VALUES ('users/c', ?, 'example.stl', '.stl', 'queued', 'kim', '2026-01-02')""",
+             [(f"users/c/{i}.stl",) for i in range(2011)])
+    app._bootstrap_thumbnail_queue()
+    assert len(set(enqueued)) == 2011
 
 
 def test_preview_model_uses_the_same_permissions_as_the_file(library, monkeypatch, tmp_path):
@@ -130,8 +180,9 @@ def test_preview_model_uses_the_same_permissions_as_the_file(library, monkeypatc
     assert generated == [809]
 
 
-def test_preview_migration_only_requeues_ready_3mf(library):
-    app.set_setting("thumb_render_style_version", "9")
+@pytest.mark.parametrize("old_version", ["9", "10", "11"])
+def test_preview_migration_queues_all_model_types_just_once(library, old_version):
+    app.set_setting("thumb_render_style_version", old_version)
     with closing(app.get_conn()) as conn:
         conn.execute("UPDATE files SET ext='.3mf',thumb_status='ready',thumb_rel='old.png' WHERE id IN (1,2,3)")
         conn.execute("UPDATE files SET ext='.stl' WHERE id=2")
@@ -140,20 +191,21 @@ def test_preview_migration_only_requeues_ready_3mf(library):
         app.migrate_thumbnail_render_style_if_needed()
         assert [tuple(row) for row in conn.execute(
             "SELECT thumb_status,thumb_rel FROM files WHERE id IN (1,2,3) ORDER BY id"
-        )] == [("queued", "old.png"), ("ready", "old.png"), ("cancelled", "old.png")]
+        )] == [("queued", "old.png"), ("queued", "old.png"), ("cancelled", "old.png")]
         conn.execute("UPDATE files SET thumb_status='ready' WHERE id=1")
         conn.commit()
         app.migrate_thumbnail_render_style_if_needed()
         assert conn.execute("SELECT thumb_status FROM files WHERE id=1").fetchone()[0] == "ready"
 
 
-def test_preview_migration_repairs_blank_3mf_without_rerendering_visible_models(library, tmp_path, monkeypatch):
+def test_preview_migration_preserves_already_rendered_turntables(library, tmp_path, monkeypatch):
     from PIL import Image
 
     monkeypatch.setattr(app, "THUMBS_DIR", tmp_path)
     app.set_setting("thumb_render_style_version", "10")
     Image.new("RGBA", (128, 128)).save(tmp_path / "empty.png")
     Image.new("RGBA", (128, 128), "#428fbf").save(tmp_path / "visible.png")
+    app.thumbnail_mesh.write_turntable(tmp_path / "visible.png", [[[0,0,0],[1,0,0],[0,1,0]]])
     with closing(app.get_conn()) as conn:
         conn.executemany("UPDATE files SET ext='.3mf',thumb_status='ready',thumb_rel=? WHERE id=?",
                          [("empty.png", 1), ("visible.png", 2), ("missing.png", 3)])
@@ -167,19 +219,16 @@ def test_preview_migration_repairs_blank_3mf_without_rerendering_visible_models(
 
 def test_uploaded_model_is_captured_at_full_size_without_a_second_render(library, monkeypatch):
     captured = []
-    queued = []
 
-    def capture(row, *, detailed):
-        captured.append((row["id"], detailed))
-        return "809.png"
+    def capture(row):
+        captured.append(row["id"])
+        return "809.png", ""
 
-    monkeypatch.setattr(app, "_turntable_available", lambda: True)
     monkeypatch.setattr(app, "_generate_thumbnail_file", capture)
-    monkeypatch.setattr(app, "enqueue_thumbnail_detail", queued.append)
     with closing(app.get_conn()) as conn:
         conn.execute("UPDATE files SET ext='.stl',thumb_status='queued' WHERE id=809")
         conn.commit()
         app._process_thumbnail_for_file_id(809)
         row = conn.execute("SELECT thumb_rel,thumb_status FROM files WHERE id=809").fetchone()
         assert tuple(row) == ("809.png", "ready")
-    assert captured == [(809, True)] and not queued
+    assert captured == [809]

@@ -4313,8 +4313,7 @@
   }
 
   function meshThumbnailClass(file) {
-    return [".stl", ".obj", ".glb", ".gltf"].includes(fileNormalizedExt(file)) ? "mesh-thumb" :
-      fileNormalizedExt(file) === ".3mf" ? "mesh-thumb project-thumb" : "";
+    return file.thumb_supported || [".stl", ".obj", ".3mf", ".glb", ".gltf", ".step", ".stp", ".lys", ".lyt", ".pwscene"].includes(fileNormalizedExt(file)) ? "mesh-thumb" : "";
   }
 
   function filePreviewHtml(file, options = {}) {
@@ -4345,8 +4344,7 @@
     }
 
     if (file.thumb_url) {
-      const mesh = meshThumbnailClass(file);
-      return `<img class="${mesh}" src="${esc(file.thumb_url)}" alt="${esc(displayName)}" loading="lazy">`;
+      return window.modelThumbnailHtml(file, displayName, esc);
     }
     if (file.external_cover_url && allowLinkPreview) {
       return `<img src="${esc(file.external_cover_url)}" alt="${esc(displayName || "Link")}" loading="lazy" decoding="async">`;
@@ -5168,6 +5166,13 @@
     refreshSlicePreviewBedFromSelection();
   }
   function updateWorkTree() {
+    const guide=workPlate?.focus?.assemblyGuide;
+    const link=plateEl("assemblyDownload");
+    link.hidden=!guide?.download_url;
+    if (guide?.download_url) {
+      link.href=guide.download_url;
+      link.download=guide.filename;
+    } else link.removeAttribute("href");
     if (!workPlate) return;
     window.renderSliceTree({plates:workPlates,active:workPlate,select:selectWorkPlate,choose:chooseWorkModel,
       selection:state.slicePreview?.stage?.fragment,remove:removeWorkPlate,uiIcon});
@@ -5306,7 +5311,7 @@
       otherPlates:workPlates.length-1,activePlate:workPlates.indexOf(workPlate)+1
     };
   }
-  function replaceWithDivision({items,parts,plan}) {
+  function replaceWithDivision({items,parts,plan,guide}) {
     const source=workPlate.focus;
     snapshotPlate();
     const index=workPlate.parts.indexOf(source);
@@ -5325,6 +5330,7 @@
       const key=parts[i], batch=key.startsWith("pack");
       const name=(batch ? "Plugs " : "Del ")+key.slice(-3);
       const part=modelPart(file,source,name);
+      part.assemblyGuide=guide;
       Object.assign(part.geometry,{x,y});
       plates[plate].parts.push(part);
       return part;
@@ -10558,11 +10564,22 @@
   }
 
   async function readPartGeometry(part) {
-    const {STLLoader}=await ensureThreeModules();
+    const {THREE,STLLoader}=await ensureThreeModules();
     const loader=new STLLoader(), file=part.file;
     if (fileNormalizedExt(file)!==".3mf") {
       if (!file.content_url) throw Error("Kunne ikke finde STL.");
-      return loader.loadAsync(file.content_url);
+      if (file.file_size < 32*1024**2 || !file.id || !file.file_size) return loader.loadAsync(file.content_url);
+      const response=await fetch("/api/files/"+file.id+"/slice-preview/stl");
+      if (!response.ok) {
+        const problem=await response.json().catch(()=>null);
+        throw Error(problem?.error || "Kunne ikke indlæse STL-filen.");
+      }
+      const bytes=await response.arrayBuffer();
+      if (response.headers.get("Content-Type")?.startsWith("model/stl")) return loader.parse(bytes);
+      const geometry=new THREE.BufferGeometry();
+      geometry.setAttribute("position",new THREE.BufferAttribute(new Float32Array(bytes),3));
+      geometry.computeVertexNormals();
+      return geometry;
     }
     // Read names and printable geometry from the very same 3MF traversal.
     const model=part.sourceModel ? "&model="+part.sourceModel : "";
@@ -12224,7 +12241,7 @@
     const file = fileById(id);
     if (!file) return;
     const finished = isSlicePending(file) && update.slice_status === "ready";
-    const changed = ["thumb_status", "thumb_url", "slice_status", "slice_error", "slice_job_id"]
+    const changed = ["thumb_status", "thumb_url", "thumb_error", "slice_status", "slice_error", "slice_job_id"]
       .some(key => key in update && update[key] !== file[key]);
     Object.assign(file, update);
     if (!changed) return;
@@ -12308,7 +12325,7 @@
       total += 1;
       const status = String(f.thumb_status || "").toLowerCase();
       const skippedByGuard = status === "skipped" || (status === "error" && /sprunget over/i.test(String(f.thumb_error || "")));
-      if (f.thumb_url || status === "ready") {
+      if (status === "ready" || (f.thumb_url && !["processing","queued"].includes(status))) {
         ready += 1;
       } else if (status === "processing") {
         processing += 1;
@@ -12584,8 +12601,8 @@
   }
 
   function pendingFileIds() {
-    return state.files.filter(file => isSlicePending(file) || (file.thumb_supported && !file.thumb_url
-      && ["queued", "processing", "none"].includes(file.thumb_status))).map(file => Number(file.id));
+    return state.files.filter(file => isSlicePending(file) || (file.thumb_supported &&
+      (["queued","processing"].includes(file.thumb_status) || (!file.thumb_url && file.thumb_status==="none")))).map(file => Number(file.id));
   }
 
   function libraryIsVisible() {

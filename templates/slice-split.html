@@ -1,51 +1,69 @@
-<section class="slice-studio-card hidden" id="splitCard" aria-labelledby="splitTitle">
-  <div class="slice-studio-card-title" id="splitTitle">{{ icon("split") }} Opdel model
-    <button id="splitCollapse" type="button" class="btn small" aria-expanded="true">Skjul felter</button>
-    <button id="splitClose" type="button" class="icon-btn" aria-label="Annuller opdeling">{{ icon("x") }}</button>
+<section class="stage-inputs model-tool hidden" data-tool="split" id="splitCard" aria-labelledby="splitTitle" hidden>
+  <div class="model-heading">
+    <strong id="splitTitle">{{ icon("split") }} Opdel model</strong>
+    <span id="splitDimensions"></span>
+    <button id="splitCollapse" type="button" aria-expanded="true" aria-controls="splitSettings">Skjul felter</button>
+    <button id="splitClose" type="button" aria-label="Annuller opdeling" title="Annuller opdeling">{{ icon("x") }}</button>
   </div>
   <fieldset id="splitSettings">
-    <div>
-      <strong>Maks. størrelse pr. del (mm)</strong>
-      <div id="splitSize" class="cut-grid">
+    <div class="model-row">
+      <div id="splitSize" class="model-row">
+        <strong>Maks. pr. del</strong>
         {% for axis in ['X','Y','Z'] %}
-        <label>{{ axis }}<input type="number" id="split{{ axis }}" min="1" max="2000" step="0.1" value="100" required></label>
+        <label class="dim-{{ axis }}">{{ axis }}<input type="number" class="input" id="split{{ axis }}" aria-label="Maks. {{ axis }} i mm" min="1" max="2000" step="0.1" value="100" required></label>
         {% endfor %}
+        <span>mm</span>
       </div>
+      <label>Samlinger
+        <select id="splitMode">
+          <option value="plug">Auto-plug</option>
+          <option value="dowel">Løse plugs</option>
+          <option value="none">Ingen</option>
+        </select>
+      </label>
+      <label id="splitVisibility"><input id="splitShow" type="checkbox" checked>Vis samlinger</label>
     </div>
-    <div class="hint" id="splitDimensions"></div>
-    <label class="split-mode">Samlinger
-      <select id="splitMode" class="select">
-        <option value="plug">Auto-plug</option>
-        <option value="dowel">Løse plugs</option>
-        <option value="none">Ingen</option>
-      </select>
-    </label>
-    <div id="splitConnectors">
-      <div class="hint" id="splitExplain">Faste tapper, hvor der er plads. Ellers løse plugs med huller i begge dele.</div>
-      <details>
-        <summary>Væg og tolerance</summary>
-        <div class="cut-grid">
-          <label>Min. væg (mm)<input id="splitWall" type="number" min="1" max="10" step="0.1" value="1"></label>
-          <label>Tolerance pr. side (mm)<input id="splitClearance" type="number" min="0" max="5" step="0.01" value="0.15"></label>
-          <label>Ekstra huldybde (mm)<input id="splitExtra" type="number" min="0" max="5" step="0.01" value="0.2"></label>
-        </div>
-      </details>
-      <label class="cut-check"><input id="splitShow" type="checkbox" checked>Vis samlinger</label>
+    <div class="model-row assembly-options">
+      <label><input id="splitEngrave" type="checkbox" checked>Indgrav samlenumre</label>
+      <label><input id="splitGuide" type="checkbox" checked>Gem samlevejledning (PDF)</label>
     </div>
-    <div id="splitSummary" role="status">
-      <strong id="splitStatus"></strong>
-      <div class="hint" id="splitStats"></div>
-      <button id="splitRetry" type="button" class="btn small" hidden>Prøv igen</button>
-    </div>
-    <div class="hint" id="splitTip" hidden>Peg eller tryk på en del for at se mål, plade og samlinger.</div>
+    <details id="splitConnectors">
+      <summary>Væg og tolerance</summary>
+      <div class="model-row">
+        <label>Min. væg <input id="splitWall" class="input" type="number" min="1" max="10" step="0.1" value="1"> mm</label>
+        <label>Tolerance pr. side <input id="splitClearance" class="input" type="number" min="0" max="5" step="0.01" value="0.15"> mm</label>
+        <label>Ekstra huldybde <input id="splitExtra" class="input" type="number" min="0" max="5" step="0.01" value="0.2"> mm</label>
+      </div>
+      <p id="splitExplain">Auto-plug bruger faste tapper, hvor der er plads. Ellers får du løse plugs med huller i begge dele.</p>
+    </details>
+    <p id="splitNoLabel" hidden></p>
+    <details id="splitSteps" hidden>
+      <summary>Samlerækkefølge <span id="splitStepCount"></span></summary>
+      <div class="model-row step-controls">
+        <button id="stepPrev" type="button" aria-label="Forrige samletrin">‹</button>
+        <span id="stepIndex" aria-live="polite"></span>
+        <button id="stepNext" type="button" aria-label="Næste samletrin">›</button>
+        <span id="stepParts"><b id="stepHold"></b> ← <b id="stepMove"></b></span>
+        <span id="stepDirection"></span>
+      </div>
+      <div id="stepMatches"></div>
+      <p>Hold blå fast. Skub orange på. Par med samme trinnummer samles samtidig.</p>
+    </details>
     <div id="splitWarning" hidden>
       <details><summary id="splitMissing"></summary><div id="splitPairs"></div></details>
-      <label class="cut-check"><input id="splitAccept" type="checkbox">Fortsæt uden plugs på disse flader</label>
+      <label><input id="splitAccept" type="checkbox">Fortsæt uden plugs på disse flader</label>
     </div>
   </fieldset>
-  <div class="hint">Originalfilen bevares. Delene gemmes som STL i samme mappe og fordeles på plader.</div>
-  <div class="cut-buttons">
-    <button class="btn" type="button" id="splitCancel">Annuller</button>
-    <button class="btn primary" type="button" id="splitApply">Opdel</button>
+  <div class="model-actions">
+    <div id="splitSummary" role="status">
+      <strong id="splitStatus"></strong>
+      <span id="splitStats"></span>
+      <button id="splitRetry" type="button" hidden>Prøv igen</button>
+    </div>
+    <div class="cut-buttons">
+      <button type="button" id="splitCancel">Annuller</button>
+      <button type="button" class="model-apply" id="splitApply" title="Gem delene som STL i samme mappe og fordel dem på plader. Originalen bevares.">Opdel</button>
+    </div>
   </div>
+  <div id="splitTip" hidden>Peg eller tryk på en del for at se mål, plade og samlinger.</div>
 </section>

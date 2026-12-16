@@ -1,6 +1,5 @@
-/* Display the server's binary partition directly on the selected mesh. A
-   temporary regular grid responds to every keystroke while the exact cuts
-   are being computed. Only a confirmed server plan can create files. */
+/* Show only cuts returned by the solver. An invalid or pending request
+   must never be confused with a printable arrangement. */
 "use strict";
 window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,problem,divide,splitContext,refresh}) => {
   const $=id=>document.getElementById(id);
@@ -10,7 +9,7 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
   const format=n=>Number(n.toFixed(2));
   const dimensions=size=>size.map(format).join(" × ")+" mm";
   let view,mesh,original,box,context,texture,uniforms,connectors,plan;
-  let marked=-1, hoverFrame=0, down;
+  let marked=-1, hoverFrame=0, down, stepIndex=0;
   let revision=0, timer, queued, reading=false, pending=false;
 
   function surface() {
@@ -19,11 +18,12 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
     texture.needsUpdate=true;
     uniforms={
       splitTree:{value:texture}, splitOrigin:{value:box.min}, splitSpan:{value:box.getSize(new T.Vector3())},
-      splitCells:{value:new T.Vector3(1,1,1)}, splitReady:{value:false}, splitMark:{value:-1}
+      splitGroups:{value:new T.Vector4(-1,-1,-1,-1)},
+      splitGap:{value:new T.Vector3()}, splitReady:{value:false}, splitMark:{value:-1}
     };
     original=mesh.material;
     mesh.material=new T.MeshStandardMaterial({roughness:.72,metalness:.03});
-    mesh.material.customProgramCacheKey=()=>"fjord-split-v1";
+    mesh.material.customProgramCacheKey=()=>"fjord-split-v3";
     mesh.material.onBeforeCompile=shader=>{
       Object.assign(shader.uniforms,uniforms);
       shader.vertexShader="varying vec3 splitPoint;\nuniform vec3 splitOrigin;\n"+shader.vertexShader.replace(
@@ -31,7 +31,8 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
         splitPoint=(modelMatrix*vec4(transformed,1.)).xyz-splitOrigin;`);
       shader.fragmentShader=`varying vec3 splitPoint;
         uniform highp sampler2D splitTree;
-        uniform vec3 splitSpan, splitCells;
+        uniform vec3 splitSpan, splitGap;
+        uniform vec4 splitGroups;
         uniform bool splitReady;
         uniform float splitMark;
       `+shader.fragmentShader.replace("#include <color_fragment>",`
@@ -45,18 +46,20 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
             vec4 row=texelFetch(splitTree,ivec2(node,0),0);
             if (row.x<0.) {part=row.y; break;}
             int axis=int(row.x);
-            float distanceToCut=p[axis]-row.y;
-            edge=min(edge,abs(distanceToCut)/pixel[axis]);
+            // A separator is in empty space between existing shells. It
+            // chooses the correct branch without drawing a new seam.
+            float distanceToCut=axis==3 ? dot(p,splitGap)-row.y : p[axis]-row.y;
+            if (axis<3) edge=min(edge,abs(distanceToCut)/pixel[axis]);
             node=int(distanceToCut<0. ? row.z : row.w);
           }
-        } else {
-          vec3 q=min(p/span*splitCells,splitCells-.00001);
-          part=dot(floor(q),vec3(1.,3.,5.));
-          vec3 line=clamp(floor(q+.5),vec3(1.),max(vec3(1.),splitCells-1.));
-          vec3 gap=abs(q-line)*span/(splitCells*pixel);
-          for(int k=0;k<3;++k) if (splitCells[k]>1.) edge=min(edge,gap[k]);
         }
-        vec3 tint=.47+.37*cos(vec3(.25,2.4,4.35)+part*2.399963);
+        vec3 tint=splitReady ? .47+.37*cos(vec3(.25,2.4,4.35)+part*2.399963) : vec3(.38,.47,.59);
+        if (splitGroups.x>=0.) {
+          float id=part+1.;
+          bool hold=id>=splitGroups.x && id<=splitGroups.y;
+          bool move=id>=splitGroups.z && id<=splitGroups.w;
+          tint=hold ? vec3(.12,.52,.85) : move ? vec3(.99,.33,.09) : vec3(.10,.135,.18);
+        }
         if (splitMark>=0.) tint=part==splitMark ? mix(tint,vec3(1.),.38) : tint*.65;
         vec3 seam=mix(vec3(.025,.034,.05),vec3(.98),smoothstep(.42,.95,edge));
         diffuseColor.rgb=mix(seam,tint,smoothstep(1.,1.7,edge));
@@ -70,9 +73,46 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
     connectors.dispose();
     connectors=null;
   }
+  function activeStep() {
+    return $("splitSteps").open && plan?.assembly?.steps[stepIndex];
+  }
+  function showStep(requested=0) {
+    if (!plan || !view || pending) return;
+    const guide=plan.assembly;
+    stepIndex=Math.max(0,Math.min(requested,guide.steps.length-1));
+    const step=activeStep();
+    uniforms.splitGroups.value.set(-1,-1,-1,-1);
+    if (step) {
+      const part=n=>String(n).padStart(3,"0");
+      const label=([lo,hi])=>"Del "+part(lo)+(hi===lo ? "" : "–"+part(hi));
+      uniforms.splitGroups.value.set(...step.a,...step.b);
+      $("stepIndex").textContent="Trin "+(stepIndex+1)+" af "+guide.steps.length;
+      $("stepPrev").disabled=stepIndex===0;
+      $("stepNext").disabled=stepIndex===guide.steps.length-1;
+      $("stepHold").textContent=label(step.a);
+      $("stepMove").textContent=label(step.b);
+      $("stepDirection").textContent="−"+"XYZ"[step.axis];
+      $("stepMatches").replaceChildren(...step.matches.map(id=>{
+        const pair=guide.pairs[id], tag=document.createElement("span");
+        const number=guide.engraved && !pair.label ? pair.number+"*" : pair.number;
+        tag.textContent=number+"   ·   "+pair.parts.map(part).join(" ↔ ");
+        return tag;
+      }));
+    }
+    showConnectors();
+  }
+  $("stepPrev").onclick=()=>showStep(stepIndex-1);
+  $("stepNext").onclick=()=>showStep(stepIndex+1);
+  $("splitSteps").ontoggle=()=>{
+    if (!plan || !view) return;
+    unmark();
+    showStep(stepIndex);
+  };
   function showConnectors() {
     const all=plan?.joints || [];
-    const joints=marked<0 ? (all.length<=24 ? all : []) : all.filter(j=>j.parts.includes(marked+1));
+    const step=activeStep();
+    const joints=step ? step.matches.flatMap(id=>plan.assembly.pairs[id].joints.map(i=>all[i]))
+      : marked<0 ? (all.length<=24 ? all : []) : all.filter(j=>j.parts.includes(marked+1));
     if (connectors) connectors.visible=false;
     if (joints.length && $("splitShow").checked) {
       const {THREE:T}=view;
@@ -107,7 +147,9 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
     if (index>=0) {
       const plate=plan.layout[index][0];
       const number=plate===0 ? context.activePlate : context.otherPlates+1+plate;
-      $("splitHint").textContent="Del "+String(index+1).padStart(3,"0")+" · "+dimensions(plan.sizes[index])+" · Plade "+number;
+      const nums=plan.assembly.pairs.filter(p=>p.label && p.parts.includes(index+1)).map(p=>p.number);
+      $("splitHint").textContent="Del "+String(index+1).padStart(3,"0")+" · "+dimensions(plan.sizes[index])+" · Plade "+number+
+        (nums.length ? " · Nr. "+nums.join(", ") : "");
     }
     showConnectors();
   }
@@ -122,7 +164,10 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
       if (!hit) return mark(-1);
       const xyz=hit.point.sub(box.min).toArray();
       let node=plan.nodes[0];
-      while (node[0]!==-1) node=plan.nodes[xyz[node[0]]<node[1] ? node[2] : node[3]];
+      while (node[0]!==-1) {
+        const pos=node[0]===3 ? hit.point.dot(uniforms.splitGap.value) : xyz[node[0]];
+        node=plan.nodes[pos<node[1] ? node[2] : node[3]];
+      }
       mark(node[1]);
     });
   }
@@ -139,7 +184,8 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
     if (view && down && Math.hypot(e.clientX-down[0],e.clientY-down[1])<4) inspect(e);
     down=null;
   });
-  function status(text,detail="",error=false) {
+  function status(text,detail="",error=false,loading=false) {
+    $("splitSummary").setAttribute("aria-busy",String(loading));
     $("splitStatus").textContent=text;
     $("splitStatus").classList.toggle("error",error);
     $("splitStats").textContent=detail;
@@ -149,7 +195,19 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
   }
   function display(result) {
     plan=result;
-    result.nodes.forEach((row,i)=>texture.image.data.set(row,4*i));
+    stepIndex=0;
+    const assembly=plan.assembly;
+    $("splitSteps").hidden=!assembly.steps.length;
+    $("splitStepCount").textContent=assembly.steps.length+" trin · "+assembly.pairs.length+" fladepar";
+    const messages=[];
+    if (assembly.groups.length>1) messages.push("Originalen består af adskilte dele. Saml hver gruppe for sig.");
+    if (assembly.unmarked.length) messages.push("* Ingen plads til indgravering på "+assembly.unmarked.join(", ")+".");
+    $("splitNoLabel").hidden=!messages.length;
+    $("splitNoLabel").textContent=messages.join(" ");
+    result.nodes.forEach((row,i)=>{
+      texture.image.data.set(row.slice(0,4),4*i);
+      if (row[0]===3) uniforms.splitGap.value.fromArray(row,4);
+    });
     texture.needsUpdate=true;
     uniforms.splitReady.value=true;
     showConnectors();
@@ -198,6 +256,7 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
   }
   function params() {
     return {...input(),...context,size:fields.map(el=>el.valueAsNumber),mode:mode.value,
+      engrave:$("splitEngrave").checked, guide:$("splitGuide").checked,
       wall:$("splitWall").valueAsNumber,clearance:$("splitClearance").valueAsNumber,extra:$("splitExtra").valueAsNumber};
   }
   function change() {
@@ -207,13 +266,15 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
     unmark();
     $("splitTip").hidden=true;
     plan=queued=null;
+    $("splitSteps").open=false;
+    $("splitSteps").hidden=$("splitNoLabel").hidden=true;
+    uniforms.splitGroups.value.set(-1,-1,-1,-1);
     clearConnectors();
     $("splitRetry").hidden=$("splitWarning").hidden=true;
     $("splitAccept").checked=false;
-    $("splitConnectors").hidden=body.mode==="none";
+    $("splitVisibility").hidden=$("splitConnectors").hidden=body.mode==="none";
     $("splitExplain").hidden=body.mode!=="plug";
     uniforms.splitReady.value=false;
-    uniforms.splitCells.value.set(1,1,1);
     updateApply();
     const span=uniforms.splitSpan.value.toArray();
     const limit=body.size.map((n,i)=>Math.min(n,context.bed[i]));
@@ -226,14 +287,13 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
     if (limit.some((n,i)=>n!==body.size[i])) {
       $("splitDimensions").textContent+=" · Begrænset af printeren til "+dimensions(limit);
     }
-    uniforms.splitCells.value.fromArray(span.map((n,i)=>Math.max(1,Math.ceil((n-.00001)/limit[i]))));
     render();
     if (body.mode!=="none" && !(body.wall>=1 && body.wall<=10 && body.clearance>=0 && body.clearance<=5 &&
         body.extra>=0 && body.extra<=5)) {
       status("Kontrollér samlingens mål. Væggen skal være mindst 1 mm.","",true);
       return;
     }
-    status("Beregner opdeling…","Foreløbig visning");
+    status("Analyserer modellen…","",false,true);
     timer=setTimeout(()=>{queued={id,body}; analyze();},260);
   }
   function close() {
@@ -275,6 +335,7 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
     }
   }
   $("splitSettings").oninput=e=>{
+    if (e.target===$("splitGuide")) return;
     if (e.target===$("splitShow")) return showConnectors();
     if (e.target===$("splitAccept")) return updateApply();
     change();
@@ -298,13 +359,18 @@ window.initSliceSplit = ({api,preview,bounds,render,dispose,open,selected,input,
     const part=selected();
     unmark();
     busy(true);
-    status("Opdeler model og fordeler dele…");
+    status("Opdeler model og fordeler dele…","",false,true);
     let result;
     try {
       result=await send({...params(),action:"divide",signature:plan.signature,allowMissing:$("splitAccept").checked});
     } catch (error) {
       status(error.message,"",true);
       plan=null;
+      $("splitSteps").hidden=$("splitNoLabel").hidden=true;
+      uniforms.splitGroups.value.set(-1,-1,-1,-1);
+      uniforms.splitReady.value=false;
+      clearConnectors();
+      render();
       $("splitRetry").hidden=false;
       $("splitRetry").scrollIntoView({block:"nearest"});
     } finally {busy(false);}

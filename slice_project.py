@@ -563,7 +563,7 @@ def export(plates, path, studio=None):
             stream.write(b"</resources>")
             stream.write(ET.tostring(build, encoding="utf-8"))
             stream.write(b"</model>")
-        if archive.getinfo("3D/3dmodel.model").file_size > 100_000_000:
+        if archive.getinfo("3D/3dmodel.model").file_size > geometry.MAX_MODEL_BYTES:
             raise ERROR("Projektet er for stort til at åbne igen. Opdel det i flere filer.")
         config.extend(sheets)
         positions = [tower_position(plates[0]["bed"], profile, boxes) for boxes in bounds]

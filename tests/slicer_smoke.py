@@ -267,7 +267,6 @@ def main():
         native_project(app, machines)
         cancel_active_slice(app)
         app.THUMB_QUEUE.join()
-        app.THUMB_DETAIL_QUEUE.join()
 
 
 if __name__ == "__main__":

@@ -75,7 +75,7 @@ folder = app.ensure_user_storage_ready(user)
 source = app.folder_abs_path(folder)[1] / 'Test.stl'
 trimesh.creation.box(extents=[24,18,8]).export(source)
 row = app.upsert_file_record(folder, source.name, source, "uploader", None)
-app._set_file_thumbnail_state(row["id"], "ready", app._generate_thumbnail_file(row, detailed=True))
+app._process_thumbnail_for_file_id(row["id"])
 import json, zipfile, slice_geometry
 project = source.with_name("Two plates.3mf")
 slice_geometry.painted_project(trimesh.creation.box(extents=[16,12,4]), {}, 1, project)
@@ -314,8 +314,11 @@ def check_model_viewer(page):
             return frame;
         };
     }""")
-    stl.hover()
-    expect(canvas).to_be_visible(timeout=12000)
+    with page.expect_response(lambda r: "turntable=1" in r.url) as turn:
+        stl.hover()
+        expect(canvas).to_be_visible(timeout=12000)
+    assert turn.value.ok and turn.value.headers.get("content-encoding") == "gzip"
+    assert len(turn.value.body()) == 12 * 36
     frozen = Image.open(BytesIO(stl.screenshot())).convert("RGB")
     error = ImageStat.Stat(ImageChops.difference(poster, frozen)).mean
     assert max(error) < 3, error
@@ -812,6 +815,8 @@ def check_partition(page):
         page.click("#lanLater")
     original = page.request.get(urljoin(page.url,"/api/files/1/download")).body()
     page.click("#sliceToolCutBtn")
+    expect(page.locator(".slice-stage-toolbar #cutCard")).to_be_visible()
+    expect(page.locator(".slice-studio-sidebar")).to_be_hidden()
     page.select_option("#cutMode","plug")
     page.fill("#cutDepth","2")
     page.click("#sliceToolFitBtn")
@@ -845,10 +850,29 @@ def check_partition(page):
     expect(page.locator(".cut-pin")).to_have_count(2)
     expect(page.locator("#cutApply")).to_be_enabled()
     page.click("#sliceToolSplitBtn")
+    expect(page.locator(".slice-stage-toolbar #splitCard")).to_be_visible()
+    expect(page.locator(".slice-studio-sidebar")).to_be_hidden()
     page.fill("#splitX","12")
     page.fill("#splitY","12")
     expect(page.locator("#splitStatus")).to_have_text("4 dele · 1 plade",timeout=25000)
-    page.locator("#slicePreviewCanvas").hover()
+    expect(page.locator("#splitEngrave")).to_be_checked()
+    expect(page.locator("#splitGuide")).to_be_checked()
+    page.click("#splitSteps summary")
+    expect(page.locator("#stepPrev")).to_be_disabled()
+    page.click("#stepNext")
+    page.click("#stepNext")
+    expect(page.locator("#stepNext")).to_be_disabled()
+    expect(page.locator("#stepMatches span")).to_have_count(2)
+    expect(page.locator("#stepMatches")).to_contain_text("3.2")
+    page.click("#splitSteps summary")
+    # The model is framed below the expanded toolbar. Hit its actual centre.
+    point = page.evaluate("""async () => {
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const {stage,THREE:T,canvas,camera}=stageProbe, r=canvas.getBoundingClientRect();
+        const p=stage.bounds().getCenter(new T.Vector3()).project(camera);
+        return [r.left+(p.x+1)*r.width/2,r.top+(1-p.y)*r.height/2];
+    }""")
+    page.mouse.move(*point)
     expect(page.locator("#splitHint")).to_contain_text("Plade 1")
     page.click("#splitConnectors summary")
     page.fill("#splitWall","10")
@@ -864,6 +888,12 @@ def check_partition(page):
     assert output.value.ok,output.value.text()
     plan = output.value.json()["plan"]
     assert plan["count"] == 4 and len(plan["packs"]) == 1
+    assert len(plan["assembly"]["steps"]) == 3
+    assert output.value.json()["guide"]["ext"] == ".pdf"
+    expect(page.locator("#assemblyDownload")).to_be_visible()
+    with page.expect_download() as downloaded:
+        page.click("#assemblyDownload")
+    assert downloaded.value.path().read_bytes().startswith(b"%PDF-")
     assert output.value.request.post_data_json["signature"] == plan["signature"]
     expect(page.locator("#plateTree .tree-part")).to_have_count(5)
     expect(page.locator("#plateTree")).to_contain_text("Plugs 001")

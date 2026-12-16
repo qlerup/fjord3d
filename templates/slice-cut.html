@@ -1,48 +1,54 @@
-<section class="slice-studio-card hidden" id="cutCard" aria-labelledby="cutTitle">
-  <div class="slice-studio-card-title" id="cutTitle">{{ icon("cut") }} Skær model
-    <button id="cutCollapse" type="button" class="btn small" aria-expanded="true">Skjul felter</button>
-    <button id="cutClose" type="button" class="icon-btn" aria-label="Annuller snit">{{ icon("x") }}</button>
+<section class="stage-inputs model-tool hidden" data-tool="cut" id="cutCard" aria-labelledby="cutTitle" hidden>
+  <div class="model-heading">
+    <strong id="cutTitle">{{ icon("cut") }} Skær model</strong>
+    <span id="cutSizes"></span>
+    <button id="cutCollapse" type="button" aria-expanded="true" aria-controls="cutSettings">Skjul felter</button>
+    <button id="cutClose" type="button" aria-label="Annuller snit" title="Annuller snit">{{ icon("x") }}</button>
   </div>
   <fieldset id="cutSettings">
-    <div class="cut-grid">
-      <label>Snitakse<select id="cutAxis" class="select">
+    <div class="model-row">
+      <label>Akse<select id="cutAxis">
         <option value="z">Z · Vandret</option><option value="x">X · Lodret</option><option value="y">Y · Lodret</option>
       </select></label>
-      <label>Position (mm)<input type="number" id="cutOffset" step="0.1" min="0.01"></label>
-    </div>
-    <input id="cutRange" type="range" min="0.01" step="0.01" aria-label="Snitposition">
-    <div id="cutSizes" class="hint"></div>
-    <div class="cut-grid">
-      <label>Behold<select id="cutKeep" class="select">
+      <label>Position<input type="number" class="input" id="cutOffset" step="0.1" min="0.01"> mm</label>
+      <input id="cutRange" type="range" min="0.01" step="0.01" aria-label="Snitposition">
+      <label>Behold<select id="cutKeep">
         <option value="both">Begge dele</option><option value="a">A · Minus</option><option value="b">B · Plus</option>
       </select></label>
-      <label>Samling<select id="cutMode" class="select">
+    </div>
+    <div class="model-row">
+      <label>Samling<select id="cutMode">
         <option value="none">Ingen</option><option value="plug">Fast tap (plug)</option><option value="dowel">Løs dyvel</option>
       </select></label>
+      <button type="button" id="cutAuto" title="Find størrelse, antal og placering på snitfladen">{{ icon("auto-pin") }} Auto-plug</button>
+      <label><input id="cutFlat" type="checkbox">Læg snitflader på pladen</label>
+      <label><input id="cutSection" type="checkbox" checked>Vis snitflade</label>
     </div>
-    <button type="button" class="btn small" id="cutAuto" title="Find størrelse, antal og placering på snitfladen">{{ icon("auto-pin") }} Auto-plug</button>
     <div id="cutConnections" hidden>
-      <div class="cut-grid">
-        <label>Form<select id="cutShape" class="select"><option value="round">Rund</option><option value="hex">Sekskantet</option><option value="square">Firkantet</option></select></label>
-        <label id="cutPlugSide">Fast tap på<select id="cutSide" class="select"><option value="a">Del A</option><option value="b">Del B</option></select></label>
-        <label>Diameter (mm)<input id="cutDiameter" type="number" min="0.5" max="100" step="0.1" value="4"></label>
-        <label>Dybde pr. side (mm)<input id="cutDepth" type="number" min="0.25" max="100" step="0.1" value="3"></label>
-        <label>Tolerance pr. side (mm)<input id="cutClearance" type="number" min="0" max="5" step="0.01" value="0.15"></label>
-        <label>Ekstra huldybde (mm)<input id="cutExtra" type="number" min="0" max="5" step="0.01" value="0.2"></label>
-        <label>Min. væg (mm)<input id="cutWall" type="number" min="1" max="10" step="0.1" value="1"></label>
-        <p class="hint" id="cutFit"></p>
+      <div class="model-row">
+        <label>Form<select id="cutShape"><option value="round">Rund</option><option value="hex">Sekskantet</option><option value="square">Firkantet</option></select></label>
+        <label id="cutPlugSide">Fast tap på<select id="cutSide" aria-label="Fast tap på"><option value="a">Del A</option><option value="b">Del B</option></select></label>
+        <label>Diameter<input class="input" id="cutDiameter" type="number" min="0.5" max="100" step="0.1" value="4"> mm</label>
+        <label>Dybde pr. side<input class="input" id="cutDepth" type="number" min="0.25" max="100" step="0.1" value="3"> mm</label>
       </div>
-      <p class="hint">Flyt musen over snitfladen, og klik for at placere. Rød betyder for lidt plads. Målene er fra midten i mm.</p>
-      <div id="cutPins"></div>
-      <button type="button" class="btn small" id="cutAdd">{{ icon("plus") }} Tilføj samling</button>
+      <div class="model-row">
+        <label>Min. væg<input class="input" id="cutWall" type="number" min="1" max="10" step="0.1" value="1"> mm</label>
+        <label>Tolerance pr. side<input class="input" id="cutClearance" type="number" min="0" max="5" step="0.01" value="0.15"> mm</label>
+        <label>Ekstra huldybde<input class="input" id="cutExtra" type="number" min="0" max="5" step="0.01" value="0.2"> mm</label>
+        <span id="cutFit"></span>
+      </div>
+      <div class="model-row">
+        <button type="button" id="cutAdd">{{ icon("plus") }} Tilføj samling</button>
+        <span>Klik på snitfladen for at placere. Rød betyder for lidt plads. Mål fra midten i mm.</span>
+        <div id="cutPins"></div>
+      </div>
     </div>
-    <label class="cut-check"><input id="cutFlat" type="checkbox">Læg flade snitflader på pladen</label>
-    <label class="cut-check"><input id="cutSection" type="checkbox" checked>Vis snitflade</label>
   </fieldset>
-  <div class="hint">Originalfilen bevares. Delene gemmes som STL i samme mappe og vises under modellen på pladen.</div>
-  <div class="hint" id="cutStatus" role="status" hidden></div>
-  <div class="cut-buttons">
-    <button class="btn" type="button" id="cutCancel">Annuller</button>
-    <button class="btn primary" type="button" id="cutApply">Skær model</button>
+  <div class="model-actions">
+    <div id="cutStatus" role="status" hidden></div>
+    <div class="cut-buttons">
+      <button type="button" id="cutCancel">Annuller</button>
+      <button type="button" class="model-apply" id="cutApply" title="Gem delene som STL i samme mappe. Originalen bevares.">Skær model</button>
+    </div>
   </div>
 </section>

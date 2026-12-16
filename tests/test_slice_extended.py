@@ -184,8 +184,12 @@ def test_3mf_renders_first_populated_plate_even_with_dark_preview(tmp_path, monk
     monkeypatch.setattr(app, "THUMBS_DIR", tmp_path / "thumbs")
     monkeypatch.setattr(app, "PREVIEW_MODELS_DIR", tmp_path / "previews")
     row = {"ext": ".3mf", "id": 22}
-    for detailed in [False, True]:
-        rel = app._generate_thumbnail_file(row, detailed=detailed)
+    blocks = list(app.thumbnail_sources.project(source))
+    assert sum(map(len, blocks)) == 12
+    if app._turntable_available():
+        rel, warning = app._generate_thumbnail_file(row)
+        assert not warning
+        assert app.thumbnail_mesh.current_turntable(app.THUMBS_DIR / rel)
         with Image.open(app.THUMBS_DIR / rel) as image:
             assert image.format == "PNG" and image.getbbox()
             assert image.width == image.height and image.width > 90
@@ -271,10 +275,12 @@ def test_sliced_archive_uses_existing_plate_image(monkeypatch, tmp_path):
     with zipfile.ZipFile(source, "w") as archive:
         archive.writestr("Metadata/plate_1.png", preview.getvalue())
     monkeypatch.setattr(app, "file_disk_path", lambda row: source)
-    monkeypatch.setattr(app, "_render_mesh_thumbnail", lambda *a, **k: pytest.fail("unnecessary 3D render"))
+    monkeypatch.setattr(app, "_render_turntable_frame", lambda *a, **k: pytest.fail("unnecessary 3D render"))
     monkeypatch.setattr(app, "DATA_DIR", tmp_path)
     monkeypatch.setattr(app, "THUMBS_DIR", tmp_path / "thumbs")
-    rel = app._generate_thumbnail_file({"id": 13, "ext": ".3mf"}, detailed=True)
+    rel, warning = app._generate_thumbnail_file({"id": 13, "ext": ".3mf"})
+    assert not warning
+    assert not app.thumbnail_mesh.current_turntable(app.THUMBS_DIR / rel)
     with Image.open(app.THUMBS_DIR / rel) as image:
         assert image.getpixel((image.width//2, image.height//2)) == (66, 143, 191, 255)
 

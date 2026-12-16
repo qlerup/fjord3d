@@ -264,7 +264,7 @@ window.initSliceCut = context => {
     card.classList.remove("minimized");
     $("cutCollapse").textContent="Skjul felter";
     $("cutCollapse").setAttribute("aria-expanded","true");
-    $("objects-workspace").scrollTop=0;
+    card.scrollTop=0;
     $("sliceModalStartBtn").disabled=true;
     mode.value="none";
     axis.value="z";

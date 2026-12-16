@@ -1256,8 +1256,6 @@
     </div>
     <div class="slice-studio-layout">
       <aside class="slice-studio-sidebar">
-        {% include 'slice-cut.html' %}
-        {% include 'slice-split.html' %}
         <nav class="workspace-tabs" role="tablist" aria-label="Slicer">
           {% for key, glyph, tab in [('setup','settings','Opsætning'),('objects','box','Objekter'),('process','layers','Proces'),('printer','printer3d','Printer')] %}
           <button type="button" role="tab" id="tab-{{ key }}-workspace" data-workspace="{{ key }}" aria-controls="{{ key }}-workspace" aria-selected="{{ 'true' if key == 'setup' else 'false' }}">
@@ -1419,6 +1417,7 @@
             <div class="slice-studio-card-title">{{ icon("layers") }} Plader og objekter
               <button type="button" class="btn small" id="treeAdd">{{ icon("plus") }} Indlæs model</button>
             </div>
+            <a class="btn small" id="assemblyDownload" hidden download>{{ icon("download") }} Hent samlevejledning (PDF)</a>
             <div id="plateTree"></div>
             <div class="tree-actions">
               <select id="movePartTo" class="select" aria-label="Flyt valgt del til plade"></select>

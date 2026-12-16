@@ -133,7 +133,7 @@ def _candidates(section):
     return np.concatenate((centers, xy[:: max(1, len(xy) // 48)][:48]))
 
 
-def _spread(section, count, spec, accept):
+def _spread(section, count, spec, accept, reserve_label=False):
     """Cover separate islands before adding more pins to a connected face."""
     islands = sorted(section.decompose(), key=lambda s: -s.area())
     points = []
@@ -149,6 +149,11 @@ def _spread(section, count, spec, accept):
         if max(span) < spec.diameter * 1.6:
             n = 1
         delta = span * 0.29
+        if n == 2 and reserve_label:
+            # Leave a central strip for a readable digit when the land is
+            # narrow. The full wall check still applies to both pins.
+            k = np.argmax(span)
+            delta[k] = min(0.46 * span[k], max(delta[k], spec.reach + 1.4))
         if n == 1:
             targets = [mid]
         elif n == 2 and min(span) < max(span) * 0.55:
@@ -189,7 +194,19 @@ def _spread(section, count, spec, accept):
     return points
 
 
-def propose(lower, upper, plane, spec, accept, *, count_limit=MAX_PINS, depth_limit=100, diameter_limit=100):
+def propose(
+    lower,
+    upper,
+    plane,
+    spec,
+    accept,
+    *,
+    count_limit=MAX_PINS,
+    depth_limit=100,
+    diameter_limit=100,
+    section=None,
+    reserve_label=False,
+):
     """Find a printable standard size and safe positions on two aligned solids.
 
     Sections eliminate unsuitable regions cheaply. The caller tests each
@@ -197,7 +214,8 @@ def propose(lower, upper, plane, spec, accept, *, count_limit=MAX_PINS, depth_li
     """
     lo = plane - lower.bounding_box()[2]
     hi = upper.bounding_box()[5] - plane
-    section = lower.slice(plane - 0.0001) ^ upper.slice(plane + 0.0001)
+    if section is None:
+        section = lower.slice(plane - 0.0001) ^ upper.slice(plane + 0.0001)
     if section.is_empty() or section.area() < 1e-6:
         return None, [], False
     if not count_limit:
@@ -236,7 +254,7 @@ def propose(lower, upper, plane, spec, accept, *, count_limit=MAX_PINS, depth_li
         safe = safe.offset(-choice.reach - 0.04, circular_segments=24)
         if safe.is_empty():
             continue
-        points = _spread(safe, count, choice, lambda p, choice=choice: accept(choice, p))
+        points = _spread(safe, count, choice, lambda p, choice=choice: accept(choice, p), reserve_label)
         if points:
             return choice, points, True
     return None, [], True
