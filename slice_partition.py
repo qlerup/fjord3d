@@ -1,10 +1,11 @@
-"""Plan and materialize an adaptive, axis-aligned split in print coordinates.
+"""Plan and materialize an adaptive split in print coordinates.
 
 The partition tree also drives the WebGL preview. All coordinates returned to
 the browser are relative to the selected model's lower bounding-box corner.
 """
 
 import hashlib
+import itertools
 import json
 import math
 from collections import Counter
@@ -13,6 +14,7 @@ from dataclasses import dataclass, field, replace
 import manifold3d as md
 import numpy as np
 
+import slice_planner as planner
 from slice_assembly import assembly, stamp
 from slice_connectors import (
     AXES,
@@ -28,6 +30,17 @@ from slice_connectors import (
     propose,
 )
 from slice_geometry import MAX_MODELS, MAX_PLATES
+from slice_planes import (
+    Incline,
+    coordinates,
+    cut_node,
+    describe,
+    direction,
+    frame,
+    normal,
+    pin_range,
+    transform_box,
+)
 
 MAX_PIECES = 192
 MAX_JOINTS = 1200
@@ -50,7 +63,8 @@ class Piece:
 
     def __post_init__(self):
         self.low, self.high = bounds(self.solid)
-        self.top = self.high.copy()
+        self.bottom, self.top = self.low.copy(), self.high.copy()
+        self.halfspaces = []
         self.box = abs(float(np.prod(self.high - self.low)) - self.solid.volume()) < 1e-8
 
     def aligned(self, axes):
@@ -69,6 +83,18 @@ class Piece:
     def fits(self, axes, xyz, spec, side, region):
         if not self.available(*region):
             return False
+        if side == "a" and spec.mode == "plug":
+            # An attached pin must stay clear of all the earlier insertions
+            # in its branch, including after moving it to make room for text.
+            axis = direction(axes)
+            n = normal(axis)
+            for other, offset, below in self.halfspaces:
+                if axis == other and abs(xyz @ n - offset) <= EPS:
+                    break
+                if isinstance(axis, Incline) or isinstance(other, Incline):
+                    lo, hi = pin_range(xyz, spec.diameter / 2, spec.depth, False, n, normal(other))
+                    if hi > offset + EPS if below else lo < offset - EPS:
+                        return False
         if self.box:
             return True
         length = spec.distance(side)
@@ -126,8 +152,7 @@ def _balanced(piece, limit, counts, grid=()):
     ideal = piece.low[axis] + span[axis] * left / count
     if not grid:
         return axis, ideal
-    lower = piece.high[axis] - (count - left) * limit[axis]
-    upper = piece.low[axis] + left * limit[axis]
+    lower, upper = planner.cut_window(piece, axis, limit, left, count - left)
     feasible = [x for x in grid[axis] if lower - EPS <= x <= upper + EPS]
     return axis, min(feasible, key=lambda x: abs(x - ideal), default=ideal)
 
@@ -279,6 +304,8 @@ def _split_point(piece, limit, counts, planes, prefer, features):
                     islands = section.decompose()
                     cost += 1.8 * (len(islands) - 1)
                     cost += 2.5 * sum(island.area() < 36 for island in islands)
+                    if section.num_contour() > 1 and planner.Rim.measure(section.to_polygons()).pocket:
+                        cost += 2.5
                     cost += 0.65 * area / (span[u] * span[v])
                     distance = min((abs(level - x) for x in planes[axis]), default=unit)
                     if distance < EPS:
@@ -298,6 +325,8 @@ def _split_point(piece, limit, counts, planes, prefer, features):
                     if len(points):
                         n = math.ceil((depth - EPS) / unit)
                         extent = np.ptp(points, axis=0)
+                        if depth < planner.MIN_PART - EPS or planner.undersized(extent):
+                            cost += MAX_PIECES
                         cost += n * np.prod(np.maximum(1, np.ceil((extent - EPS) / limit[[u, v]])))
                 score = (cost, -count, axis, level)
                 if best is None or score < best:
@@ -334,16 +363,18 @@ def _empty_gap(piece):
 
 
 def contacts_at(pieces, contacts, first, mid, axis, level):
-    axes = AXES["xyz"[axis]]
-    for i in range(first, mid):
-        a = pieces[i]
-        if abs(a.high[axis] - level) > EPS:
+    axes = frame(axis)
+    boxes = []
+    for i, piece in enumerate(pieces[first:], first):
+        piece.halfspaces.append((axis, level, i < mid))
+        boxes.append(bounds(piece.aligned(axes)))
+    for i, (start, high) in enumerate(boxes[: mid - first], first):
+        if abs(high[2] - level) > EPS:
             continue
-        for j in range(mid, len(pieces)):
-            b = pieces[j]
-            if abs(b.low[axis] - level) > EPS:
-                continue
-            if all(min(a.high[k], b.high[k]) - max(a.low[k], b.low[k]) > EPS for k in axes[1:]):
+        for j, (low, top) in enumerate(boxes[mid - first :], mid):
+            if abs(low[2] - level) < EPS and np.all(
+                np.minimum(high, top)[:2] - np.maximum(start, low)[:2] > EPS
+            ):
                 contacts.append((i, j, axes, level))
 
 
@@ -370,13 +401,13 @@ def _tree(body, limit, choose, *, separate=False):
         else:
             axis, level = choose(piece, counts, path)
         piece.sections.clear()
-        upper, lower = solid.split_by_plane(np.eye(3)[axis], level)
+        upper, lower = solid.split_by_plane(normal(axis), level)
         if any(p.status() != md.Error.NoError or p.is_empty() or p.volume() <= 0 for p in (lower, upper)):
             raise CutError("Et snit gav en ugyldig del. Justér målene, eller reparér modellen.")
         left = visit(lower, path * 2)
         mid = len(pieces)
         right = visit(upper, path * 2 + 1)
-        nodes[here] = [axis, round(float(level - origin[axis]), 6), left, right]
+        nodes[here] = cut_node(axis, level, origin, left, right)
         contacts_at(pieces, contacts, first, mid, axis, level)
         return here
 
@@ -387,33 +418,238 @@ def _tree(body, limit, choose, *, separate=False):
 def _material_count(piece):
     if piece.box:
         return 1
-    return sum(shell.volume() > 0 for shell in piece.solid.decompose())
+    return sum(shell.volume() > 1e-8 for shell in piece.solid.decompose())
 
 
-def _score(candidate, limit, joint):
+def _contact(a, b, axes, level):
+    """Intersect the two interior sections just behind a mating plane.
+
+    Two panels meeting at an edge can appear to overlap by a sliver when
+    either adjacent cut is inclined. Ignore contact within the sampling
+    tolerance. A real narrow land still needs an explicit plug warning.
+    """
+    inset = 0.0001
+    section = a.aligned(axes).slice(level - inset) ^ b.aligned(axes).slice(level + inset)
+    if section.area() <= 1e-6 or section.offset(-2 * inset, circular_segments=4).is_empty():
+        return None
+    return section
+
+
+def _score(candidate, limit, joint, *, check_land=False):
     pieces, nodes, contacts = candidate
     cost = len(pieces)
     # Closely spaced seams on neighbouring pieces leave thin contact strips.
     # A shared plane has no penalty.
     for k in range(3):
-        gaps = np.diff(sorted({x for axis, x, _, _ in nodes if axis == k}))
+        gaps = np.diff(sorted({row[1] for row in nodes if row[0] == k}))
         cost += np.maximum(0, 1 - gaps / (0.2 * limit[k])).sum()
     volume = float(np.prod(limit))
     for piece in pieces:
         # An enclosed void has negative volume and travels with its shell.
         cost += MAX_PIECES * max(0, _material_count(piece) - 1)
+        if planner.undersized(piece.high - piece.low):
+            cost += MAX_PIECES * MAX_PIECES
         cost += max(0.0, 1.0 - piece.solid.volume() / (0.025 * volume))
     clearance = 0.75 + joint.wall + joint.gap if joint else 1
     for i, j, axes, level in contacts:
         a, b = pieces[i], pieces[j]
-        section = a.aligned(axes).slice(level - 0.0001) ^ b.aligned(axes).slice(level + 0.0001)
-        area = section.area()
-        if area <= 1e-6:
+        section = _contact(a, b, axes, level)
+        if section is None:
             continue
-        cost += 0.06 + 0.08 * area / (limit[axes[1]] * limit[axes[2]])
+        area = section.area()
+        if check_land:
+            cost += _land_cost(section, joint)
+        _, u, v = frame(axes.axis) if isinstance(axes, Incline) else axes
+        cost += 0.06 + 0.08 * area / (limit[u] * limit[v])
         if section.offset(-clearance, circular_segments=12).area() < 1:
             cost += 1.2
     return cost
+
+
+def _land_cost(section, joint):
+    if section is None:
+        return 0
+    # Prefer few substantial contact patches, with room for a wall and
+    # several strokes of a shared number even after the pins are placed.
+    margin = 2.2 + (joint.wall if joint else 1)
+    land = section.offset(-margin, circular_segments=12).area()
+    return 0.09 + 1.5 * max(0.0, 1 - land / 22) + (1.0 if land < EPS else 0.0)
+
+
+def _refine(candidate, tips, limit, joint, margin, features=()):
+    """Compare local rotations against the actual neighbouring contact patches.
+
+    A shorter seam across one part can create a narrow strip on a neighbour.
+    Recut the two children on the analysis mesh and include all such contacts
+    in the decision, also for neighbours that have already been adjusted.
+    """
+    parts, nodes, contacts = candidate
+    parts = list(parts)
+    pairs, mates = {}, {}
+
+    def walk(index, path):
+        k, _, i, j = nodes[index][:4]
+        if k < 0:
+            return
+        if path in tips and nodes[i][0] == nodes[j][0] == -1:
+            a, b = nodes[i][1], nodes[j][1]
+            pairs[path] = a, b
+            mates[a] = b
+            mates[b] = a
+        else:
+            walk(i, path * 2)
+            walk(j, path * 2 + 1)
+
+    walk(0, 1)
+    changed = {}
+    budget = 120
+    for path, (a, b) in pairs.items():
+        piece, k, z = tips[path]
+        if piece.box or budget <= 0:
+            continue
+        adjacent = set()
+        for i, j, axes, h in contacts:
+            if (i, j) == (a, b):
+                continue
+            if i in (a, b) or j in (a, b):
+                first = i in (a, b)
+                other = j if first else i
+                adjacent.add((other, axes, h, first))
+                if other in mates:
+                    adjacent.add((mates[other], axes, h, first))
+
+        def land(children, axis, level, adjacent=adjacent):
+            cost = _land_cost(_contact(*children, frame(axis), level), joint)
+            for other, axes, h, first in sorted(adjacent):
+                for child in children:
+                    x, y = (child, parts[other]) if first else (parts[other], child)
+                    cost += _land_cost(_contact(x, y, axes, h), joint)
+            return cost
+
+        old = land((parts[a], parts[b]), k, z)
+        if any(planner.undersized(p.high - p.low) for p in (parts[a], parts[b])):
+            old += MAX_PIECES
+        narrow = old >= 1.5
+        choices = list(planner.alternatives(piece, k, z, limit, margin, features, shift=narrow))
+        if not choices:
+            continue
+        initial = choices[0][0]
+        ranked = sorted(choices[1:], key=lambda row: row[0])
+        best = 0.12
+        for price, axis, level in ranked[:16]:
+            if budget <= 0 or initial - price + old < best or (not narrow and initial - price < 0.12):
+                break
+            budget -= 1
+            right, left = piece.solid.split_by_plane(normal(axis), level)
+            if any(s.status() != md.Error.NoError or s.is_empty() or s.volume() <= 0 for s in (left, right)):
+                continue
+            children = Piece(left), Piece(right)
+            if any(
+                planner.undersized(p.high - p.low)
+                or np.any(p.high - p.low > limit + EPS)
+                or _material_count(p) != 1
+                for p in children
+            ):
+                continue
+            gain = initial - price + old - land(children, axis, level)
+            if gain > best:
+                best = gain
+                if isinstance(axis, Incline):
+                    changed[path] = planner.Cut(k, z, 1, 1, planner.TiltedCut.at(piece, axis, level, z))
+                else:
+                    changed[path] = planner.Cut(k, level, 1, 1)
+                parts[a], parts[b] = children
+    return changed
+
+
+def _planned_tree(body, limit, cuts, *, separate=False):
+    def replay(piece, counts, path):
+        cut = cuts.get(path)
+        if cut is None or counts[cut.axis] != cut.before + cut.after:
+            return _balanced(piece, limit, counts)
+        k, z = cut.straight(piece, limit)
+        return cut.tilt.resolve(piece, z) if cut.tilt else (k, z)
+
+    return _tree(body, limit, replay, separate=separate)
+
+
+def _align_nearby(body, cuts, limit, joint):
+    """Try removing narrow strips between almost aligned rows.
+
+    Two adjacent rows can choose different levels that each fit locally.
+    Move each close pair by equal amounts, keeping repeated levels together.
+    Evaluate one extra layout on the analysis mesh. A move can cost a part
+    or detach a corner elsewhere, even if it helps the original two rows.
+    """
+    replacements = {}
+    for k in range(3):
+        levels = sorted({c.level for c in cuts.values() if c.axis == k and c.tilt is None})
+        gaps = sorted((b - a, a, b) for a, b in itertools.pairwise(levels))
+        for gap, a, b in gaps:
+            if gap > min(6, limit[k] * 0.1):
+                break
+            if gap > EPS and (k, a) not in replacements and (k, b) not in replacements:
+                replacements[k, a] = replacements[k, b] = (a + b) / 2
+    if not replacements:
+        return cuts
+    aligned = {
+        path: replace(c, level=replacements[c.axis, c.level])
+        if c.tilt is None and (c.axis, c.level) in replacements
+        else c
+        for path, c in cuts.items()
+    }
+    try:
+        before = _planned_tree(body, limit, cuts)
+        after = _planned_tree(body, limit, aligned)
+    except CutError:
+        return cuts
+    if len(after[0]) <= len(before[0]) and _score(after, limit, joint, check_land=True) < _score(
+        before, limit, joint, check_land=True
+    ):
+        return aligned
+    return cuts
+
+
+def analysis(body, limit, joint, margin):
+    """Select the slab order on an analysis mesh and discard its geometry."""
+    span = np.ptp(bounds(body), axis=0)
+    counts = np.maximum(1, np.ceil((span - EPS) / limit).astype(int))
+    if max(counts) <= 1 or Piece(body).box:
+        return {}
+    order = tuple(sorted(range(3), key=lambda k: -span[k] / limit[k]))
+    active = tuple(k for k in order if counts[k] > 1)
+    orders = list(itertools.permutations(active))
+    searches = [(axes, None) for axes in orders]
+    cells = np.prod(counts)
+    if cells > 64:
+        for align in (False, True):
+            shared = planner.shared_levels(*bounds(body), limit, counts, order[0], align_ends=align)
+            searches += [(axes, shared) for axes in orders if order[0] in axes[:2]]
+    best = math.inf
+    chosen = None
+    for axes, anchors in searches:
+        search = planner.Planner(limit, axes, margin, anchors)
+        try:
+            candidate = _tree(body, limit, search)
+            # A local tilt can remove the only thin joint and turn a compact
+            # layout into the winner. For larger assemblies bound this more
+            # expensive pass to the best arrangement of axial cuts.
+            if cells <= 16:
+                changes = _refine(candidate, search.terminal, limit, joint, margin)
+                if changes:
+                    search.cuts.update(changes)
+                    candidate = _planned_tree(body, limit, search.cuts)
+        except CutError:
+            continue
+        value = _score(candidate, limit, joint, check_land=True)
+        if value < best:
+            best, chosen = value, (search, candidate)
+    if chosen is None:
+        return {}
+    search, candidate = chosen
+    if cells > 16:
+        search.cuts.update(_refine(candidate, search.terminal, limit, joint, margin))
+    return _align_nearby(body, search.cuts, limit, joint)
 
 
 def _optimize(body, limit, joint):
@@ -544,7 +780,27 @@ def _optimize(body, limit, joint):
                     chosen, best = move, score
                 del candidate
         del result
-    return _tree(body, limit, chosen, separate=True)
+    tips = {}
+
+    def collect(piece, n, path):
+        axis, level = chosen(piece, n, path)
+        if n[axis] == 2:
+            tips[path] = piece, axis, level
+        return axis, level
+
+    original = _tree(body, limit, collect, separate=True)
+    changes = _refine(original, tips, limit, joint, 0, features)
+    if not changes:
+        return original
+
+    def tilt(piece, n, path):
+        axis, level = chosen(piece, n, path)
+        if path in changes:
+            change = changes[path]
+            return change.tilt.resolve(piece, level) if change.tilt else (axis, change.level)
+        return axis, level
+
+    return _tree(body, limit, tilt, separate=True)
 
 
 def partition(body, limit, joint=None):
@@ -563,12 +819,19 @@ def partition(body, limit, joint=None):
                 child = len(nodes)
                 nodes[0][index + 2] = child
                 offset = bounds(shell)[0] - origin
-                for axis, position, left, right in subtree:
+                for axis, position, left, right, *vector in subtree:
                     if axis < 0:
                         nodes.append([-1, start + position, 0, 0])
                     else:
+                        displacement = offset @ vector if vector else offset[axis]
                         nodes.append(
-                            [axis, round(float(position + offset[axis]), 6), left + child, right + child]
+                            [
+                                axis,
+                                round(float(position + displacement), 6),
+                                left + child,
+                                right + child,
+                                *vector,
+                            ]
                         )
                 pieces.extend(branch)
                 contacts.extend((start + i, start + j, axes, h) for i, j, axes, h in joins)
@@ -580,55 +843,61 @@ def partition(body, limit, joint=None):
 
 
 def _connect(a, b, axes, level, spec, limit, remaining, section, engrave):
-    axis, u, v = axes
-    position = np.zeros(3)
-    position[axis] = level
+    axis = direction(axes)
+    matrix = coordinates(axes)
+    inclined = isinstance(axis, Incline)
 
     def regions(choice, xy):
-        position[[u, v]] = xy
-        result = []
-        for side in ("a", "b"):
-            lo = position - choice.reach
-            hi = position + choice.reach
-            lo[axis] = level - choice.distance(side) if side == "a" else level
-            hi[axis] = level + choice.distance(side) if side == "b" else level
-            result.append((lo, hi))
-        return result
+        local = np.array([*xy, level])
+        pos = matrix @ local
+        extent = np.array([choice.reach, choice.reach, 0])
+        left = transform_box(matrix, local - extent - [0, 0, choice.distance("a")], local + extent)
+        right = transform_box(matrix, local - extent, local + extent + [0, 0, choice.distance("b")])
+        return pos, left, right
 
     def valid(choice, xy):
-        left, right = regions(choice, xy)
-        return a.fits(axes, position, choice, "a", left) and b.fits(axes, position, choice, "b", right)
+        pos, left, right = regions(choice, xy)
+        if choice.mode == "plug" and inclined:
+            lo, hi = bounds(feature(axes, pos, choice, "a"))
+            if np.any(np.maximum(a.top, hi) - np.minimum(a.bottom, lo) > limit + EPS):
+                return False
+        return a.fits(axes, pos, choice, "a", left) and b.fits(axes, pos, choice, "b", right)
 
-    # All integral pins point in a positive direction. Never enlarge a part
-    # past the selected dimensions. Use two sockets and a loose pin instead.
-    room = limit[axis] - (level - a.low[axis])
-    integral = spec.mode == "plug" and room >= 1.5
-    if not integral:
-        spec = replace(spec, mode="dowel")
-    choice, points, touching = propose(
-        a.aligned(axes),
-        b.aligned(axes),
-        level,
-        spec,
-        valid,
-        section=section,
-        reserve_label=engrave,
-        count_limit=min(4, remaining),
-        depth_limit=room if integral else limit[2] / 2,
-        diameter_limit=min(limit[:2]),
-    )
+    # For tilted faces the free space for a pin varies with its location.
+    # Check its physical dimensions in print coordinates at each candidate.
+    room = 100 if inclined else limit[axis] - (level - a.bottom[axis])
+    modes = ["plug", "dowel"] if spec.mode == "plug" and room >= 1.5 else ["dowel"]
+    for mode in modes:
+        choice, points, touching = propose(
+            a.aligned(axes),
+            b.aligned(axes),
+            level,
+            replace(spec, mode=mode),
+            valid,
+            section=section,
+            reserve_label=engrave,
+            count_limit=min(4, remaining),
+            depth_limit=room if mode == "plug" else limit[2] / 2,
+            diameter_limit=min(limit[:2]),
+        )
+        if points:
+            break
     if not points:
         return [], touching
     joints = []
     for xy in points:
-        left, right = regions(choice, xy)
+        xyz, left, right = regions(choice, xy)
         a.reserved.append(left)
         b.reserved.append(right)
-        xyz = position.copy()
         a.tools.append((axes, xyz, choice, "a"))
         b.tools.append((axes, xyz, choice, "b"))
-        if integral:
-            a.top[axis] = max(a.top[axis], level + choice.depth)
+        if choice.mode == "plug":
+            if inclined:
+                lo, hi = bounds(feature(axes, xyz, choice, "a"))
+                a.bottom = np.minimum(a.bottom, lo)
+                a.top = np.maximum(a.top, hi)
+            else:
+                a.top[axis] = max(a.top[axis], level + choice.depth)
         joints.append((xyz, choice))
     return joints, True
 
@@ -746,6 +1015,13 @@ def plan(body, options, *, staged=None):
     limit = _dimensions(options.get("size"), "maksimal delstørrelse")
     bed = _dimensions(options.get("bed"), "printerens byggevolumen")
     limit = np.minimum(limit, bed)
+    if min(limit) < planner.MIN_PART:
+        raise CutError("Angiv mindst 15 mm på alle tre akser inden for printerens byggevolumen.")
+    span = staged.root.high - staged.root.low if staged else np.ptp(bounds(body), axis=0)
+    if planner.undersized(span):
+        raise CutError(
+            "Modellen måler under 15 mm på mindst én akse. Rotér eller skalér modellen før opdeling."
+        )
     mode = options.get("mode", "plug")
     if mode not in ("plug", "dowel", "none"):
         raise CutError("Vælg en gyldig samling.")
@@ -753,16 +1029,21 @@ def plan(body, options, *, staged=None):
     if mode != "none":
         spec = Joint.read({**options, "shape": "round", "side": "a", "mode": mode}, auto=True)
     if staged:
-        pieces, nodes, contacts = staged.partition(limit)
+        pieces, nodes, contacts = staged.partition(limit, spec)
         origin = staged.origin
     else:
         pieces, nodes, contacts = partition(body, limit, spec)
         origin = bounds(body)[0]
+    # Check the final full-resolution geometry, even when the analysis mesh
+    # or the fallback grid missed a small extremity. Never count a plug.
+    if any(planner.undersized(p.high - p.low) for p in pieces):
+        raise CutError(planner.MINIMUM_ERROR)
     joints, loose, missing = [], Counter(), []
     faces = {}
     engrave = options.get("engrave", mode != "none")
     if type(engrave) is not bool:
         raise CutError("Vælg, om samlenumre skal indgraveres.")
+    nozzle = number(options.get("engraveNozzle", 0.4), 0.2, 1, "Dysediameter") if engrave else 0.4
     wall = spec.wall if spec else number(options.get("wall", 1), 1, 10, "Kantafstand")
     for index, (i, j, axes, level) in enumerate(contacts, 1):
         if staged:
@@ -770,12 +1051,13 @@ def plan(body, options, *, staged=None):
                 39 + int(22 * index / len(contacts)),
                 f"Beregner samlinger · {index} af {len(contacts)}",
             )
-        section = pieces[i].aligned(axes).slice(level - 0.0001) ^ pieces[j].aligned(axes).slice(
-            level + 0.0001
-        )
-        if section.is_empty() or section.area() < 1e-6:
+        section = _contact(pieces[i], pieces[j], axes, level)
+        if section is None:
             continue
         first = len(joints)
+        # Connectors reserve consecutive slots on each part. An engraving
+        # can then move the matching pin and socket together as a last resort.
+        slots = (len(pieces[i].tools), len(pieces[j].tools))
         if spec:
             pins, _ = _connect(
                 pieces[i],
@@ -798,14 +1080,14 @@ def plan(body, options, *, staged=None):
                 joints.append(
                     dict(
                         parts=[i + 1, j + 1],
-                        axis=axes[0],
+                        **describe(direction(axes)),
                         xyz=(point - origin).round(5).tolist(),
                         diameter=choice.diameter,
                         depth=choice.depth,
                         loose=choice.mode == "dowel",
                     )
                 )
-        faces[i + 1, j + 1] = (axes, level, section, list(range(first, len(joints))))
+        faces[i + 1, j + 1] = (axes, level, section, list(range(first, len(joints))), slots)
     instructions = assembly(
         nodes,
         pieces,
@@ -815,9 +1097,10 @@ def plan(body, options, *, staged=None):
         engrave,
         wall,
         progress=staged.report if staged else None,
+        nozzle=nozzle,
     )
     packs = list(_packs(loose, limit))
-    sizes = [(p.top - p.low).round(6).tolist() for p in pieces] + [p["size"] for p in packs]
+    sizes = [(p.top - p.bottom).round(6).tolist() for p in pieces] + [p["size"] for p in packs]
     existing = number(options.get("otherModels", 0), 0, MAX_MODELS, "Andre modeller")
     other_plates = number(options.get("otherPlates", 0), 0, MAX_PLATES, "Andre plader")
     if len(sizes) + existing > MAX_MODELS or any(np.any(np.array(size) > limit + EPS) for size in sizes):
@@ -830,6 +1113,7 @@ def plan(body, options, *, staged=None):
         nodes=nodes,
         assembly=instructions,
         count=len(pieces),
+        minimum=planner.MIN_PART,
         limit=limit.tolist(),
         joints=joints,
         missing=missing,

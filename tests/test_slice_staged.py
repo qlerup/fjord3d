@@ -73,11 +73,39 @@ def test_refuse_flat_copy(tmp_path):
     assert source.is_file()
 
 
+@pytest.mark.parametrize("hole", [False, True])
+def test_export_retriangulates_only_straight_zero_area_strips(tmp_path, hole):
+    model = trimesh.creation.box(extents=[24, 30, 18])
+    a, b, c = model.faces[0]
+    start, end = model.vertices[[a, b]]
+    p, q = len(model.vertices), len(model.vertices) + 1
+    points = np.vstack((model.vertices, (3 * start + end) / 4, (start + end) / 2))
+    # One side follows A-P-Q-B. The other still follows B-A. Float32
+    # rounding has flattened the two intervening triangles.
+    strip = [(a, p, c), (p, q, c), (q, b, c), (a, b, q), (a, q, p)]
+    faces = np.vstack((model.faces[2 if hole else 1 :], strip))
+    path = tmp_path / "output.stl"
+    trimesh.Trimesh(points, faces, process=False).export(path)
+    original = path.read_bytes()
+    before = slice_repair.inspect(path, {}, tmp_path, report)
+    assert before.degenerate == 2 and before.open
+    if hole:
+        assert not slice_repair.verify_export(path, tmp_path)
+        assert path.read_bytes() == original
+        return
+    assert slice_repair.verify_export(path, tmp_path)
+    after = slice_repair.inspect(path, {}, tmp_path, report)
+    assert not after.info()["needsRepair"] and after.faces == before.faces
+    final = slice_stl.mesh(path, 100)
+    assert final.is_volume and final.volume == pytest.approx(model.volume)
+    assert set(map(tuple, final.vertices)) == set(map(tuple, points))
+
+
 @pytest.mark.parametrize("project", [True, False])
 def test_streamed_caps_with_holes_and_mirrored_coordinates(tmp_path, monkeypatch, project):
     monkeypatch.setattr(slice_staged, "STAGE_AT", 1)
     monkeypatch.setattr(slice_staged, "BLOCK", 7)
-    model = trimesh.creation.annulus(r_min=6, r_max=23, height=9, sections=64)
+    model = trimesh.creation.annulus(r_min=6, r_max=23, height=32, sections=64)
     if project:
         source = tmp_path / "ring.3mf"
         slice_geometry.painted_project(model, {}, 1, source)
@@ -90,7 +118,7 @@ def test_streamed_caps_with_holes_and_mirrored_coordinates(tmp_path, monkeypatch
         model.export(source)
     options = {
         "action": "preview",
-        "size": [50, 50, 5],
+        "size": [50, 50, 18],
         "bed": [120] * 3,
         "mode": "none",
         "engrave": False,
@@ -114,10 +142,10 @@ def test_streamed_caps_with_holes_and_mirrored_coordinates(tmp_path, monkeypatch
 def test_staged_parts_use_same_labels_and_plugs_as_preview(tmp_path, monkeypatch):
     monkeypatch.setattr(slice_staged, "STAGE_AT", 0)
     source = tmp_path / "box.stl"
-    trimesh.creation.box(extents=[24, 18, 8]).export(source)
+    trimesh.creation.box(extents=[48, 36, 16]).export(source)
     options = {
         "action": "preview",
-        "size": [12, 12, 10],
+        "size": [24, 24, 20],
         "bed": [200] * 3,
         "mode": "plug",
         "engrave": True,

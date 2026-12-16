@@ -9,7 +9,9 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen.canvas import Canvas
 
-from slice_connectors import AXES, placed
+from slice_connectors import placed
+from slice_planes import Incline, frame
+from slice_planes import basis as face_basis
 
 NAVY = "#17283c"
 SLATE = "#455974"
@@ -80,10 +82,10 @@ def _draw_faces(xyz, faces, color, index, image, depth, ids):
 
 def exploded(plan, step, meshes, width=920):
     """Project the insertion normal to the right so B slides left into A."""
-    axis, u, v = AXES["xyz"[step["axis"]]]
-    direction = np.eye(3)[axis]
-    eye = np.zeros(3)
-    eye[[axis, u, v]] = [0.55, 0.79 if axis == 1 else -0.79, 0.3]
+    axes = Incline(tuple(step["normal"])) if "normal" in step else frame(step["axis"])
+    transform = face_basis(axes)
+    direction = transform[:, 2]
+    eye = transform @ [-0.79, 0.3, 0.55]
     eye /= np.linalg.norm(eye)
     right = direction - direction.dot(eye) * eye
     right /= np.linalg.norm(right)
@@ -102,7 +104,7 @@ def exploded(plan, step, meshes, width=920):
                     joint = plan["joints"][joint_id]
                     if joint["loose"]:
                         dowel = placed(
-                            (axis, u, v),
+                            axes,
                             joint["xyz"],
                             "round",
                             joint["diameter"] / 2,
@@ -201,7 +203,8 @@ def write_guide(path, name, plan, meshes, active_plate=1, other_plates=0, *, rep
 
     def heading(step_number, step, y, more=False):
         text(PAD, y + 14, f"Trin {step_number}" + (" (fortsat)" if more else ""), 15, NAVY, True)
-        text(W - PAD, y + 13, "Skub i retning -" + "XYZ"[step["axis"]], 10, SLATE, True, "right")
+        direction = step.get("direction", "-" + "XYZ"[step["axis"]])
+        text(W - PAD, y + 13, "Skub i retning " + direction, 10, SLATE, True, "right")
         if more:
             return y + 23
         bookmark = f"step-{step_number}"
@@ -232,11 +235,9 @@ def write_guide(path, name, plan, meshes, active_plate=1, other_plates=0, *, rep
     y += 39
     intro = []
     if guide["engraved"]:
-        intro.append("Følg trinnene fra 1. Sæt ens numre mod hinanden. Stregen står under tallet.")
+        intro.append("Sæt 1 mod 1, 2 mod 2 osv. En del kan have flere numre på samme side. Stregen står under tallet.")
     if any(len(step["matches"]) > 1 for step in steps):
-        intro.append(
-            "Numre med samme trin før punktummet skal mødes samtidig. Ret alle par ind, før du skubber."
-        )
+        intro.append("Ret alle par i det viste trin ind, før du skubber delene sammen.")
     if plan["packs"]:
         intro.append(
             "Sæt løse plugs halvvejs i den blå del først. Målene angiver diameter og fuld længde i mm."
@@ -258,7 +259,10 @@ def write_guide(path, name, plan, meshes, active_plate=1, other_plates=0, *, rep
     y += 14
     for step_number, step in enumerate(steps, 1):
         if report:
-            report(88 + int(9 * step_number / len(steps)), f"Samlevejledning · trin {step_number} af {len(steps)}")
+            report(
+                88 + int(9 * step_number / len(steps)),
+                f"Samlevejledning · trin {step_number} af {len(steps)}",
+            )
         ids = step["matches"]
         # Keep each diagram with its complete list whenever it fits on one page.
         needed = 141 + 19 * len(ids)

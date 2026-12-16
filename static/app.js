@@ -5312,7 +5312,11 @@
   function splitContext() {
     const {width_mm,depth_mm,height_mm}=resolveSelectedSliceBedSize();
     const neighbors=state.slicePreview.stage.arrangement(workPlate).filter(({part})=>part!==workPlate.focus);
+    // The operator may assign a different selected material to each printed
+    // part. Keep the numbers legible on the coarsest selected nozzle.
+    const engraveNozzle=Math.max(...plateFilaments().map(row=>Number(row.diameter) || 0.4));
     return {
+      engraveNozzle,
       bed:[width_mm,depth_mm,height_mm || 2000],
       occupied:neighbors.map(({part,size})=>[part.geometry.x,part.geometry.y,size.x,size.y]),
       otherModels:workPlates.reduce((count,plate)=>count+plate.parts.length,0)-1,

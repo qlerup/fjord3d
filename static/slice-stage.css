@@ -62,6 +62,7 @@
   padding:0; margin:0; border:0; gap:8px}
 .model-row {gap:8px 14px; flex-wrap:wrap; justify-content:space-between}
 #splitSize {gap:7px}
+#splitMin {display:block; color:#b9c9dd; font-size:11px; font-weight:450}
 .model-tool summary {cursor:pointer; color:#d7e2ef; font-weight:580; width:fit-content}
 .model-tool summary:hover {color:#ff986b}
 .assembly-options,.step-controls {justify-content:start}
@@ -78,7 +79,10 @@
 #stepMove {color:#ffb387}
 #stepDirection {margin-left:auto}
 #stepMatches {display:flex; flex-wrap:wrap; gap:4px; max-height:76px; overflow:auto}
-#stepMatches span {background:#334254; color:#f3f6fa; border-radius:4px; padding:4px 7px; font-size:11px}
+#stepMatches span {display:flex; align-items:center; gap:7px; background:#334254; color:#f3f6fa; border-radius:4px; padding:4px 7px; font-size:11px}
+#stepMatches b {color:#ffd4aa; font-size:13px}
+#stepMatches b.engraved {text-decoration:underline; text-underline-offset:2px}
+#stepMatches small {color:#c7d4e5; font-size:10px}
 #splitSteps p,#splitNoLabel {font-size:11px; margin:6px 0 0; color:#b9c9dd; line-height:1.45}
 #splitNoLabel,#splitUnmarked summary {color:#ffd39e}
 #splitUnmarked summary {font-size:12px}
@@ -135,6 +139,7 @@
   .model-heading {flex-wrap:wrap; gap:0 4px; padding-block:4px}
   .model-heading span {order:4; flex-basis:100%}
   #splitSize strong {flex-basis:100%; text-align:center}
+  #splitMin {display:inline; margin-left:6px}
   #splitTip {display:none}
   #cutRange {flex-basis:100%}
   #sliceModal .model-tool .model-apply {padding-inline:10px}

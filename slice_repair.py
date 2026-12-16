@@ -250,7 +250,7 @@ def _orient(path, options, target):
         file.write(data)
 
 
-def _write(path, options, audit, output):
+def _write(path, options, audit, output, *, straight_only=False):
     from slice_staged import _loops
 
     # Drop only the immediate triangle fan of a multiply occupied edge.
@@ -263,6 +263,14 @@ def _write(path, options, audit, output):
         del rim[b, a]
         for x, y in pairwise(chain):
             del rim[tuple(x), tuple(y)]
+    if straight_only:
+        # A freshly generated STL may have rounded a thin strip onto one
+        # straight edge. Only subdivide that edge at its existing vertices.
+        # No patching, vertex displacement, face removal or reorientation.
+        if bad or rim or sum(len(chain) - 2 for chain in seams.values()) != audit.degenerate:
+            raise CutError(FAILED)
+        if any(np.any(np.cross(c - c[0], c[-1] - c[0])) for c in seams.values()):
+            raise CutError(FAILED)
     starts = np.array([a for a, b in seams], dtype="<f4").reshape(-1, 3).view("V12").ravel()
     count = 0
     removed = 0
@@ -324,10 +332,31 @@ def _write(path, options, audit, output):
         if links:
             for loop in _loops(np.array(links)):
                 emit(_patch(loop))
+        if straight_only and (seams or count != audit.faces):
+            raise CutError(FAILED)
         if not count or count * 50 + 84 > slice_geometry.MAX_STL_BYTES:
             raise CutError(FAILED)
         file.seek(80)
         file.write(count.to_bytes(4, "little"))
+
+
+def verify_export(path, directory):
+    """Validate a generated part after float32 rounding, before publication."""
+    audit = inspect(path, {}, directory, lambda *_: None)
+    if audit.volume <= 0 or audit.nonmanifold or audit.reversed:
+        return False
+    if not audit.degenerate:
+        return not audit.open
+    output = directory / "retriangulated.stl"
+    try:
+        _write(path, {}, audit, output, straight_only=True)
+    except CutError:
+        return False
+    check = inspect(output, {}, directory, lambda *_: None)
+    if check.info()["needsRepair"] or not math.isclose(check.volume, audit.volume, rel_tol=1e-9):
+        return False
+    output.replace(path)
+    return True
 
 
 def execute(path, options, output, report):

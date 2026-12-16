@@ -1,13 +1,13 @@
 """Out-of-core cuts in print coordinates. No decimation of the source surface.
 
 Split triangle streams, including their common cap, before constructing a
-Manifold. A branch occupies disk only until both children have been written.
+Manifold. A bounded set of parent streams is kept for local retries.
 The leaves use the same connector, label, motion and packing code as small
 models. Only their indexed geometry is paged in on demand.
 """
 
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import manifold3d as md
@@ -16,8 +16,10 @@ import trimesh
 
 import slice_geometry as geometry
 import slice_partition as sp
+import slice_planner as planner
 import slice_stl
 from slice_connectors import CutError, bounds, horizontal, number
+from slice_planes import Incline, cut_node, normal
 
 BLOCK = 32768
 MAX_STAGED_FACES = geometry.MAX_STL_BYTES // 50
@@ -66,7 +68,13 @@ def _bisect(tri, axis, level, left, right):
     The same edge may be encountered in reverse order many blocks later.
     Its new endpoint must be bit-identical for welding and cap construction.
     """
-    coords = tri[:, :, axis]
+
+    def project(p):
+        if isinstance(axis, Incline):
+            return np.einsum("...j,j->...", p, axis.normal)
+        return p[..., axis]
+
+    coords = project(tri)
     below = coords < level
     above = coords > level
     lo = below.any(1)
@@ -74,13 +82,13 @@ def _bisect(tri, axis, level, left, right):
     flat = ~lo & ~hi
     if flat.any():
         a, b, c = tri[flat].transpose(1, 0, 2)
-        lo[flat] = np.cross(b - a, c - a)[:, axis] > 0
+        lo[flat] = project(np.cross(b - a, c - a)) > 0
         hi[flat] = ~lo[flat]
     lower = tri[~hi]
     left.add(lower)
     right.add(tri[~lo])
     # Existing edges on the plane contribute the reversed lower outline.
-    on = lower[:, :, axis] == level
+    on = coords[~hi] == level
     for i in range(3):
         mask = on[:, i] & on[:, i - 1]
         if mask.any():
@@ -100,11 +108,13 @@ def _bisect(tri, axis, level, left, right):
         def intersect(x, y, reverse=a_out is right):
             if reverse:
                 x, y = y, x
-            t = (level - x[:, axis]) / (y[:, axis] - x[:, axis])
+            sx, sy = project(x), project(y)
+            t = (level - sx) / (sy - sx)
             point = x + t[:, None] * (y - x)
-            equal = y[:, axis] == level
+            equal = sy == level
             point[equal] = y[equal]
-            point[:, axis] = level
+            if not isinstance(axis, Incline):
+                point[:, axis] = level
             return point
 
         p, q = intersect(a, b), intersect(a, c)
@@ -116,17 +126,63 @@ def _bisect(tri, axis, level, left, right):
         yield np.stack((q, p) if a_out is left else (p, q), 1)
 
 
+def _survives_rounding(cap, children):
+    """Preview both STL origins before moving a seam towards fine detail.
+
+    A shallow pocket can disappear at the cost of a long, almost flat
+    triangle. Keep looking if any triangle collapses at print precision.
+    """
+    for child in children:
+        offset = (child.low + child.high) / 2
+        offset[2] = child.low[2]
+        for start in range(0, len(cap), BLOCK):
+            local = (cap[start : start + BLOCK] - offset).astype("f").astype("d")
+            a, b, c = local.transpose(1, 0, 2)
+            if not np.any(np.cross(b - a, c - a), axis=1).all():
+                return False
+    return True
+
+
 def _cap(edges, axis, level):
+    if isinstance(axis, Incline):
+        # Triangulate in the plane, then reuse the existing XYZ endpoints
+        # verbatim. Round-tripping through a rotation would break edge welds.
+        contours = list(_loops(np.concatenate(edges)))
+        if not contours:
+            return None, planner.Rim()
+        flat = [loop @ axis.basis[:, :2] for loop in contours]
+        faces = md.triangulate(flat, epsilon=1e-10, allow_convex=False)
+        return np.concatenate(contours)[faces], planner.Rim.measure(flat)
     # A cyclic basis keeps the positive normal on the lower half, even on Y.
     uv = [(axis + 1) % 3, (axis + 2) % 3]
     loops = list(_loops(np.concatenate(edges)[:, :, uv]))
     if not loops:
-        return None
+        return None, planner.Rim()
     faces = md.triangulate(loops, epsilon=1e-10, allow_convex=False)
     points = np.empty((sum(map(len, loops)), 3))
     points[:, uv] = np.concatenate(loops)
     points[:, axis] = level
-    return points[faces]
+    return points[faces], planner.Rim.measure(loops)
+
+
+class _Fragment(CutError):
+    """Bounds of a small island found only on the full-resolution mesh."""
+
+    def __init__(self, lo, hi):
+        super().__init__(planner.MINIMUM_ERROR)
+        self.low, self.high = lo, hi
+
+    def offsets(self, axis, level, window):
+        # Backtrack to the seam that actually touches this fragment. First
+        # try to take it back into the opposite side without moving the seam
+        # farther than necessary. Then try more room on the current side.
+        lo, hi = window
+        if lo > hi or not self.low[axis] - sp.EPS <= level <= self.high[axis] + sp.EPS:
+            return []
+        sign = 1 if self.low[axis] >= level - sp.EPS else -1
+        width = self.high[axis] - self.low[axis]
+        targets = [level + sign * (width + 0.5), (lo + hi) / 2, lo, hi]
+        return list(dict.fromkeys(min(hi, max(lo, z)) for z in targets))
 
 
 class Stream:
@@ -135,6 +191,7 @@ class Stream:
         self.low = np.full(3, np.inf)
         self.high = -self.low
         self.count = 0
+        self.checked = None
 
     def __enter__(self):
         self.file = self.path.open("xb")
@@ -157,9 +214,10 @@ class Stream:
             while len(block := np.fromfile(stream, dtype="d", count=9 * BLOCK)):
                 yield block.reshape(-1, 3, 3)
 
-    def split(self, axis, level, left, right):
+    def split(self, axis, level, left, right, *, trial=False):
         edges = []
         n = 0
+        rim = planner.Rim()
         with left, right:
             for block in self.blocks():
                 for segment in _bisect(block, axis, level, left, right):
@@ -170,13 +228,102 @@ class Stream:
                         )
                     edges.append(segment)
             if edges:
-                cap = _cap(edges, axis, level)
+                cap, rim = _cap(edges, axis, level)
                 if cap is not None:
                     left.add(cap)
                     right.add(cap[:, ::-1])
+                    if trial and rim.simple and not _survives_rounding(cap, (left, right)):
+                        rim = planner.Rim()
         if not left.count or not right.count:
             raise CutError("Snittet gav en tom del. Justér delstørrelsen.")
-        self.path.unlink()
+        return rim
+
+    def avoid_pocket(self, axis, level, left, right, limit, window, rim):
+        """A shallow dimple can be invisible on the analysis mesh. Move a
+        single independent seam only if this removes all its extra contours
+        without increasing the number of cuts on either side.
+        """
+
+        def counts(child):
+            return np.ceil((child.high - child.low - sp.EPS) / limit)
+
+        def choices():
+            # At a T junction, try leaning across the next cut. Move the
+            # centre slightly into the wider branch to leave room for both
+            # of its contacts with the single part. Cap the extra work at
+            # two trials and only inspect branches small enough to index.
+            a, b = counts(left), counts(right)
+            other = int((a + b).argmax())
+            if (
+                other != axis
+                and sorted((a.prod(), b.prod())) == [1, 2]
+                and max(left.count, right.count) <= MAX_LEAF
+            ):
+                center = (self.low + self.high) / 2
+                center[axis] = level
+                shift = min(2, 0.05 * min(limit)) * (b[other] - a[other])
+                for angle in (12, -12):
+                    n = normal(axis).copy()
+                    n[other] = math.tan(math.radians(angle))
+                    n /= np.linalg.norm(n)
+                    yield Incline(tuple(n.tolist())), center @ n + shift
+            for offset in (0.5, -0.5, 1.0, -1.0, 1.5, -1.5):
+                if window[0] <= level + offset <= window[1]:
+                    yield axis, level + offset
+
+        for direction, trial in choices():
+            children = [Stream(c.path.with_suffix(".trial")) for c in (left, right)]
+            try:
+                new = self.split(direction, trial, *children, trial=True)
+                ok = new.simple and all(
+                    not planner.undersized(c.high - c.low)
+                    and np.array_equal(counts(c), counts(old))
+                    and (c.count <= MAX_LEAF or old.count > MAX_LEAF)
+                    for c, old in zip(children, (left, right), strict=True)
+                )
+                if ok and isinstance(direction, Incline):
+                    # A sloping T junction must shorten the outline while
+                    # keeping at least as much surface for pins and numbers.
+                    ok = new.length < 0.95 * rim.length and new.area >= rim.area
+                    for child in children:
+                        if not ok:
+                            break
+                        body = _indexed(child)
+                        ok = sum(s.volume() > 1e-8 for s in body.decompose()) == 1
+                        if max(counts(child)) == 1:
+                            child.checked = body
+                        del body
+            except CutError:
+                ok = False
+            if ok:
+                left.path.unlink()
+                right.path.unlink()
+                return direction, trial, *children
+            for c in children:
+                c.path.unlink(missing_ok=True)
+        return axis, level, left, right
+
+    def try_incline(self, axis, level, left, right, limit):
+        """Only commit the tilted seam when the original gives two whole parts.
+
+        Hold on to both indexed results just until they are written as leaves.
+        A small ridge can disappear during analysis and reappear as a separate
+        shell, and a projected dimension can be slightly larger than predicted.
+        """
+        try:
+            self.split(axis, level, left, right)
+            for child in (left, right):
+                span = child.high - child.low
+                if child.count > MAX_LEAF or planner.undersized(span) or np.any(span > limit + sp.EPS):
+                    return False
+                child.checked = _indexed(child)
+                if sum(s.volume() > 1e-8 for s in child.checked.decompose()) > 1:
+                    return False
+        except CutError:
+            # The parent is intact. Retry its verified axial alternative,
+            # which will still surface any underlying error in the original.
+            return False
+        return True
 
 
 def _solid(v, f):
@@ -234,6 +381,12 @@ class _Plane:
         self.cache = {}
 
     def bounding_box(self):
+        if isinstance(self.axes, Incline):
+            if not hasattr(self, "extent"):
+                with np.load(self.part.path) as data:
+                    local = data["vertices"] @ self.axes.basis
+                self.extent = np.r_[local.min(0), local.max(0)]
+            return self.extent
         axis, u, v = self.axes
         return np.r_[self.part.low[[u, v, axis]], self.part.high[[u, v, axis]]]
 
@@ -248,7 +401,8 @@ class DiskPiece(sp.Piece):
         self.job = job
         self.path = path
         self.low, self.high = bounds(solid)
-        self.top = self.high.copy()
+        self.bottom, self.top = self.low.copy(), self.high.copy()
+        self.halfspaces = []
         self.box = abs(float(np.prod(self.high - self.low)) - solid.volume()) < 1e-8
         self.tools, self.reserved, self.marks, self.sections = [], [], [], {}
         mesh = solid.to_mesh64()
@@ -267,6 +421,8 @@ class DiskPiece(sp.Piece):
         # If no boundary triangle can possibly enter the open box, membership
         # is constant inside it. Test a point on the already computed section
         # just behind the mating plane. Otherwise use the full 3D difference.
+        if isinstance(axes, Incline):
+            return super().encloses(probe, axes, side)
         low, high = bounds(probe)
         axis, u, v = axes
         boxes = np.load(self.path.with_suffix(".npy"), mmap_mode="r")
@@ -324,7 +480,7 @@ class Staged:
             self.loaded, self.current = solid, path
         return self.loaded
 
-    def partition(self, limit):
+    def partition(self, limit, joint=None):
         root = self.root
         pieces, nodes, contacts = [], [], []
         counts = np.maximum(1, np.ceil((root.high - root.low - sp.EPS) / limit).astype(int))
@@ -336,38 +492,96 @@ class Staged:
         ]
         if self.volume < 0:
             raise CutError("Modellens overflade vender indad. Reparér modellen før opdeling.")
+        cuts = {}
+        used = [set() for _ in range(3)]
+        if max(counts) > 1 and (analysis := planner.proxy_mesh(root, self.volume, limit)):
+            self.report(10, "Sammenligner lige og skrå snit")
+            model, pitch = analysis
+            cuts = sp.analysis(model, limit, joint, pitch)
+            del analysis, model
 
-        def visit(stream, path):
+        retries = 12
+        progress = 10
+        aligned = Counter((c.axis, round(c.level, 4)) for c in cuts.values())
+
+        def visit(stream, path, retained=0):
+            nonlocal retries, progress
             first = len(pieces)
             if first >= sp.MAX_PIECES or path.bit_length() > 25:
                 raise CutError(f"For mange dele. Øg målene, så der højst dannes {sp.MAX_PIECES} dele.")
             here = len(nodes)
             nodes.append(None)
             span = stream.high - stream.low
+            if planner.undersized(span):
+                raise _Fragment(stream.low, stream.high)
             n = np.maximum(1, np.ceil((span - sp.EPS) / limit).astype(int))
+            tilt = None
+            window = None
             if max(n) > 1:
-                axis, level = sp._balanced(stream, limit, n, grid)
+                cut = cuts.get(path)
+                if (
+                    cut
+                    and n[cut.axis] == cut.before + cut.after
+                    and stream.low[cut.axis] + sp.EPS < cut.level < stream.high[cut.axis] - sp.EPS
+                ):
+                    axis, level = cut.straight(stream, limit)
+                    tilt = cut.tilt
+                    window = planner.cut_window(stream, axis, limit, cut.before, cut.after)
+                else:
+                    axis, level = sp._balanced(stream, limit, n, grid)
+                    extra, unit = int(n[axis]), limit[axis]
+                    before = extra // 2
+                    lower, upper = window = planner.cut_window(stream, axis, limit, before, extra - before)
+                    level = min(
+                        (
+                            x
+                            for x in sorted(used[axis])
+                            if lower <= x <= upper and abs(x - level) < 0.15 * unit
+                        ),
+                        key=lambda x: abs(x - level),
+                        default=level,
+                    )
             elif stream.count > MAX_LEAF and (path != 1 or max(counts) > 1):
                 # Detail may be concentrated in a small area. This is a real
                 # seam and therefore appears in both preview and assembly.
                 axis = int(span.argmax())
                 level = (stream.low[axis] + stream.high[axis]) / 2
+                window = planner.cut_window(stream, axis, limit, 1, 1)
+                # Align a density-driven subdivision with a neighbouring seam
+                # instead of creating a second, almost coincident, mating face.
+                level = min(
+                    (
+                        x
+                        for x in sorted(used[axis])
+                        if abs(x - level) < 0.2 * span[axis] and window[0] <= x <= window[1]
+                    ),
+                    key=lambda x: abs(x - level),
+                    default=level,
+                )
             else:
                 if path == 1:
                     raise CutError(
                         "Modellen passer allerede inden for målene. Vælg mindre mål for at opdele den."
                     )
-                self.report(
-                    10 + min(28, int(28 * self.finished / root.count)),
-                    f"Kontrollerer del {first + 1}",
-                )
-                solid = _indexed(stream)
+                progress = max(progress, 10 + min(28, int(28 * self.finished / root.count)))
+                self.report(progress, f"Kontrollerer del {first + 1}")
+                solid = stream.checked if stream.checked is not None else _indexed(stream)
+                stream.checked = None
                 gap = None
-                if sum(s.volume() > 1e-3 for s in solid.decompose()) > 1:
+                # Empty cavities belong to their outer shell. Disconnected
+                # positive volumes must each meet the minimum, even when a
+                # user is willing to position separate islands manually.
+                material = [s for s in solid.decompose() if s.volume() > 1e-8]
+                for shell in material:
+                    low, high = bounds(shell)
+                    if planner.undersized(high - low):
+                        raise _Fragment(low, high)
+                if len(material) > 1:
                     try:
                         gap = sp._empty_gap(sp.Piece(solid))
                     except CutError:
                         self.islands.append(first + 1)
+                del material
                 if gap is None:
                     self.finished += stream.count
                     pieces.append(DiskPiece(self, self.directory / f"part{first}.npz", solid))
@@ -376,18 +590,77 @@ class Staged:
                     return here
                 axis, level = gap
                 del solid
-            left = Stream(self.directory / f"{2 * path}.bin")
-            right = Stream(self.directory / f"{2 * path + 1}.bin")
-            stream.split(axis, level, left, right)
-            lower = visit(left, path * 2)
-            mid = len(pieces)
-            upper = visit(right, path * 2 + 1)
-            nodes[here] = [
-                axis,
-                round(float(level - self.origin[axis]), 6),
-                lower,
-                upper,
-            ]
+            # Keep at most ~100 MiB of parent streams for local retries.
+            # Larger ancestors are released as soon as both children exist.
+            keep = (
+                window is not None
+                and retries
+                and stream.count <= MAX_LEAF
+                and retained + stream.count <= 3 * MAX_LEAF
+            )
+            checkpoint = len(contacts), len(self.islands), self.finished
+            planes = [s.copy() for s in used]
+            attempted = []
+            while True:
+                left = Stream(self.directory / f"{2 * path}.bin")
+                right = Stream(self.directory / f"{2 * path + 1}.bin")
+                if tilt:
+                    angle, h = tilt.resolve(stream, level)
+                    if stream.try_incline(angle, h, left, right, limit):
+                        axis, level = angle, h
+                    else:
+                        for child in (left, right):
+                            child.path.unlink(missing_ok=True)
+                        left, right = Stream(left.path), Stream(right.path)
+                    tilt = None
+                if not isinstance(axis, Incline):
+                    rim = stream.split(axis, level, left, right)
+                    if (
+                        rim.pocket
+                        and window is not None
+                        and not attempted
+                        and aligned[axis, round(level, 4)] == 1
+                        and stream.count <= 3 * MAX_LEAF
+                    ):
+                        axis, level, left, right = stream.avoid_pocket(
+                            axis, level, left, right, limit, window, rim
+                        )
+                    if not isinstance(axis, Incline):
+                        used[axis].add(level)
+                if not keep:
+                    stream.path.unlink()
+                try:
+                    held = retained + (stream.count if keep else 0)
+                    lower = visit(left, path * 2, held)
+                    mid = len(pieces)
+                    upper = visit(right, path * 2 + 1, held)
+                    break
+                except _Fragment as fragment:
+                    for child in (left, right):
+                        child.path.unlink(missing_ok=True)
+                    if not keep or not retries or isinstance(axis, Incline) or len(attempted) >= 4:
+                        raise
+                    attempted.append(level)
+                    offsets = fragment.offsets(axis, level, window)
+                    retry = next((z for z in offsets if min(abs(z - h) for h in attempted) > sp.EPS), None)
+                    if retry is None:
+                        raise
+                    # Discard only this branch. Siblings already accepted by
+                    # the parent retain their original file and part numbers.
+                    retries -= 1
+                    level = retry
+                    self.report(progress, "Flytter snit for at undgå små dele")
+                    self.current = self.loaded = None
+                    for piece in pieces[first:]:
+                        piece.path.unlink()
+                        piece.path.with_suffix(".npy").unlink()
+                    del pieces[first:], nodes[here + 1 :]
+                    contact_count, island_count, self.finished = checkpoint
+                    del contacts[contact_count:], self.islands[island_count:]
+                    used[:] = [s.copy() for s in planes]
+            if keep:
+                stream.path.unlink()
+            nodes[here] = cut_node(axis, level, self.origin, lower, upper)
             sp.contacts_at(pieces, contacts, first, mid, axis, level)
             return here
 

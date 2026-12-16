@@ -9,9 +9,9 @@
     <fieldset id="splitSettings">
       <div class="model-row">
         <div id="splitSize" class="model-row">
-          <strong>Maks. pr. del</strong>
+          <strong>Maks. pr. del <small id="splitMin">Min. 15 mm på alle tre akser</small></strong>
           {% for axis in ['X','Y','Z'] %}
-          <label class="dim-{{ axis }}">{{ axis }}<input type="number" class="input" id="split{{ axis }}" aria-label="Maks. {{ axis }} i mm" min="1" max="2000" step="0.1" value="100" required></label>
+          <label class="dim-{{ axis }}">{{ axis }}<input type="number" class="input" id="split{{ axis }}" aria-label="Maks. {{ axis }} i mm" aria-describedby="splitMin" min="15" max="2000" step="0.1" value="100" required></label>
           {% endfor %}
           <span>mm</span>
         </div>
@@ -54,7 +54,7 @@
           <span id="stepDirection"></span>
         </div>
         <div id="stepMatches"></div>
-        <p>Hold blå fast. Skub orange på. Par med samme trinnummer samles samtidig.</p>
+        <p>Match 1 med 1, 2 med 2 osv. Hold blå fast, og skub orange på, når alle par i trinnet passer.</p>
       </details>
       <label id="splitSurface" hidden><input type="checkbox" id="splitSurfaceAccept"><span id="splitSurfaceText"></span></label>
       <div id="splitWarning" hidden>

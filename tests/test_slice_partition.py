@@ -92,19 +92,20 @@ def test_exhaustive_cube_output_and_companion_plugs(tmp_path):
 
 
 def test_mixed_connectors_transforms_and_existing_occupant(tmp_path):
+    source = box([48, 36, 16])
     options = dict(
-        size=[12, 12, 100],
+        size=[24, 24, 100],
         bed=[40, 35, 40],
         occupied=[[0, 0, 25, 30]],
         geometry=dict(sx=-150, x=-70, y=12),
         rotation=dict(z=90),
     )
-    plan = cutter.process(box(), dict(options, action="preview"), tmp_path)["plan"]
+    plan = cutter.process(source.copy(), dict(options, action="preview"), tmp_path)["plan"]
     assert plan["count"] == 6 and not plan["missing"]
     assert {j["loose"] for j in plan["joints"]} == {True, False}
     assert_layout(plan, options["bed"], options["occupied"])
     assert plan["plates"] > 1
-    result = cutter.process(box(), dict(options, action="divide", signature=plan["signature"]), tmp_path)
+    result = cutter.process(source.copy(), dict(options, action="divide", signature=plan["signature"]), tmp_path)
     assert result["plan"] == plan
     for key, size in zip(result["parts"], plan["sizes"], strict=True):
         part = trimesh.load(tmp_path / (key + ".stl"))
@@ -123,15 +124,15 @@ def test_adaptive_tree_skips_empty_corner_and_respects_bed():
 
 
 def test_no_unsafe_plugs_or_unreviewed_files(tmp_path):
-    options = dict(size=[12, 18, 8], bed=[100] * 3)
-    thin = box((24, 18, 2))
+    options = dict(size=[16, 20, 20], bed=[100] * 3, wall=8)
+    thin = box((32, 18, 16))
     plan = cutter.process(thin.copy(), dict(options, action="preview"), tmp_path)["plan"]
     assert plan["missing"] == [[1, 2]] and not plan["joints"]
     reviewed = dict(options, action="divide", signature=plan["signature"])
     with pytest.raises(cutter.CutError, match="Bekræft"):
         cutter.process(thin.copy(), reviewed, tmp_path)
     with pytest.raises(cutter.CutError, match="ændret"):
-        cutter.process(box(), dict(reviewed, allowMissing=True), tmp_path)
+        cutter.process(box((32, 18, 19)), dict(reviewed, allowMissing=True), tmp_path)
     assert not list(tmp_path.iterdir())
     result = cutter.process(thin, dict(reviewed, allowMissing=True), tmp_path)
     assert result["parts"] == ["part001", "part002"]
@@ -155,4 +156,4 @@ def test_no_unsafe_plugs_or_unreviewed_files(tmp_path):
 )
 def test_bad_partition_options_are_rejected(invalid):
     with pytest.raises(cutter.CutError):
-        split.plan(md.Manifold.cube((24, 18, 8)), dict(dict(size=[12] * 3, bed=[100] * 3), **invalid))
+        split.plan(md.Manifold.cube((48, 36, 16)), dict(dict(size=[24] * 3, bed=[100] * 3), **invalid))

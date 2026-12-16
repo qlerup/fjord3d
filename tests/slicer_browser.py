@@ -1020,8 +1020,18 @@ def check_partition(page):
     page.click("#sliceToolSplitBtn")
     expect(page.locator(".slice-stage-toolbar #splitCard")).to_be_visible()
     expect(page.locator(".slice-studio-sidebar")).to_be_hidden()
+    expect(page.locator("#splitStatus")).to_contain_text("under 15 mm")
+    expect(page.locator("#splitApply")).to_be_disabled()
+    page.click("#sliceToolScaleBtn")
+    page.fill("#geoSX","200")
+    expect(page.locator("#geoSZ")).to_have_value("200")
+    page.click("#sliceToolSplitBtn")
+    expect(page.locator("#splitMin")).to_be_visible()
     page.fill("#splitX","12")
-    page.fill("#splitY","12")
+    expect(page.locator("#splitStatus")).to_contain_text("15 og 2000")
+    expect(page.locator("#splitApply")).to_be_disabled()
+    page.fill("#splitX","24")
+    page.fill("#splitY","24")
     expect(page.locator("#splitStatus")).to_have_text("4 dele · 1 plade",timeout=25000)
     expect(page.locator("#splitEngrave")).to_be_checked()
     expect(page.locator("#splitGuide")).to_be_checked()
@@ -1031,7 +1041,9 @@ def check_partition(page):
     page.click("#stepNext")
     expect(page.locator("#stepNext")).to_be_disabled()
     expect(page.locator("#stepMatches span")).to_have_count(2)
-    expect(page.locator("#stepMatches")).to_contain_text("3.2")
+    expect(page.locator("#stepMatches b.engraved")).to_have_text(["3", "4"])
+    expect(page.locator("#stepMatches small")).to_have_count(2)
+    expect(page.locator("#stepMatches")).to_contain_text("mm")
     page.click("#splitSteps summary")
     # The model is framed below the expanded toolbar. Hit its actual centre.
     point = page.evaluate("""async () => {
@@ -1070,6 +1082,7 @@ def check_partition(page):
     assert published["state"] == "ready"
     plan = published["plan"]
     assert plan["count"] == 4 and len(plan["packs"]) == 1
+    assert min(min(s) for s in plan["sizes"][:4]) >= 15
     assert len(plan["assembly"]["steps"]) == 3
     assert published["guide"]["ext"] == ".pdf"
     with page.expect_download() as downloaded:

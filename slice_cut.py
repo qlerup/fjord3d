@@ -32,6 +32,7 @@ import trimesh
 
 import slice_geometry as geometry
 import slice_partition as partition
+import slice_repair
 import slice_staged
 import slice_stl
 from slice_connectors import (
@@ -277,6 +278,8 @@ def process(mesh, options, output, source_name="Model", *, staged=None, report=N
             model.apply_translation([*-model.bounds.mean(axis=0)[:2], -model.bounds[0, 2]])
             # Verify the same float32 vertices the printer will receive.
             extents = np.ptp(np.asarray(model.vertices, dtype=np.float32), axis=0)
+            if key.startswith("part") and min(extents) < plan["minimum"] - partition.EPS:
+                raise CutError("En færdig del måler under 15 mm. Øg de maksimale mål, eller rotér modellen.")
             if np.any(extents > np.asarray(plan["limit"]) + partition.EPS) or not np.allclose(
                 extents, size, rtol=1e-6, atol=partition.EPS
             ):
@@ -284,15 +287,11 @@ def process(mesh, options, output, source_name="Model", *, staged=None, report=N
             path = output / (key + ".stl")
             _print_mesh(model).export(path)
             del model, solid
-            if staged:
-                # Welding and rounding happen at STL export. Verify the actual
-                # end product before any files can be published to the library.
-                import slice_repair
-
-                with tempfile.TemporaryDirectory(dir=output) as check_dir:
-                    check = slice_repair.inspect(path, {}, Path(check_dir), lambda *_: None)
-                    if check.info()["needsRepair"] or check.volume <= 0:
-                        raise CutError(f"Overfladefejl i del {len(keys) + 1} efter snittet. Prøv andre mål.")
+            # Welding and rounding happen at STL export. Verify the actual
+            # end product before any files can be published to the library.
+            with tempfile.TemporaryDirectory(dir=output) as check_dir:
+                if not slice_repair.verify_export(path, Path(check_dir)):
+                    raise CutError(f"Overfladefejl i del {len(keys) + 1} efter snittet. Prøv andre mål.")
             keys.append(key)
         if make_guide:
             active = int(number(options.get("activePlate", 1), 1, geometry.MAX_PLATES, "Aktiv plade"))
@@ -334,8 +333,6 @@ def execute(source, options, output, report):
             raise CutError("Snit understøtter STL-filer på op til 768 MB.")
         large = size > slice_staged.STAGE_AT * 50
     if options.get("action") in ("inspect", "repair"):
-        import slice_repair
-
         return slice_repair.execute(source, options, output, report)
     if divide and large:
         with tempfile.TemporaryDirectory(dir=output) as scratch:

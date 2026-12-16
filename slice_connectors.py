@@ -6,12 +6,13 @@ from dataclasses import dataclass, replace
 import manifold3d as md
 import numpy as np
 
+from slice_planes import AXES, Incline, basis
+
 
 class CutError(ValueError):
     """An actionable message that may be shown in the slicer."""
 
 
-AXES = {"x": (0, 1, 2), "y": (1, 0, 2), "z": (2, 0, 1)}
 MAX_PINS = 24
 
 
@@ -84,12 +85,8 @@ class Joint:
 
 
 def placed(axes, point, shape, radius, start, end):
-    axis, u, v = axes
-    origin = np.array(point, dtype=float)
-    origin[axis] += start
-    transform = np.eye(3)[:, [u, v, axis]]
-    if axis == 1:
-        transform[:, 0] *= -1
+    transform = basis(axes)
+    origin = np.asarray(point, dtype=float) + start * transform[:, 2]
     return pin(shape, radius, end - start).transform(np.column_stack((transform, origin)))
 
 
@@ -113,7 +110,9 @@ def feature(axes, point, spec, side):
 
 def horizontal(body, axes):
     """Working plane XY matches the preview, including its Y cut orientation."""
-    if axes[0] == 2:
+    if isinstance(axes, Incline):
+        return body.transform(np.column_stack((axes.basis.T, np.zeros(3))))
+    if axes == AXES["z"]:
         return body
     return body.transform(np.column_stack((np.eye(3)[[axes[1], axes[2], axes[0]]], np.zeros(3))))
 
@@ -194,6 +193,16 @@ def _spread(section, count, spec, accept, reserve_label=False):
     return points
 
 
+def pin_centres(section, lower, upper, plane, choice):
+    """Conservative candidate centres at both socket depths, before 3D checks."""
+    for solid, z in (
+        (lower, plane - choice.distance("a") + 0.0001),
+        (upper, plane + choice.distance("b") - 0.0001),
+    ):
+        section = section ^ solid.slice(z)
+    return section.offset(-choice.reach - 0.04, circular_segments=24)
+
+
 def propose(
     lower,
     upper,
@@ -245,13 +254,7 @@ def propose(
             continue
         depth = math.floor(min(allowance, max(1.5, diameter * 0.8)) * 10) / 10
         choice = replace(spec, diameter=diameter, depth=depth)
-        safe = section
-        for solid, z in (
-            (lower, plane - choice.distance("a") + 0.0001),
-            (upper, plane + choice.distance("b") - 0.0001),
-        ):
-            safe = safe ^ solid.slice(z)
-        safe = safe.offset(-choice.reach - 0.04, circular_segments=24)
+        safe = pin_centres(section, lower, upper, plane, choice)
         if safe.is_empty():
             continue
         points = _spread(safe, count, choice, lambda p, choice=choice: accept(choice, p), reserve_label)

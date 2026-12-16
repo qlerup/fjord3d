@@ -14,16 +14,16 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
 
   function surface() {
     const {THREE:T}=view;
-    texture=new T.DataTexture(new Float32Array(512*4),512,1,T.RGBAFormat,T.FloatType);
+    texture=new T.DataTexture(new Float32Array(512*2*4),512,2,T.RGBAFormat,T.FloatType);
     texture.needsUpdate=true;
     uniforms={
       splitTree:{value:texture}, splitOrigin:{value:box.min}, splitSpan:{value:box.getSize(new T.Vector3())},
       splitGroups:{value:new T.Vector4(-1,-1,-1,-1)},
-      splitGap:{value:new T.Vector3()}, splitReady:{value:false}, splitMark:{value:-1}
+      splitReady:{value:false}, splitMark:{value:-1}
     };
     original=mesh.material;
     mesh.material=new T.MeshStandardMaterial({roughness:.72,metalness:.03});
-    mesh.material.customProgramCacheKey=()=>"fjord-split-v3";
+    mesh.material.customProgramCacheKey=()=>"fjord-split-v4";
     mesh.material.onBeforeCompile=shader=>{
       Object.assign(shader.uniforms,uniforms);
       shader.vertexShader="varying vec3 splitPoint;\nuniform vec3 splitOrigin;\n"+shader.vertexShader.replace(
@@ -31,14 +31,14 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
         splitPoint=(modelMatrix*vec4(transformed,1.)).xyz-splitOrigin;`);
       shader.fragmentShader=`varying vec3 splitPoint;
         uniform highp sampler2D splitTree;
-        uniform vec3 splitSpan, splitGap;
+        uniform vec3 splitSpan;
         uniform vec4 splitGroups;
         uniform bool splitReady;
         uniform float splitMark;
       `+shader.fragmentShader.replace("#include <color_fragment>",`
         vec3 span=max(splitSpan,vec3(.00001));
         vec3 p=clamp(splitPoint,vec3(0.),span);
-        vec3 pixel=max(fwidth(splitPoint),vec3(.00001));
+        vec3 dx=dFdx(splitPoint), dy=dFdy(splitPoint);
         float part=0., edge=1.e6;
         if (splitReady) {
           int node=0;
@@ -48,8 +48,10 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
             int axis=int(row.x);
             // A separator is in empty space between existing shells. It
             // chooses the correct branch without drawing a new seam.
-            float distanceToCut=axis==3 ? dot(p,splitGap)-row.y : p[axis]-row.y;
-            if (axis<3) edge=min(edge,abs(distanceToCut)/pixel[axis]);
+            vec3 n=texelFetch(splitTree,ivec2(node,1),0).xyz;
+            float distanceToCut=dot(p,n)-row.y;
+            float pixel=max(abs(dot(dx,n))+abs(dot(dy,n)),.00001);
+            if (axis!=3) edge=min(edge,abs(distanceToCut)/pixel);
             node=int(distanceToCut<0. ? row.z : row.w);
           }
         }
@@ -91,11 +93,18 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
       $("stepNext").disabled=stepIndex===guide.steps.length-1;
       $("stepHold").textContent=label(step.a);
       $("stepMove").textContent=label(step.b);
-      $("stepDirection").textContent="−"+"XYZ"[step.axis];
+      $("stepDirection").textContent=step.direction?.replaceAll("-","−") || "−"+"XYZ"[step.axis];
       $("stepMatches").replaceChildren(...step.matches.map(id=>{
         const pair=guide.pairs[id], tag=document.createElement("span");
-        const number=guide.engraved && !pair.label ? pair.number+"*" : pair.number;
-        tag.textContent=number+"   ·   "+pair.parts.map(part).join(" ↔ ");
+        const number=document.createElement("b");
+        number.textContent=guide.engraved && !pair.label ? pair.number+"*" : pair.number;
+        if (pair.label) number.className="engraved";
+        tag.append(number,"Del "+pair.parts.map(part).join(" ↔ "));
+        if (pair.label) {
+          const height=document.createElement("small");
+          height.textContent=pair.label.height.toLocaleString(document.documentElement.lang || "da")+" mm";
+          tag.append(height);
+        }
         return tag;
       }));
     }
@@ -124,8 +133,9 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
         view.scene.add(connectors);
       }
       const base=new T.Vector3(0,1,0), axis=new T.Vector3(), obj=new T.Object3D();
-      joints.forEach(({xyz,axis:k,loose,diameter,depth},i)=>{
-        axis.set(0,0,0).setComponent(k,1);
+      joints.forEach(({xyz,axis:k,normal,loose,diameter,depth},i)=>{
+        if (normal) axis.fromArray(normal);
+        else axis.set(0,0,0).setComponent(k,1);
         obj.position.fromArray(xyz).add(box.min);
         if (!loose) obj.position.addScaledVector(axis,depth/2);
         obj.quaternion.setFromUnitVectors(base,axis);
@@ -165,7 +175,7 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
       const xyz=hit.point.sub(box.min).toArray();
       let node=plan.nodes[0];
       while (node[0]!==-1) {
-        const pos=node[0]===3 ? hit.point.dot(uniforms.splitGap.value) : xyz[node[0]];
+        const pos=node[0]>=3 ? xyz[0]*node[4]+xyz[1]*node[5]+xyz[2]*node[6] : xyz[node[0]];
         node=plan.nodes[pos<node[1] ? node[2] : node[3]];
       }
       mark(node[1]);
@@ -209,7 +219,10 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
     $("splitNoLabel").hidden=!count && $("splitSeparate").hidden;
     result.nodes.forEach((row,i)=>{
       texture.image.data.set(row.slice(0,4),4*i);
-      if (row[0]===3) uniforms.splitGap.value.fromArray(row,4);
+      if (row[0]>=0) {
+        const n=row[0]>=3 ? row.slice(4) : [0,1,2].map(k=>Number(k===row[0]));
+        texture.image.data.set(n,4*(512+i));
+      }
     });
     texture.needsUpdate=true;
     uniforms.splitReady.value=true;
@@ -324,8 +337,14 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
     const span=uniforms.splitSpan.value.toArray();
     const limit=body.size.map((n,i)=>Math.min(n,context.bed[i]));
     $("splitDimensions").textContent="Model · "+dimensions(span);
-    if (!body.size.every(n=>n>=1 && n<=2000)) {
-      status("Angiv mål mellem 1 og 2000 mm.","",true);
+    if (saved?.id && saved.body.action==="divide") {
+      // An export is always resumed by ID to avoid saving a second copy.
+      render();
+      send(saved.body,id,saved);
+      return;
+    }
+    if (!body.size.every((n,i)=>n>=Number(fields[i].min) && n<=Number(fields[i].max))) {
+      status("Angiv mål mellem 15 og 2000 mm.","",true);
       render();
       return;
     }
@@ -333,16 +352,25 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
       $("splitDimensions").textContent+=" · Begrænset af printeren til "+dimensions(limit);
     }
     render();
+    if (limit.some((n,i)=>n<Number(fields[i].min))) {
+      status("Angiv mindst 15 mm på alle tre akser inden for printerens byggevolumen.","",true);
+      return;
+    }
+    if (span.some((n,i)=>n<Number(fields[i].min)-0.00001)) {
+      status("Modellen måler under 15 mm på mindst én akse. Rotér eller skalér modellen før opdeling.","",true);
+      return;
+    }
     if (body.mode!=="none" && !(body.wall>=1 && body.wall<=10 && body.clearance>=0 && body.clearance<=5 &&
         body.extra>=0 && body.extra<=5)) {
       status("Kontrollér samlingens mål. Væggen skal være mindst 1 mm.","",true);
       return;
     }
     status("Analyserer modellen…","",false,true);
-    if (saved?.id && (saved.body.action==="divide" ||
-        ["geometry","rotation","occupied","bed","otherModels","otherPlates","activePlate"].every(
-          k=>JSON.stringify(body[k])===JSON.stringify(saved.body[k])))) {
-      send(saved.body,id,saved);
+    if (saved?.id && ["geometry","rotation","occupied","bed","otherModels","otherPlates","activePlate","engraveNozzle"].every(
+          k=>JSON.stringify(body[k])===JSON.stringify(saved.body[k]))) {
+      // Re-submit previews through the server's versioned cache. A pending
+      // preview gets its existing job ID back, a stale plan is recomputed.
+      send(saved.body,id);
     } else {
       if (saved?.id) jobs.stopPreview(selected(),saved);
       timer=setTimeout(()=>send({...body,action:"preview"},id),360);

@@ -27,6 +27,9 @@ CRASH = "Geometrimotoren stoppede uventet. Kontrollér overfladen og prøv andre
 CHANGED = "Originalen er flyttet eller ændret. Åbn modellen igen."
 INTERRUPTED = "Beregningen blev afbrudt. Start den igen."
 ACTIVE = ("queued", "running")
+# A completed preview can be reused for an hour. Its cut tree and signature
+# must come from the same planner as the subsequent export.
+PREVIEW_VERSION = 3
 
 
 class JobError(Exception):
@@ -338,6 +341,8 @@ class CutQueue:
         job_id = secrets.token_hex(16)
         owner = current_user.id
         version = fingerprint(row, source)
+        if action == "preview":
+            body = {**body, "_planner": PREVIEW_VERSION}
         payload = json.dumps(body, sort_keys=True)
         with closing(self.host.get_conn()) as db, db:
             db.execute("BEGIN IMMEDIATE")

@@ -26,7 +26,7 @@ def service(tmp_path, monkeypatch):
     manager = LoginManager(flask)
     manager.user_loader(Admin)
     file = tmp_path / "source.stl"
-    trimesh.creation.box(extents=[24, 18, 8]).export(file)
+    trimesh.creation.box(extents=[48, 36, 16]).export(file)
 
     def connect():
         db = sqlite3.connect(tmp_path / "db")
@@ -63,6 +63,10 @@ def service(tmp_path, monkeypatch):
     def submit():
         return queue.submit(row, file, {"action": "inspect"})
 
+    @flask.post("/preview")
+    def preview():
+        return queue.submit(row, file, {"action": "preview", "size": [24, 24, 24], "bed": [240] * 3})
+
     client.get("/login/1")
     return client, queue, file
 
@@ -71,6 +75,17 @@ def request(client):
     res = client.post("/submit")
     assert res.status_code == 202
     return "/api/files/1/cut-jobs/" + res.json["job_id"]
+
+
+def test_preview_is_reused_only_for_the_same_planner(service, monkeypatch):
+    client, queue, _ = service
+    old = client.post("/preview").json["job_id"]
+    assert client.post("/preview").json["job_id"] == old
+    queue.drain()
+    assert client.get("/api/files/1/cut-jobs/" + old).json["state"] == "ready"
+    assert client.post("/preview").json["job_id"] == old
+    monkeypatch.setattr(jobs, "PREVIEW_VERSION", jobs.PREVIEW_VERSION + 1)
+    assert client.post("/preview").json["job_id"] != old
 
 
 def test_resume_cache_and_ownership(service):
