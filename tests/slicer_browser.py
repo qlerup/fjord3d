@@ -990,7 +990,10 @@ def check_partition(page):
     page.click("#sliceToolFitBtn")
 
     def hover(x, y, valid):
-        point = page.evaluate("""([x,y])=>{
+        # Adding a pin rebuilds the plane and can move the camera. Project
+        # after that redraw so it cannot clear the new pointer event.
+        point = page.evaluate("""async ([x,y])=>{
+            await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
             const {stage,THREE:T,canvas,camera}=stageProbe, r=canvas.getBoundingClientRect();
             const p=stage.bounds().getCenter(new T.Vector3()).add(new T.Vector3(x,y,0)).project(camera);
             return [r.left+(p.x+1)*r.width/2,r.top+(1-p.y)*r.height/2];
@@ -1011,10 +1014,13 @@ def check_partition(page):
     page.fill("#cutWall","2")
     expect(page.locator("#cutApply")).to_be_disabled()
     page.fill("#cutWall","1")
+    # The initial surface inspection uses the same worker as Auto-plug.
+    expect(page.locator("#checkSurface")).to_be_enabled(timeout=25000)
     with page.expect_response(lambda r:r.url.endswith("/cut")) as suggested:
         page.click("#cutAuto")
+    assert suggested.value.ok, suggested.value.text()
     suggestion = suggested.value.json()["suggestion"]
-    assert suggested.value.ok and len(suggestion["pins"]) == 2
+    assert len(suggestion["pins"]) == 2
     expect(page.locator(".cut-pin")).to_have_count(2)
     expect(page.locator("#cutApply")).to_be_enabled()
     page.click("#sliceToolSplitBtn")
@@ -1072,6 +1078,15 @@ def check_partition(page):
     expect(page.locator("#splitStats")).not_to_contain_text("faste tapper")
     expect(page.locator("#splitEngrave")).to_be_checked()
     expect(page.locator("#splitGuide")).to_be_checked()
+    # Display and document preferences leave the reviewed geometry intact.
+    page.uncheck("#splitShow")
+    page.uncheck("#splitGuide")
+    page.clock.fast_forward(750)
+    expect(page.locator("#splitApply")).to_be_enabled()
+    expect(page.locator("#splitAnalyze")).to_be_hidden()
+    assert previews == ["dowel"]
+    page.check("#splitShow")
+    page.check("#splitGuide")
     page.click("#splitSteps summary")
     expect(page.locator("#stepPrev")).to_be_disabled()
     page.click("#stepNext")
