@@ -5111,12 +5111,41 @@
   }
 
   // A plate owns its print setup. Each printable instance owns a transform,
-  // even when several identical dowels refer to one library file.
+  // even when several identical dowels refer to the same geometry.
   let workPlates = [], workPlate = null, workId = 0, cutTool = null, modelJobs = null, nozzleRegions = null;
   let workspaceReady = false, workspaceChanged = false;
+  const cutDrafts=new Set();
+  let savedCutProject="";
+  function hasCutParts() {
+    return workPlates.some(plate=>plate.parts.some(part=>part.file.draft));
+  }
+  function manageCutDrafts(release=false) {
+    const ids=[...cutDrafts];
+    if (release) {
+      cutDrafts.clear();
+      savedCutProject="";
+    }
+    // A disconnected tab is also cleaned up by the server's expiry timer.
+    for (let i=0;i<ids.length;i+=512) {
+      api("/api/slice/drafts",{method:"POST",keepalive:release,body:{drafts:ids.slice(i,i+512),release}})
+        .catch(()=>{});
+    }
+  }
+  setInterval(()=>{if (!document.hidden && cutDrafts.size) manageCutDrafts();},30*60*1000);
+  function unsavedCutParts() {
+    if (!hasCutParts()) return false;
+    if (!savedCutProject) return true;
+    try {return savedCutProject!==JSON.stringify(projectSnapshot(true).plates);}
+    catch {return true;}
+  }
   function modelPart(file, original=null, name="") {
+    if (file.draft) {
+      cutDrafts.add(file.draft.split(".")[0]);
+      savedCutProject="";
+    }
     const id = ++workId;
     return {id, group:original?.group || id, model:original?.model || file.filename.replace(/\.[^.]+$/,""),
+      libraryFile:file.draft ? original.libraryFile : file, assemblyGuide:original?.assemblyGuide,
       file, name:name || file.filename, source:1, lock:true, rotation:{x:0,y:0,z:0},
       geometry:{x:0,y:0,z:0,sx:100,sy:100,sz:100}};
   }
@@ -5128,7 +5157,7 @@
   function plateFile(id) {
     for (const plate of workPlates) {
       const match = plate.parts.find(part=>Number(part.file.id)===id);
-      if (match) return match.file;
+      if (match) return match.libraryFile;
     }
   }
   function snapshotPlate() {
@@ -5207,6 +5236,7 @@
     refreshSlicePreviewBedFromSelection();
   }
   function updateWorkTree() {
+    plateEl("cutDraftHint").hidden=!hasCutParts() || !!savedCutProject;
     const guide=workPlate?.focus?.assemblyGuide;
     const link=plateEl("assemblyDownload");
     link.hidden=!guide?.download_url;
@@ -5287,20 +5317,25 @@
     setSliceToolMode("view");
     configureSource(part);
     restorePlate(setup);
-    els.sliceModalFileName.title=els.sliceModalFileName.textContent=part?.file.filename || "Tom plade";
+    els.sliceModalFileName.title=els.sliceModalFileName.textContent=part?.file.draft
+      ? part.model+" · "+part.name : part?.file.filename || "Tom plade";
     resetSliceModalStartButtonIdle();
     updateWorkTree();
     showStatus(els.sliceModalStatus,part ? "Klar til slicing" : "Indlæs en model på pladen.","ok");
     const loaded=loadSlicePreviewModel(part?.file);
     if (part) {
-      if (isSlicePending(part.file)) startSliceResultWatch(part.file.id,part.file.slice_job_id);
+      // Different plates can share the original file id. Only resume a
+      // temporary plate's own slice, not another plate's active job.
+      if (plate.draftJob?.id===part.file.id) startSliceResultWatch(part.file.id,plate.draftJob.jobId);
+      else if (isSlicePending(part.file) && !workPlates.some(p=>p.draftJob?.id===part.file.id))
+        startSliceResultWatch(part.file.id,part.file.slice_job_id);
       else if (plate.result && plate.resultSource===part.file.id) renderSliceResultBox(plate.result);
     }
     await loaded;
   }
   function removeWorkPlate(plate) {
     if (!canChangePlate() || workPlates.length<=1) return;
-    if (plate.parts.length && !confirm("Fjern pladen fra sliceren? Filerne bevares i biblioteket.")) return;
+    if (plate.parts.length && !confirm("Fjern pladen og dens dele fra sliceren?")) return;
     const i=workPlates.indexOf(plate);
     workPlates.splice(i,1);
     if (workPlate===plate) selectWorkPlate(workPlates[Math.max(0,i-1)]);
@@ -5337,7 +5372,7 @@
     workPlate.parts.splice(workPlate.parts.indexOf(part),1,...added);
     workPlate.result=null;
     workPlate.arrange=true;
-    workspaceChanged=true;
+    workspaceChanged ||= data.items.some(file=>!file.draft);
     selectWorkPlate(workPlate,added[0],false);
     showWorkspace("objects");
     plateEl("objects-workspace").scrollTop=0;
@@ -5383,7 +5418,7 @@
     });
     const target=plates[plan.layout[0][0]];
     if (target!==workPlate) workPlate.focus=workPlate.parts[0] || null;
-    workspaceChanged=true;
+    workspaceChanged ||= !!guide || items.some(file=>!file.draft);
     selectWorkPlate(target,added[0],false);
     showWorkspace("objects");
     plateEl("objects-workspace").scrollTop=0;
@@ -5429,7 +5464,7 @@
       const regional=plate.regions && s.regional;
       const rows=(regional?.rows || [s.primary,...s.extras]).map(({diameter,profile,color,flow,slot,linked,source})=>
         ({diameter,profile,color,flow:flow || "standard",slot,linked,source}));
-      const models=plate.parts.map(p=>({file_id:p.file.id,name:p.name,source_plate:p.source,
+      const models=plate.parts.map(p=>({file_id:p.file.id,draft:p.file.draft,name:p.name,source_plate:p.source,
         source_model:p.sourceModel,rotation:p.rotation,geometry:p.geometry,lock:p.lock,
         paint:s.mode==="paint" && rows.length>1 ? p.paint || {} : {}}));
       const data={name:plate.name,printer:s.printer,process:s.process,mode:s.mode,settings:s.settings,rows,
@@ -5513,8 +5548,12 @@
   function bindWorkPlates() {
     window.bindSliceProject({
       api,folders:()=>state.folders,snapshot:projectSnapshot,ready:canChangePlate,
-      saved:item=>{
+      saved:(item,plates)=>{
         workspaceChanged=true;
+        if (hasCutParts()) {
+          savedCutProject=JSON.stringify(plates);
+          plateEl("cutDraftHint").hidden=true;
+        }
         showStatus(els.sliceModalStatus,"Projekt gemt · "+item.filename,"ok");
       }
     });
@@ -5612,19 +5651,21 @@
       notify:(msg,error=false)=>showStatus(els.sliceModalStatus,msg,error?"error":"ok"),
       canReplace:()=>canChangePlate() && !cutTool?.active && state.sliceActiveTool!=="paint",
       replace:async(part,file)=>{
-        workspaceChanged=true;
+        workspaceChanged ||= !file.draft;
         snapshotPlate();
         if (!canChangePlate() || cutTool?.active || part.sourceModel || part.geometry.edits?.length ||
             Object.keys(part.paint || {}).length || state.sliceActiveTool==="paint") {
-          showStatus(els.sliceModalStatus,"Kopien er gemt i mappen. Dit projekt er bevaret.","ok");
+          showStatus(els.sliceModalStatus,file.draft ? "Pladen er ændret. Prøv at reparere delen igen." :
+            "Kopien er gemt i mappen. Dit projekt er bevaret.","ok");
           return;
         }
-        const next=modelPart(file,part);
+        const next=modelPart(file,part,file.draft ? part.name : "");
         Object.assign(next,{geometry:part.geometry,rotation:part.rotation,lock:part.lock,surface:{source:1}});
         workPlate.parts.splice(workPlate.parts.indexOf(part),1,next);
         workPlate.result=null;
         await selectWorkPlate(workPlate,next,false);
-        showStatus(els.sliceModalStatus,"Den kontrollerede STL-kopi er åbnet. Originalen er bevaret.","ok");
+        showStatus(els.sliceModalStatus,file.draft ? "Delen er repareret. Gem projektet for at beholde ændringen." :
+          "Den kontrollerede STL-kopi er åbnet. Originalen er bevaret.","ok");
       }
     });
     cutTool=window.initSliceCut({
@@ -5649,7 +5690,8 @@
         return true;
       },
       selected:()=>workPlate?.focus,
-      input:()=>({source_plate:sourceNumber(),source_model:workPlate.focus.sourceModel,geometry:{...workPlate.focus.geometry,...geometrySettings()},rotation:currentSliceRotation()}),
+      input:()=>({source_plate:sourceNumber(),source_model:workPlate.focus.sourceModel,draft:workPlate.focus.file.draft,
+        geometry:{...workPlate.focus.geometry,...geometrySettings()},rotation:currentSliceRotation()}),
       problem:text=>showStatus(els.sliceModalStatus,text,"error"),finish:replaceWithCut,
       capacity:()=>33-workPlate.parts.length,
       refresh:()=>{
@@ -10732,8 +10774,9 @@
     }
     if (fileNormalizedExt(file)!==".3mf") {
       if (!file.content_url) throw Error("Kunne ikke finde STL.");
-      if (file.file_size < 32*1024**2 || !file.id || !file.file_size) return loader.loadAsync(file.content_url);
-      const response=await fetch("/api/files/"+file.id+"/slice-preview/stl?coordinates=1");
+      if (!file.draft && (file.file_size < 32*1024**2 || !file.id || !file.file_size)) return loader.loadAsync(file.content_url);
+      const draft=file.draft ? "&draft="+encodeURIComponent(file.draft) : "";
+      const response=await fetch("/api/files/"+file.id+"/slice-preview/stl?coordinates=1"+draft);
       if (!response.ok) {
         const problem=await response.json().catch(()=>null);
         throw Error(problem?.error || "Kunne ikke indlæse STL-filen.");
@@ -11049,6 +11092,7 @@
       if (token !== state.sliceResultFetchToken) return;
       plateEl("sliceProgress").classList.add("hidden");
       if ([401,403,404].includes(err.status)) {
+        if (jobId && workPlate?.draftJob?.jobId===jobId) delete workPlate.draftJob;
         stopSliceResultWatch();
         resetSliceModalStartButtonIdle();
         showStatus(els.sliceModalStatus, err.message, "error");
@@ -11062,6 +11106,8 @@
     const {source, item, progress} = data;
     const status = source.slice_status;
     updateFileStatus({ ...source, slice_progress: progress, ...(item && {slice_output:item}) });
+    if (jobId && workPlate?.draftJob?.jobId===jobId && (jobId!==source.slice_job_id || !isSlicePending(source)))
+      delete workPlate.draftJob;
     if (jobId && jobId !== source.slice_job_id) {
       stopSliceResultWatch();
       resetSliceModalStartButtonIdle();
@@ -11100,12 +11146,18 @@
   }
 
   document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && cutDrafts.size) manageCutDrafts();
     scheduleSliceResultWatchTick(0);
     syncThumbPoller(0);
   });
 
   function closeSliceModal() {
-    if (cutTool?.pending) return;
+    if (cutTool?.pending || plateEl("saveProjectDialog").open) return;
+    if (unsavedCutParts()) {
+      const message="Luk uden at gemme projektet? Ændringer i de midlertidige dele går tabt.";
+      if (!confirm(window.Fjord3DI18n?.translateText(message) || message)) return;
+    }
+    manageCutDrafts(true);
     modelJobs?.close();
     printers?.closeSlicer();
     cutTool?.close();
@@ -12335,6 +12387,7 @@
     else if (profiles.filament_color) body.filament_color = profiles.filament_color;
     if (profiles.geometry) body.geometry = profiles.geometry;
     if (profiles.parts) body.parts = profiles.parts;
+    if (profiles.draft) body.draft = profiles.draft;
     if (profiles.source_plate) body.source_plate = profiles.source_plate;
     if (profiles.source_model) body.source_model = profiles.source_model;
     if (printerProfile) body.printer_profile = printerProfile;
@@ -12363,6 +12416,8 @@
     if (Object.keys(body).length) options.body = body;
     const data = await api(`/api/files/${id}/slice`, options);
     if (data && data.already_running) {
+      if (body.draft || body.parts?.some(part=>part.draft))
+        throw Error("En anden plade fra denne model er ved at blive slicet. Vent, til den er færdig.");
       showStatus(els.uploadStatus, "Slicing kører allerede for filen.", "ok");
     } else {
       showStatus(els.uploadStatus, "Slicing sat i kø.", "ok");
@@ -18528,11 +18583,12 @@
           }
           profiles.source_plate = sourceNumber();
           profiles.source_model = selected?.sourceModel;
+          profiles.draft = selected?.file.draft;
           if (workPlate?.parts.length>1) {
             if (workPlate.arrange || !state.slicePreview?.modelGroup || els.slicePreviewCanvas.hasAttribute("aria-busy"))
               throw Error("Vent på, at alle dele er indlæst.");
             profiles.parts=workPlate.parts.filter(p=>p!==workPlate.focus).map(p=>({
-              file_id:p.file.id,source_plate:p.source,source_model:p.sourceModel,geometry:p.geometry,rotation:p.rotation
+              file_id:p.file.id,draft:p.file.draft,source_plate:p.source,source_model:p.sourceModel,geometry:p.geometry,rotation:p.rotation
             }));
           }
         } catch (err) {
@@ -18598,6 +18654,8 @@
 
           showStatus(els.sliceModalStatus, "Starter slicing...", "ok");
           const jobId = await sliceFileById(id, profiles);
+          if (current && (profiles.draft || profiles.parts?.some(part=>part.draft)))
+            current.draftJob={id,jobId};
           updateFileStatus({id, slice_status:"queued", slice_job_id:jobId, slice_error:"", slice_progress:{}});
           if (token !== state.sliceResultFetchToken || state.currentSliceFileId !== id) {
             syncThumbPoller(0);

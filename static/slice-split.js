@@ -306,8 +306,8 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
     if (result && running && selected()===part && revision===id) {
       // Never replace a different plate with a stale layout after a reconnect.
       const now={...input(),...splitContext()};
-      if (["geometry","rotation","bed","occupied","otherModels","otherPlates","activePlate"].some(k=>JSON.stringify(now[k])!==JSON.stringify(body[k]))) {
-        status("Delene er gemt i mappen. Pladen er ændret, så layoutet er ikke indsat.");
+      if (["draft","geometry","rotation","bed","occupied","otherModels","otherPlates","activePlate"].some(k=>JSON.stringify(now[k])!==JSON.stringify(body[k]))) {
+        status("Pladen er ændret. Start en ny analyse for at placere delene.");
         return;
       }
       close();
@@ -375,7 +375,7 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
       return;
     }
     analyze.disabled=false;
-    if (saved?.id && ["mode","geometry","rotation","occupied","bed","otherModels","otherPlates","activePlate","engraveNozzle"].every(
+    if (saved?.id && ["draft","mode","geometry","rotation","occupied","bed","otherModels","otherPlates","activePlate","engraveNozzle"].every(
           k=>JSON.stringify(body[k])===JSON.stringify(saved.body[k]))) {
       // Only poll a job the user already started. Never submit work on open.
       send(saved.body,id,saved);
@@ -419,6 +419,7 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
     $("splitCollapse").textContent="Skjul felter";
     $("splitCollapse").setAttribute("aria-expanded","true");
     $("sliceModalStartBtn").disabled=true;
+    $("splitGuide").checked=false;
     if (saved?.body?.size) {
       const o=saved.body;
       fields.forEach((f,i)=>{f.value=o.size[i];});

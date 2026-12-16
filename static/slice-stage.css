@@ -93,6 +93,11 @@
 #stepMatches small {color:#c7d4e5; font-size:10px}
 #splitSteps p,#splitSeparate {font-size:11px; margin:6px 0 0; color:#b9c9dd; line-height:1.45}
 #splitSeparate {color:#ffd39e}
+#cutDraftHint {display:flex; align-items:center; gap:10px; padding-block:4px}
+#saveCutProject {flex:none; color:var(--accent); background:var(--tint); gap:5px}
+@media (max-width:360px) {
+  #cutDraftHint {flex-wrap:wrap; gap:5px}
+}
 #assemblyDownload {display:flex; justify-content:center; gap:6px; margin-top:10px; text-decoration:none}
 #assemblyDownload[hidden] {display:none!important}
 #splitConnectors[open] .model-row {margin-top:8px; justify-content:start}

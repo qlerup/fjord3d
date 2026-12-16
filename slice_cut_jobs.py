@@ -18,6 +18,9 @@ from pathlib import Path
 from flask import abort, jsonify, request
 from flask_login import current_user, login_required
 
+import slice_drafts
+from slice_drafts import fingerprint
+
 LOG = logging.getLogger(__name__)
 MIB = 1024**2
 MEMORY = "Hukommelsesgrænsen blev nået. Prøv mindre dele under Opdel model."
@@ -37,6 +40,7 @@ class JobError(Exception):
 
 
 def init(conn):
+    slice_drafts.init(conn)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS cut_jobs (
           id TEXT PRIMARY KEY, owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -47,19 +51,6 @@ def init(conn):
         )
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS cut_jobs_owner ON cut_jobs(owner,file_id,state)")
-
-
-def fingerprint(row, path):
-    st = path.stat()
-    key = [
-        row["rel_path"],
-        row["uploaded_at"],
-        st.st_dev,
-        st.st_ino,
-        st.st_size,
-        st.st_mtime_ns,
-    ]
-    return hashlib.sha256(json.dumps(key).encode()).hexdigest()
 
 
 def setting(key, default, low, high):
@@ -184,6 +175,7 @@ def run(source, options, directory, tick=None):
 class CutQueue:
     def __init__(self, host):
         self.host = host
+        self.drafts = slice_drafts.Drafts(host, self.scratch / "drafts")
         self.lock = threading.Lock()
         self.start_lock = threading.Lock()
         self.event = threading.Event()
@@ -211,11 +203,15 @@ class CutQueue:
             self.event.set()
 
     def _loop(self):
-        while self.event.wait():
-            self.event.clear()
+        while True:
+            requested = self.event.wait(600)
+            if requested:
+                self.event.clear()
             try:
-                with self.exclusive():
-                    self.drain()
+                if requested:
+                    with self.exclusive():
+                        self.drain()
+                self.drafts.prune()
             except Exception:
                 LOG.exception("Could not drain cut queue")
                 time.sleep(3)
@@ -274,9 +270,12 @@ class CutQueue:
         user = host.get_user_by_id(job["owner"])
         with closing(host.get_conn()) as db:
             row = db.execute("SELECT * FROM files WHERE id=?", (job["file_id"],)).fetchone()
-        if not row or not user or not user.is_admin or not host.user_can_access_file(user, row, "upload"):
-            raise JobError("Adgangen til modellen er ændret.")
-        path = host.file_disk_path(row)
+            if not row or not user or not user.is_admin or not host.user_can_access_file(user, row, "upload"):
+                raise JobError("Adgangen til modellen er ændret.")
+            try:
+                path = self.drafts.source(db, user, row, json.loads(job["options"]))
+            except ValueError as exc:
+                raise JobError(str(exc)) from exc
         if not path.is_file() or job["version"] != fingerprint(row, path):
             raise JobError(CHANGED)
         return user, row, path
@@ -305,15 +304,19 @@ class CutQueue:
 
         with tempfile.TemporaryDirectory(dir=self.scratch, prefix="job-") as tmp:
             directory = Path(tmp)
-            result = run(source, json.loads(job["options"]), directory, tick)
-            tick({"percent": 99, "stage": "Gemmer resultat", "peak_mb": result["peak_mb"]})
+            options = json.loads(job["options"])
+            result = run(source, options, directory, tick)
+            tick({"percent": 99, "stage": "Klargør resultat", "peak_mb": result["peak_mb"]})
             user, row, _ = self.source(job)
 
-            def done(db, records=(), guide=None):
+            def done(db, records=(), guide=None, draft=None):
                 if not source.is_file() or job["version"] != fingerprint(row, source):
                     raise JobError(CHANGED)
-                if records:
+                if draft:
+                    result["draft_id"] = draft
+                elif records:
                     result["files"] = [r["id"] for r in records]
+                if draft or records:
                     result["guide_id"] = guide["id"] if guide else None
                 if not db.execute(
                     "UPDATE cut_jobs SET state='ready',result=?,updated=? WHERE id=? AND state='running'",
@@ -329,6 +332,7 @@ class CutQueue:
                     guide=result.pop("guide", False),
                     actor=user,
                     complete=done,
+                    temporary=job["action"] != "repair" or "draft" in options,
                 )
             else:
                 with closing(host.get_conn()) as db, db:
@@ -391,7 +395,7 @@ class CutQueue:
                 # A publication may have completed while cancel was in flight.
                 job = db.execute("SELECT rowid,* FROM cut_jobs WHERE id=?", (job_id,)).fetchone()
             try:
-                user, _, _ = self.source(job)
+                user, row, _ = self.source(job)
             except JobError as exc:
                 return jsonify(ok=False, error=str(exc)), 409
             data = {"ok": True, "state": job["state"], "action": job["action"], "job_id": job_id}
@@ -413,12 +417,15 @@ class CutQueue:
                         raise JobError("En resultatfil er flyttet eller slettet.")
                     return self.host.serialize_file_row(r)
 
-                if "files" in result:
+                if "draft_id" in result or "files" in result:
                     try:
-                        result["items"] = [item(k) for k in result.pop("files")]
+                        if "draft_id" in result:
+                            result["items"] = self.drafts.items(db, user, row, result.pop("draft_id"))
+                        else:
+                            result["items"] = [item(k) for k in result.pop("files")]
                         guide = result.pop("guide_id")
                         result["guide"] = item(guide) if guide else None
-                    except JobError as exc:
+                    except (JobError, ValueError) as exc:
                         return jsonify(ok=False, error=str(exc)), 409
                 data.update(result, percent=100)
             return jsonify(data)
@@ -426,6 +433,9 @@ class CutQueue:
 
 def register(host):
     queue = CutQueue(host)
+    host.app.add_url_rule(
+        "/api/slice/drafts", "manage_cut_drafts", login_required(queue.drafts.manage), methods=["POST"]
+    )
     host.app.add_url_rule(
         "/api/files/<int:file_id>/cut-jobs/<job_id>",
         "cut_status",

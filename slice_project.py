@@ -6,11 +6,13 @@ editor manifest preserves per-plate overrides and the original selection
 boundaries, without paths, account data, LAN identifiers or machine commands.
 """
 from collections import Counter
+import io
 import json
 import math
 from pathlib import Path
 import re
 import sys
+import uuid
 import zipfile
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import quoteattr
@@ -32,6 +34,12 @@ MAX_MODELS = geometry.MAX_MODELS
 STUDIO = options.STUDIO["version"].lstrip("v")
 IDENTITY = "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"
 ERROR = geometry.ProjectError
+INLINE_BYTES = 12 * 1024**2
+MODEL_HEADER = ('<?xml version="1.0" encoding="UTF-8"?>'
+                '<model unit="millimeter" xml:lang="da-DK" '
+                'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
+                'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021"')
+PRODUCTION = ' xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p"'
 
 
 def _text(value, maximum=150):
@@ -141,6 +149,8 @@ def _expand_layout(item):
                           source_plate=primary.get("source_plate", 1) if same else 1,
                           source_model=source.get("source_model") or (primary.get("source_model") if same else None),
                           geometry=params, rotation=dict(z=(row["rotation"]+180) % 360-180)))
+        if same and "draft" in primary:
+            parts[-1]["draft"] = primary["draft"]
     return {**item, "models": parts, "assembly": layout, "mode": "paint"}
 
 
@@ -209,6 +219,11 @@ def prepare(raw, machines, beds, info):
                     or (model is not None and (type(model) is not int or not 1 <= model <= 32))):
                 raise ERROR("Ugyldig kildefil, plade eller model.")
             part.update(file_id=fid, source_plate=page, source_model=model, paint=layer)
+            if "draft" in source:
+                ref = source["draft"]
+                if page != 1 or model is not None or not isinstance(ref, str) or not 1 <= len(ref) <= 64:
+                    raise ERROR("Ugyldig midlertidig del.")
+                part["draft"] = ref
     return plates
 
 
@@ -340,34 +355,94 @@ def _paths(archive):
         'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')
 
 
-def _volume(stream, mesh, first, count, oid, name, default, colors):
+def _volume(stream, mesh, first, count, oid, name, default, colors, identity=""):
     # Weld the STL's independent corner vertices within this volume only.
     indices = mesh.faces[first:first+count]
     used, remap = np.unique(indices.ravel(), return_inverse=True)
     part = trimesh.Trimesh(mesh.vertices[used], remap.reshape((-1, 3)), process=False)
     part.merge_vertices()
-    stream.write((f'<object id="{oid}" name={quoteattr(name)} type="model" pid="1" pindex="{default-1}">'
+    stream.write((f'<object id="{oid}"{identity} name={quoteattr(name)} type="model" pid="1" pindex="{default-1}">'
                   '<mesh><vertices>').encode())
-    for x, y, z in part.vertices:
-        stream.write(f'<vertex x="{x:.12g}" y="{y:.12g}" z="{z:.12g}"/>'.encode())
+    # Avoid a zlib call per vertex/face. Unpainted triangles inherit the
+    # object's base material, including its palette index.
+    for offset in range(0, len(part.vertices), 4096):
+        stream.write("".join(f'<vertex x="{x:.12g}" y="{y:.12g}" z="{z:.12g}"/>'
+                             for x,y,z in part.vertices[offset:offset+4096].tolist()).encode())
     stream.write(b'</vertices><triangles>')
-    for i, (a, b, c) in enumerate(part.faces, first):
-        color = colors.get(i, default)
-        # A painted base colour overrides Studio's infill and support roles.
-        # Let untouched faces inherit the object's extruder instead.
-        code = paint.code(color) if type(color) is int else color
-        detail = f' paint_color="{code}"' if i in colors else ""
-        base = color if type(color) is int else default
-        stream.write(f'<triangle v1="{a}" v2="{b}" v3="{c}" pid="1" p1="{base-1}"{detail}/>'.encode())
+    for offset in range(0, count, 4096):
+        block = []
+        for i, (a, b, c) in enumerate(part.faces[offset:offset+4096].tolist(), first + offset):
+            detail = ""
+            if i in colors:
+                color = colors[i]
+                code = paint.code(color) if type(color) is int else color
+                base = color if type(color) is int else default
+                detail = f' pid="1" p1="{base-1}" paint_color="{code}"'
+            block.append(f'<triangle v1="{a}" v2="{b}" v3="{c}"{detail}/>')
+        stream.write("".join(block).encode())
     stream.write(b'</triangles></mesh></object>')
 
 
-def _model_resources(stream, config, build, sheet, plate, model, number, serial, origin, budget):
+class _Volumes:
+    """Keep small projects in core 3MF. Large projects use the 3MF Production
+    extension so one object can be read without inflating every other plate."""
+
+    def __init__(self, archive, plates, rows):
+        self.archive = archive
+        models = [Path(m["path"]) for plate in plates for m in plate["models"]]
+        self.external = len(models) > 1 and sum(p.stat().st_size for p in models) > INLINE_BYTES
+        self.header = MODEL_HEADER + (PRODUCTION if self.external else "") + ">"
+        base = ET.Element("basematerials", id="1")
+        for row in rows:
+            ET.SubElement(base, "base", name=row["profile"], displaycolor=row["color"])
+        self.materials = ET.tostring(base, encoding="utf-8")
+        self.links = ET.Element("Relationships", xmlns="http://schemas.openxmlformats.org/package/2006/relationships")
+        self.model_sizes = Counter()
+        self.plate_sizes = Counter()
+
+    def identify(self, element):
+        if self.external:
+            element.set("p:UUID", str(uuid.uuid4()))
+
+    def write(self, stream, page, number, mesh, first, count, vid, name, default, colors):
+        if not self.external:
+            _volume(stream, mesh, first, count, vid, name, default, colors)
+            return None
+        if len(self.links) >= 4088:
+            raise ERROR("Der er for mange dele i projektet.")
+        member = f"3D/Objects/object_{vid}.model"
+        with self.archive.open(member, "w") as child:
+            child.write((self.header + "<resources>").encode())
+            child.write(self.materials)
+            _volume(child, mesh, first, count, vid, name, default, colors, f' p:UUID="{uuid.uuid4()}"')
+            child.write(b"</resources><build/></model>")
+        size = self.archive.getinfo(member).file_size
+        self.model_sizes[page, number] += size
+        self.plate_sizes[page] += size
+        if (self.model_sizes[page, number] > geometry.MAX_MODEL_BYTES
+                or self.plate_sizes[page] > geometry.MAX_PLATE_MODEL_BYTES
+                or sum(self.plate_sizes.values()) > geometry.MAX_PROJECT_MODEL_BYTES):
+            raise ERROR("Der er for meget geometri på pladen eller i projektet.")
+        ET.SubElement(self.links, "Relationship", Target="/" + member, Id="rel" + vid,
+                      Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel")
+        return "/" + member
+
+    def finish(self):
+        if self.external:
+            self.archive.writestr("3D/_rels/3dmodel.model.rels", _xml(self.links))
+        main_size = self.archive.getinfo("3D/3dmodel.model").file_size
+        if (max(self.model_sizes.values(), default=0) + main_size > geometry.MAX_MODEL_BYTES
+                or max(self.plate_sizes.values(), default=0) + main_size > geometry.MAX_PLATE_MODEL_BYTES
+                or sum(self.plate_sizes.values()) + main_size > geometry.MAX_PROJECT_MODEL_BYTES):
+            raise ERROR("Der er for meget geometri på pladen eller i projektet.")
+
+
+def _model_resources(stream, config, build, sheet, plate, model, number, serial, origin, budget, volumes):
     source = Path(model["path"])
     structure = []
     if source.suffix.lower() == ".3mf":
         mesh = geometry.project_mesh(source, plate=model["source_plate"], structure=structure,
-                                     source_model=model.get("source_model"))
+                                     source_model=model.get("source_model"), compact=True)
     else:
         mesh = geometry.load(source)
         structure.append(dict(name=model["name"], parts=[model["name"]], ranges=[[0, 0, len(mesh.faces)]]))
@@ -408,8 +483,8 @@ def _model_resources(stream, config, build, sheet, plate, model, number, serial,
                 moved = trimesh.transform_points(mesh.vertices[vertices], basis @ local)
                 points[vertices] = moved[:, :2] - origin[:2]
             vid = str(next(serial))
-            _volume(stream, mesh, first, size, vid, _text(label, 240), default, colors)
-            parts.append((vid, label, local, size))
+            link = volumes.write(stream, sheet, number, mesh, first, size, vid, _text(label, 240), default, colors)
+            parts.append((vid, label, local, size, link))
         if not parts:
             continue
         oid = str(next(serial))
@@ -426,16 +501,20 @@ def _model_resources(stream, config, build, sheet, plate, model, number, serial,
             for key, value in plate["roles"].items():
                 _metadata(obj_config, key, mapping[value])
         components = ET.Element("object", id=oid, type="model", name=name)
+        volumes.identify(components)
         children = ET.SubElement(components, "components")
-        for vid, label, local, size in parts:
-            ET.SubElement(children, "component", objectid=vid, transform=_matrix(local))
+        for vid, label, local, size, link in parts:
+            component = ET.SubElement(children, "component", objectid=vid, transform=_matrix(local))
+            if link:
+                volumes.identify(component)
+                component.set("p:path", link)
             sub = ET.SubElement(obj_config, "part", id=vid, subtype="normal_part")
             _metadata(sub, "name", label)
             _metadata(sub, "matrix", IDENTITY)
             ET.SubElement(sub, "mesh_stat", face_count=str(size))
         stream.write(ET.tostring(components, encoding="utf-8"))
         # Studio treats missing printable as true. The core schema has no such attribute.
-        ET.SubElement(build, "item", objectid=oid, transform=_matrix(basis))
+        volumes.identify(ET.SubElement(build, "item", objectid=oid, transform=_matrix(basis)))
         item = ET.SubElement(sheet, "model_instance")
         _metadata(item, "object_id", oid)
         _metadata(item, "instance_id", 0)
@@ -530,19 +609,18 @@ def export(plates, path, studio=None):
     budget = dict(faces=geometry.MAX_FACES, parts=4096)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=4) as archive:
         _paths(archive)
-        with archive.open("3D/3dmodel.model", "w") as stream:
-            stream.write(('<?xml version="1.0" encoding="UTF-8"?>'
-                          '<model unit="millimeter" xml:lang="da-DK" '
-                          'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
-                          'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">'
+        volumes = _Volumes(archive, plates, rows)
+        volumes.identify(build)
+        # With external volumes the root contains only light object references.
+        with (io.BytesIO() if volumes.external else archive.open("3D/3dmodel.model", "w")) as stream:
+            stream.write((volumes.header +
                           f'<metadata name="Application">{application}</metadata>'
                           '<metadata name="BambuStudio:3mfVersion">1</metadata>'
                           '<metadata name="Description">Fjord3D</metadata><resources>').encode())
-            base = ET.Element("basematerials", id="1")
-            for row in rows:
-                ET.SubElement(base, "base", name=row["profile"], displaycolor=row["color"])
-            stream.write(ET.tostring(base, encoding="utf-8"))
+            stream.write(volumes.materials)
             for i, plate in enumerate(plates):
+                if volumes.external:
+                    budget["faces"] = geometry.MAX_PLATE_FACES
                 sheet = ET.Element("plate")
                 sheets.append(sheet)
                 _metadata(sheet, "plater_id", i+1)
@@ -556,15 +634,16 @@ def export(plates, path, studio=None):
                 groups = []
                 for number, model in enumerate(plate["models"], 1):
                     first = len(build)
-                    _model_resources(stream, config, build, sheet, plate, model, number, serial, origin, budget)
+                    _model_resources(stream, config, build, sheet, plate, model, number, serial, origin, budget, volumes)
                     groups.append(build[first:])
                 if plate.get("assembly") and not plate["assembly"]["manual"]:
                     _arrange_assembly(groups, bounds[-1], [width, depth])
             stream.write(b"</resources>")
             stream.write(ET.tostring(build, encoding="utf-8"))
             stream.write(b"</model>")
-        if archive.getinfo("3D/3dmodel.model").file_size > geometry.MAX_MODEL_BYTES:
-            raise ERROR("Projektet er for stort til at åbne igen. Opdel det i flere filer.")
+            if volumes.external:
+                archive.writestr("3D/3dmodel.model", stream.getvalue())
+        volumes.finish()
         config.extend(sheets)
         positions = [tower_position(plates[0]["bed"], profile, boxes) for boxes in bounds]
         profile["wipe_tower_x"] = [f"{x:.3f}" for x,_ in positions]

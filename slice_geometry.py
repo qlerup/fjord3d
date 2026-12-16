@@ -18,8 +18,13 @@ import slice_stl
 UNITS = {"micron": .001, "millimeter": 1, "centimeter": 10, "meter": 1000,
          "inch": 25.4, "foot": 304.8}
 MAX_FACES = 2_000_000
+MAX_PLATE_FACES = 4_000_000
 MAX_STL_BYTES = 768 * 1024**2
 MAX_MODEL_BYTES = 192 * 1024**2
+MAX_PLATE_MODEL_BYTES = 384 * 1024**2
+# A multi-plate package can be much larger than the geometry requested by
+# one operation. Bound the whole package as well as each decoded selection.
+MAX_PROJECT_MODEL_BYTES = 1024**3
 MAX_PLATES = 144
 MAX_MODELS = 256
 # Percentages are a unit conversion, not print dimensions. Allow six
@@ -238,21 +243,30 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
     seen = set()
     instances = {}
     parts = []
-    remaining = MAX_FACES
+    # A thumbnail can show a full plate assembled from individually bounded
+    # objects. Keep the smaller selection limit for edits and geometry work.
+    thumbnail = first_nonempty and compact and paint is None and source_model is None
+    face_limit = MAX_PLATE_FACES if thumbnail else MAX_FACES
+    remaining = face_limit
     documents = {}
     chunks = {}
     detail_left = slice_paint.MAX_DETAIL
     visits = 0
     with zipfile.ZipFile(path) as archive:
         if len(archive.infolist()) > 4096 or sum(i.file_size for i in archive.infolist()
-                                                 if i.filename.lower().endswith(".model")) > MAX_MODEL_BYTES:
+                                                 if i.filename.lower().endswith(".model")) > MAX_PROJECT_MODEL_BYTES:
             raise ValueError("3MF-projektet er for stort.")
         names = {p.lower(): p for p in archive.namelist() if p.lower().endswith(".model")}
+        bytes_left = MAX_PLATE_MODEL_BYTES if thumbnail else MAX_MODEL_BYTES
 
         def document(name):
+            nonlocal bytes_left
             if name not in documents:
                 if name not in names:
                     raise ValueError("Manglende 3MF-model.")
+                bytes_left -= archive.getinfo(names[name]).file_size
+                if bytes_left < 0:
+                    raise ValueError("3MF-projektet er for stort.")
                 read = _editor_document if name == main and source_model is not None else _read_model
                 if compact and paint is None and read is _read_model:
                     documents[name] = _read_cut_model(archive, names[name], chunks)
@@ -315,7 +329,7 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
                     raise ValueError("For stor eller ugyldig 3MF-geometri.")
                 v = np.array([[float(n.get(k)) for k in "xyz"] for n in vertices])
                 f = np.array([[int(n.get(k)) for k in ("v1", "v2", "v3")] for n in faces])
-            first = MAX_FACES - remaining
+            first = face_limit - remaining
             remaining -= len(f)
             if remaining < 0 or len(v) > 3 * len(f):
                 raise ValueError("For stor eller ugyldig 3MF-geometri.")
@@ -449,10 +463,10 @@ def combine_parts(primary, parts, bed):
     total = len(primary.faces)
     for i, item in enumerate(parts, 2):
         source = Path(item["path"])
-        mesh = (project_mesh(source, plate=item["source_plate"], source_model=item.get("source_model"))
+        mesh = (project_mesh(source, plate=item["source_plate"], source_model=item.get("source_model"), compact=True)
                 if source.suffix.lower() == ".3mf" else load(source))
         total += len(mesh.faces)
-        if total > 4_000_000:
+        if total > MAX_PLATE_FACES:
             raise ValueError("Der er for mange trekanter på pladen. Flyt en del til en ny plade.")
         arrange(mesh, item["geometry"], item["rotation"], bed)
         lo, hi = mesh.bounds

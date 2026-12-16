@@ -72,11 +72,12 @@ def _destination(app, folder):
     return folder, location
 
 
-def _source(app, db, fid):
+def _source(app, db, fid, draft):
     row = db.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
     if not row or not app.user_can_access_file(current_user, row, "upload"):
         raise PermissionError
-    path = app.file_disk_path(row)
+    path = (app.cut_queue.drafts.resolve(db, current_user, row, draft)
+            if draft is not None else app.file_disk_path(row))
     if (not path.is_file() or path.suffix.lower() not in {".stl", ".3mf"}
             or path.name.lower().endswith(".gcode.3mf")):
         raise ValueError("Alle modeller skal være tilgængelige STL- eller 3MF-filer.")
@@ -90,7 +91,7 @@ def _publish(app, target, name, snapshots, archive, plates):
         with closing(app.get_conn()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             folder, destination = _destination(app, target)
-            if any(_source(app, db, fid) != old for fid, old in snapshots.items()):
+            if any(_source(app, db, *key) != old for key, old in snapshots.items()):
                 raise ValueError("En kildefil er ændret under lagring. Åbn modellen igen.")
             filename = app._allocate_unique_move_filename(db, folder, name, 0)
             path = destination / filename
@@ -132,10 +133,10 @@ def _save(app, body):
         for plate in plates:
             selected.update(filament_profiles.snapshot(db, uid, plate["rows"][0]["profile"], plate))
             for part in plate["models"]:
-                fid = part.pop("file_id")
-                if fid not in snapshots:
-                    snapshots[fid] = _source(app, db, fid)
-                part["path"] = snapshots[fid][0]
+                key = part.pop("file_id"), part.pop("draft", None)
+                if key not in snapshots:
+                    snapshots[key] = _source(app, db, *key)
+                part["path"] = snapshots[key][0]
     with tempfile.TemporaryDirectory(prefix="fjord-project-") as tmp:
         directory = Path(tmp)
         settings = _native_settings(app, directory, plates, selected)

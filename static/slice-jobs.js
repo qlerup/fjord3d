@@ -5,7 +5,7 @@ window.initModelJobs=({api,account,selected,replace,canReplace,notify})=>{
   const $=id=>document.getElementById(id);
   const dialog=$("meshRepairDialog"), check=$("checkSurface");
   const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-  const key=(part,kind)=>["fjord3d",account(),"geometry",part.file.id,part.source,part.sourceModel||0,kind].join(":");
+  const key=(part,kind)=>["fjord3d",account(),"geometry",part.file.id,part.source,part.file.draft||part.sourceModel||0,kind].join(":");
   function remembered(part,kind) {
     try {
       const saved=JSON.parse(localStorage.getItem(key(part,kind))||"null");
@@ -38,6 +38,7 @@ window.initModelJobs=({api,account,selected,replace,canReplace,notify})=>{
     return stop({id:saved.id,key:key(part,"split"),url:"/api/files/"+part.file.id+"/cut-jobs/"+saved.id});
   }
   function run(part,body,progress,saved=null) {
+    if (part.file.draft) body={...body,draft:part.file.draft};
     const kind=["preview","divide"].includes(body.action)?"split":body.action;
     const job={key:key(part,kind),body};
     job.done=(async()=>{
@@ -88,7 +89,8 @@ window.initModelJobs=({api,account,selected,replace,canReplace,notify})=>{
     if (info.inverted) issues.push("indadvendt overflade");
     $("meshRepairErrors").textContent=issues.join(" · ");
     $("meshRepairFile").textContent=part.file.filename;
-    $("meshRepairText").textContent="Vil du rette fejlene? Fjord3D gemmer en ny STL i samme mappe og bevarer originalen."+
+    $("meshRepairText").textContent=part.file.draft ? "Vil du rette fejlene i den midlertidige del? Brug Gem projekt for at beholde den." :
+      "Vil du rette fejlene? Fjord3D gemmer en ny STL i samme mappe og bevarer originalen."+
       (/\.3mf$/i.test(part.file.filename) ? " Kopien indeholder kun geometrien fra det valgte objekt eller den valgte plade. Farver og printindstillinger følger ikke med." : "");
     $("meshRepairYes").hidden=false;
     $("meshRepairNo").textContent="Nej, behold originalen";

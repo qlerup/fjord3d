@@ -6,6 +6,7 @@ window.bindSliceProject = ({api,folders,snapshot,saved,ready}) => {
   const name=el("saveProjectName"), target=el("saveProjectFolder"), status=el("saveProjectStatus");
   const close=el("saveProjectClose"), cancel=el("saveProjectCancel"), done=el("saveProjectDone");
   const form=el("saveProjectForm"), download=el("saveProjectDownload");
+  el("saveCutProject").onclick=()=>open.click();
   function message(text,error=false) {
     status.hidden=!text;
     status.classList.toggle("error",error);
@@ -23,7 +24,7 @@ window.bindSliceProject = ({api,folders,snapshot,saved,ready}) => {
       el("saveProjectCount").textContent=`${current.plates.length} ${current.plates.length===1?"plade":"plader"} · ${count} ${count===1?"model":"modeller"}`;
       target.replaceChildren(...folders().filter(f=>f.can_upload).map(f=>new Option(f.path,f.path)));
       if ([...target.options].some(o=>o.value===source?.folder_path)) target.value=source.folder_path;
-      name.value=(source?.filename || "Mit projekt").replace(/\.(?:stl|3mf)$/i,"").slice(0,170);
+      name.value=(source?.project_name || source?.filename || "Mit projekt").replace(/\.(?:stl|3mf)$/i,"").slice(0,170);
       submit.hidden=cancel.hidden=form.hidden=false;
       download.hidden=done.hidden=true;
       download.removeAttribute("href");
@@ -49,7 +50,7 @@ window.bindSliceProject = ({api,folders,snapshot,saved,ready}) => {
       const {plates}=snapshot(true);
       const {item}=await api("/api/slice/projects",{method:"POST",
         body:{name:name.value,folder:target.value,plates}});
-      saved(item);
+      saved(item,plates);
       submit.hidden=cancel.hidden=form.hidden=true;
       done.hidden=download.hidden=false;
       download.href=item.download_url;

@@ -1,5 +1,8 @@
 """Round-trip real geometry, editable plates and Studio painting without a printer."""
+from contextlib import closing
+import io
 import json
+from pathlib import Path
 import zipfile
 
 import numpy as np
@@ -168,20 +171,55 @@ def test_unpainted_faces_inherit_roles(tmp_path):
 
 
 @pytest.mark.parametrize("painted", [False, True])
-def test_read_in_lib3mf(tmp_path, painted):
+@pytest.mark.parametrize("external", [False, True])
+def test_read_in_lib3mf(tmp_path, painted, external, monkeypatch):
     reader_lib = pytest.importorskip("lib3mf")
     obj = FIRST if painted else dict(FIRST, paint={})
-    path = write(tmp_path, [dict(PLATE, models=[obj])])
+    if external:
+        monkeypatch.setattr(project, "INLINE_BYTES", 0)
+    count = 2 if external else 1
+    path = write(tmp_path, [dict(PLATE, models=[obj])]*count)
     model = reader_lib.get_wrapper().CreateModel()
     reader = model.QueryReader("3mf")
     # Studio requires an unqualified paint_color on painted triangles. Other
     # projects should also open in the 3MF Consortium's strict reader.
     reader.SetStrictModeActive(not painted)
     reader.ReadFromFile(str(path))
-    assert model.GetMeshObjects().Count() == model.GetBuildItems().Count() == 1
-    assert model.GetBaseMaterialGroups().Count() == 1
+    assert model.GetMeshObjects().Count() == model.GetBuildItems().Count() == count
+    assert model.GetBaseMaterialGroups().Count() >= 1
     if not painted:
         assert reader.GetWarningCount() == 0
+
+
+def test_large_package_loads_only_the_selected_geometry(tmp_path, monkeypatch):
+    monkeypatch.setattr(project, "INLINE_BYTES", 0)
+    monkeypatch.setattr(geometry, "MAX_FACES", 12)
+    path = write(tmp_path, [PLATE] * 3)
+    with zipfile.ZipFile(path) as archive:
+        models = [i for i in archive.infolist() if i.filename.startswith("3D/Objects/")]
+        assert len(models) == 3
+        links = archive.read("3D/_rels/3dmodel.model.rels")
+        assert all(m.filename.encode() in links for m in models)
+        limit = archive.getinfo("3D/3dmodel.model").file_size + max(m.file_size for m in models)
+    monkeypatch.setattr(geometry, "MAX_MODEL_BYTES", limit)
+    colors = {}
+    mesh = geometry.project_mesh(path, colors, plate=3, source_model=1)
+    assert len(mesh.faces) == 12 and project.local_paint(path, 3, colors, 12) == FIRST["paint"]
+    assert geometry.project_mesh(path, plate=2, compact=True).is_volume
+    monkeypatch.setattr(geometry, "MAX_MODEL_BYTES", limit - 128)
+    with pytest.raises(ValueError, match="for stort"):
+        geometry.project_mesh(path, plate=1, source_model=1)
+    monkeypatch.setattr(geometry, "MAX_MODEL_BYTES", limit * 10)
+    monkeypatch.setattr(geometry, "MAX_PLATE_FACES", 24)
+    pair = dict(PLATE, models=[FIRST, dict(FIRST, geometry={"x": -24})])
+    path = write(tmp_path, [pair])
+    assert len(geometry.project_mesh(path, first_nonempty=True, compact=True).faces) == 24
+    for model in (1, 2):
+        assert len(geometry.project_mesh(path, source_model=model).faces) == 12
+    with pytest.raises(ValueError, match="geometri"):
+        geometry.project_mesh(path, compact=True)
+    with pytest.raises(ValueError, match="geometri"):
+        write(tmp_path, [dict(PLATE, models=[FIRST] * 3)])
 
 
 def test_validate_paint_trees_and_offsets(tmp_path):
@@ -244,8 +282,8 @@ def test_saved_tower_avoids_moved_component(tmp_path):
     assert x+60 < a or b < x or y+60 < c or d < y
 
 
-def test_save_in_library_permissions_reopen_and_rollback(tmp_path, monkeypatch):
-    from contextlib import closing
+@pytest.fixture
+def library(tmp_path, monkeypatch):
     import app
     import slice_project_api as api
 
@@ -268,10 +306,18 @@ def test_save_in_library_permissions_reopen_and_rollback(tmp_path, monkeypatch):
     # The Docker smoke test covers full native presets. This test exercises
     # the real worker and database with no installed Studio on the test host.
     monkeypatch.setattr(api, "_native_settings", lambda *args:None)
+    monkeypatch.setattr(app.cut_queue, "start", lambda: None)
+    monkeypatch.setattr(app.cut_queue.drafts, "root", tmp_path/"drafts")
+    client = app.app.test_client()
+    return app, client, entry, source
+
+
+def test_save_in_library_permissions_reopen_and_rollback(library, monkeypatch):
+    app, client, entry, source = library
+    directory, folder = source.parent, entry["folder_path"]
     endpoint = "/api/slice/projects"
     plate = dict(PLATE, models=[dict(FIRST,file_id=entry["id"])])
     payload = dict(name="Ny.3mf", folder=folder, plates=[plate])
-    client = app.app.test_client()
     assert client.post(endpoint, json=payload).status_code == 401
     with client.session_transaction() as session:
         session["_user_id"] = "2"
@@ -301,3 +347,229 @@ def test_save_in_library_permissions_reopen_and_rollback(tmp_path, monkeypatch):
     assert set(directory.iterdir()) == files and file.read_bytes() == original
     with closing(app.get_conn()) as db:
         assert db.execute("SELECT COUNT(*) FROM files WHERE ext='.3mf'").fetchone()[0] == 1
+
+
+@pytest.fixture
+def cut(library):
+    app, client, entry, source = library
+    with client.session_transaction() as session:
+        session["_user_id"] = "1"
+    response = client.post(f"/api/files/{entry['id']}/cut", json={"axis": "x", "offset": 4})
+    assert response.status_code == 200, response.json
+    a, b = response.json["items"]
+    assert a["id"] == b["id"] == entry["id"] and a["draft"] != b["draft"]
+    assert list(source.parent.iterdir()) == [source]
+    with closing(app.get_conn()) as db:
+        assert db.execute("SELECT count(*) FROM files").fetchone()[0] == 1
+    return a, b
+
+
+def test_cut_again_save_once_and_reopen_without_working_files(library, cut):
+    app, client, entry, source = library
+    original = source.read_bytes()
+    a, b = cut
+    first = client.get(a["content_url"])
+    assert first.status_code == 200 and "no-store" in first.headers["Cache-Control"]
+    assert np.allclose(trimesh.load(io.BytesIO(first.data), file_type="stl").extents, [4, 12, 4])
+    xyz = client.get(b["content_url"] + "&coordinates=1")
+    assert np.allclose(np.ptp(np.frombuffer(xyz.data, "<f4").reshape(-1, 3), axis=0), [6, 12, 4])
+    response = client.post(
+        f"/api/files/{entry['id']}/cut", json={"axis": "x", "offset": 1, "draft": a["draft"]}
+    )
+    assert response.status_code == 200, response.json
+    c, d = response.json["items"]
+    models = [
+        {"name": item["filename"], "file_id": item["id"], "draft": item["draft"], "geometry": {"x": 20 * i}}
+        for i, item in enumerate([c, d, b])
+    ]
+    body = {
+        "name": "Mit snit",
+        "folder": entry["folder_path"],
+        "plates": [dict(PLATE, models=models[:2]), dict(PLATE, models=models[2:])],
+    }
+    result = client.post("/api/slice/projects", json=body)
+    assert result.status_code == 201, result.json
+    saved = source.parent / result.json["item"]["filename"]
+    assert {source, saved} == set(source.parent.iterdir()) and source.read_bytes() == original
+    ids = {item["draft"].split(".")[0] for item in (a, b, c, d)}
+    assert len(ids) == 2
+    release = {"drafts": list(ids), "release": True}
+    assert client.post("/api/slice/drafts", json=release).status_code == 200
+    assert not list(app.cut_queue.drafts.root.iterdir())
+    assert client.get(a["content_url"]).status_code == 409
+    assert client.post("/api/slice/projects", json=body).status_code == 400
+    with zipfile.ZipFile(saved) as archive:
+        for name in archive.namelist():
+            data = archive.read(name)
+            assert all(token.encode() not in data for token in ids)
+            assert b'"file_id"' not in data and b'"draft"' not in data
+    for plate, number, width in [(1, 1, 1), (1, 2, 3), (2, 1, 6)]:
+        mesh = geometry.project_mesh(saved, plate=plate, source_model=number)
+        assert np.allclose(mesh.extents, [width, 12, 4])
+    assert {source, saved} == set(source.parent.iterdir())
+
+
+def test_draft_owner_source_version_and_expiry(library, cut):
+    app, client, entry, source = library
+    a, _ = cut
+    token = a["draft"].split(".")[0]
+    folder = app.cut_queue.drafts.root / token
+    with closing(app.get_conn()) as db, db:
+        db.execute(
+            "INSERT INTO users (username,role,home_folder,password_hash,created_at) "
+            "VALUES ('other','admin','users/other','','2026-02-01')"
+        )
+    with client.session_transaction() as session:
+        session["_user_id"] = "3"
+    assert client.get(a["content_url"]).status_code == 409
+    post = "/api/slice/drafts"
+    assert client.post(post, json={"drafts": [token], "release": True}).status_code == 200
+    assert folder.is_dir()
+    with client.session_transaction() as session:
+        session["_user_id"] = "1"
+    assert client.get(a["content_url"]).status_code == 200
+    for ref in [None, "..", token + ".pins", token + "../a", token + ".a.stl", ["a"]]:
+        r = client.post(f"/api/files/{entry['id']}/cut", json={"draft": ref, "offset": 1})
+        assert r.status_code == 409
+    assert client.post(post, json={"drafts": ["../"], "release": True}).status_code == 400
+    assert client.post(post, json={"drafts": [token], "release": False}).status_code == 200
+    source.write_bytes(source.read_bytes() + b" ")
+    assert client.get(a["content_url"]).status_code == 409
+    with closing(app.get_conn()) as db, db:
+        db.execute("UPDATE cut_drafts SET expires=1")
+    app.cut_queue.drafts.prune()
+    assert not folder.exists() and source.is_file()
+
+
+def test_missing_scratch_directory_invalidates_drafts(library, cut):
+    app, client, _, source = library
+    root = app.cut_queue.drafts.root
+    token = cut[0]["draft"].split(".")[0]
+    root.rename(root.with_name("old-scratch"))
+    assert client.get(cut[0]["content_url"]).status_code == 409
+    app.cut_queue.drafts.prune()
+    with closing(app.get_conn()) as db:
+        assert not db.execute("SELECT id FROM cut_drafts WHERE id=?", (token,)).fetchone()
+    assert list(source.parent.iterdir()) == [source]
+
+
+def test_canceled_publication_rolls_back_both_guide_and_draft(library, tmp_path):
+    app, _, entry, source = library
+    actor = app.get_user_by_id(1)
+    original = source.read_bytes()
+    (tmp_path / "a.stl").write_bytes(original)
+    (tmp_path / "assembly.pdf").write_bytes(b"%PDF-")
+
+    def cancel(db, records, guide, draft):
+        assert not records and guide and (app.cut_queue.drafts.root / draft / "a.stl").is_file()
+        raise ValueError("canceled")
+
+    with pytest.raises(ValueError, match="canceled"):
+        app._store_cut_parts(entry, tmp_path, ["a"], actor=actor, guide=True, complete=cancel)
+    assert not list(app.cut_queue.drafts.root.iterdir())
+    assert list(source.parent.iterdir()) == [source] and source.read_bytes() == original
+    with closing(app.get_conn()) as db:
+        assert not db.execute("SELECT id FROM cut_drafts").fetchone()
+        assert db.execute("SELECT count(*) FROM files").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("temporary", [True, False])
+def test_repair_keeps_temporary_parts_private(library, cut, temporary):
+    app, client, entry, source = library
+    endpoint = f"/api/files/{entry['id']}/cut"
+    params = {}
+    target = source
+    if temporary:
+        params["draft"] = cut[0]["draft"]
+        token, key = params["draft"].split(".")
+        target = app.cut_queue.drafts.root / token / (key + ".stl")
+    mesh = geometry.load(target)
+    mesh.invert()
+    mesh.export(target)
+    before = target.read_bytes()
+
+    def request_job(**options):
+        response = client.post(endpoint, json={**params, **options})
+        assert response.status_code == 202
+        app.cut_queue.drain()
+        result = client.get(endpoint + "-jobs/" + response.json["job_id"]).json
+        assert result["state"] == "ready", result
+        return result
+
+    info = request_job(action="inspect")["inspection"]
+    assert info["needsRepair"]
+    result = request_job(action="repair", confirmRepair=True, signature=info["signature"])
+    assert not result["inspection"]["needsRepair"]
+    assert target.read_bytes() == before
+    (item,) = result["items"]
+    if temporary:
+        assert item["draft"] != params["draft"] and item["id"] == entry["id"]
+        assert client.get(item["content_url"]).status_code == 200
+        assert list(source.parent.iterdir()) == [source]
+    else:
+        assert "draft" not in item and item["id"] != entry["id"]
+        assert {source, source.parent / "cube - Repareret.stl"} == set(source.parent.iterdir())
+
+
+def test_slice_queue_uses_draft_geometry_until_finished(library, cut, monkeypatch):
+    app, client, entry, _ = library
+    a, b = cut
+    monkeypatch.setattr(app, "_start_slice_worker_if_needed", lambda: None)
+    monkeypatch.setattr(app, "_validate_selected_slice_profiles", lambda *args, **kwargs: "")
+    monkeypatch.setattr(app, "_resolve_bambustudio_executable", lambda: "")
+    monkeypatch.setattr(app, "SLICING_DISABLED", False)
+    body = {
+        "draft": a["draft"],
+        "cut_input": "/not/a/path",
+        "parts": [{"file_id": b["id"], "draft": b["draft"]}],
+    }
+    endpoint = f"/api/files/{entry['id']}/slice"
+    assert client.post(endpoint, json=dict(body, draft="unknown")).status_code == 400
+    response = client.post(endpoint, json=body)
+    assert response.status_code == 200, response.json
+    job = app._next_slice_job()
+    first = Path(job["cut_input"])
+    second = Path(job["geometry"]["parts"][0]["path"])
+    assert first != second and first.parent == second.parent
+    token = a["draft"].split(".")[0]
+    assert client.post("/api/slice/drafts", json={"drafts": [token], "release": True}).status_code == 200
+    assert client.get(a["content_url"]).status_code == 409
+    assert np.allclose(geometry.load(first).extents, [4, 12, 4])
+    assert np.allclose(geometry.load(second).extents, [6, 12, 4])
+    assert app._set_file_slice_state(entry["id"], "canceled", job_id=job["job_id"])
+    app.cut_queue.drafts.prune()
+    assert not first.exists() and not second.exists()
+
+
+def test_division_pdf_is_separate_and_optional(library):
+    app, client, entry, source = library
+    with client.session_transaction() as session:
+        session["_user_id"] = "1"
+    endpoint = f"/api/files/{entry['id']}/cut"
+    params = {
+        "geometry": {"sx": 400, "sy": 400, "sz": 400},
+        "size": [20, 48, 16],
+        "bed": [240] * 3,
+        "mode": "none",
+    }
+    preview = client.post(endpoint, json=dict(params, action="preview"))
+    assert preview.status_code == 200, preview.json
+    params.update(signature=preview.json["plan"]["signature"], action="divide", background=True)
+    for guide in (False, True):
+        queued = client.post(endpoint, json=dict(params, guide=guide))
+        assert queued.status_code == 202
+        url = endpoint + "-jobs/" + queued.json["job_id"]
+        app.cut_queue.drain()
+        published = client.get(url).json
+        assert published["state"] == "ready", published.get("error")
+        first, second = published["items"]
+        assert first["draft"] != second["draft"]
+        assert bool(published["guide"]) == guide
+        assert len(list(source.parent.iterdir())) == (2 if guide else 1)
+        if guide:
+            assert published["guide"]["folder_path"] == entry["folder_path"]
+            assert client.get(published["guide"]["download_url"]).data.startswith(b"%PDF-")
+        token = first["draft"].split(".")[0]
+        assert client.post("/api/slice/drafts", json={"drafts": [token], "release": True}).status_code == 200
+        assert client.get(url).status_code == 409
+    assert sorted(p.suffix for p in source.parent.iterdir()) == [".pdf", ".stl"]

@@ -973,7 +973,7 @@ def check_repair(page):
 
 
 def check_partition(page):
-    """Use a real mesh, renderer, native solid worker and STL library writes."""
+    """Split, save one editable project, release the parts and reopen it."""
     page.set_viewport_size(dict(width=1420,height=950))
     page.click('.quick-slice[data-file-id="1"]')
     page.wait_for_selector("#sliceModalStartBtn:enabled")
@@ -1077,9 +1077,10 @@ def check_partition(page):
     expect(page.locator("#splitStats")).to_contain_text("løse plugs")
     expect(page.locator("#splitStats")).not_to_contain_text("faste tapper")
     expect(page.locator("#splitEngrave")).to_be_checked()
-    expect(page.locator("#splitGuide")).to_be_checked()
+    expect(page.locator("#splitGuide")).not_to_be_checked()
     # Display and document preferences leave the reviewed geometry intact.
     page.uncheck("#splitShow")
+    page.check("#splitGuide")
     page.uncheck("#splitGuide")
     page.clock.fast_forward(750)
     expect(page.locator("#splitApply")).to_be_enabled()
@@ -1156,6 +1157,8 @@ def check_partition(page):
     job_url = output.value.url.removesuffix("/cut") + "/cut-jobs/" + output.value.json()["job_id"]
     published = page.request.get(job_url).json()
     assert published["state"] == "ready"
+    assert len({item["draft"] for item in published["items"]}) == 6
+    assert all(item["id"] == 1 for item in published["items"])
     plan = published["plan"]
     assert plan["mode"] == "dowel" and all(j["loose"] for j in plan["joints"])
     assert plan["count"] == 4 and len(plan["packs"]) == 2
@@ -1172,8 +1175,31 @@ def check_partition(page):
     expect(page.locator("#plateTree")).to_contain_text("Plugs 001")
     expect(page.locator("#plateTree")).to_contain_text("Plugs 002")
     page.wait_for_selector(ready)
+    expect(page.locator("#cutDraftHint")).to_be_visible()
+    page.click("#saveCutProject")
+    expect(page.locator("#saveProjectName")).to_have_value("Test - Opdelt")
+    expect(page.locator("#saveProjectFolder")).to_have_value(published["guide"]["folder_path"])
+    with page.expect_response("**/api/slice/projects") as saved:
+        page.click("#saveProjectConfirm")
+    assert saved.value.status == 201, saved.value.text()
+    item = saved.value.json()["item"]
+    assert item["filename"] == "Test - Opdelt.3mf"
+    page.click("#saveProjectDone")
+    expect(page.locator("#cutDraftHint")).to_be_hidden()
+    with page.expect_response("**/api/slice/drafts") as released:
+        page.click("#sliceModalCloseBtn")
+    assert released.value.ok and released.value.request.post_data_json["release"]
+    assert page.request.get(urljoin(page.url, published["items"][0]["content_url"])).status == 409
+    assert page.request.get(urljoin(page.url, published["guide"]["download_url"])).ok
+    page.click(f'.quick-slice[data-file-id="{item["id"]}"]')
+    page.wait_for_selector("#sliceSaveProject:enabled")
+    page.wait_for_selector(ready)
+    if page.is_visible("#lanLater"):
+        page.click("#lanLater")
+    expect(page.locator("#plateTree .tree-part")).to_have_count(6)
+    expect(page.locator("#plateTree")).to_contain_text("Plugs 002")
     assert page.request.get(urljoin(page.url,"/api/files/1/download")).body() == original
-    print("Ghost, wall check, auto-plug, adaptive split and STL output OK")
+    print("Adaptive split, optional PDF and six temporary objects reopened from one 3MF OK")
 
 
 def check_workspace(page):
@@ -1198,6 +1224,8 @@ def check_workspace(page):
     with page.expect_response(lambda r:r.url.endswith("/cut")) as cut:
         page.click("#cutApply")
     assert cut.value.ok, cut.value.text()
+    cut_files = cut.value.json()["items"]
+    assert len(cut_files) == 3 and all(item.get("draft") and item["id"] == 1 for item in cut_files)
     expect(page.locator("#plateTree .tree-part")).to_have_count(4)
     expect(page.locator("#plateTree")).to_contain_text("Dyvel 2")
     page.wait_for_selector(ready)
@@ -1213,6 +1241,8 @@ def check_workspace(page):
         slice_plate(page)
     assert req.value.ok, req.value.text()
     parts = req.value.request.post_data_json["parts"]
+    assert req.value.request.post_data_json["draft"] == cut_files[1]["draft"]
+    assert [p["draft"] for p in parts] == [cut_files[2]["draft"]]*2
     assert len(parts)==2 and parts[0]["file_id"]==parts[1]["file_id"]
     assert parts[0]["geometry"]!=parts[1]["geometry"]
     expect(page.locator("#sliceModalStatus")).to_contain_text("Slicing færdig", timeout=55000)
