@@ -15,8 +15,9 @@ import manifold3d as md
 import numpy as np
 
 import slice_planner as planner
+import slice_rows as rows
 import slice_seams as seams
-from slice_assembly import NO_LABEL_ROOM, assembly, reserve_numbers, stamp
+from slice_assembly import NO_LABEL_ROOM, assembly, minimum_footprint, reserve_numbers, stamp
 from slice_connectors import (
     AXES,
     CutError,
@@ -42,8 +43,9 @@ from slice_planes import (
     transform_box,
 )
 
-MAX_PIECES = 192
-MAX_JOINTS = 1200
+# A full binary tree uses 2*N - 1 texels in the split preview.
+MAX_PIECES = 512
+MAX_JOINTS = 4096
 EPS = 1e-5
 
 
@@ -367,7 +369,7 @@ def _empty_gap(piece):
             if end - start > 2 * EPS:
                 options.append((abs(2 * k - len(boxes)), start - end, axis, (start + end) / 2))
     if not options:
-        raise CutError(
+        raise planner.NoRoom(
             "Et snit efterlader flere løse stykker, der ikke kan adskilles sikkert. Justér målene eller rotér modellen."
         )
     return min(options)[2:]
@@ -386,20 +388,20 @@ def contacts_at(pieces, contacts, first, mid, axis, level):
                 contacts.append((i, j, axes, level))
 
 
-def _tree(body, limit, choose, *, separate=False, splits=None):
+def _tree(body, limit, choose, *, separate=False, splits=None, required=()):
     """Split only occupied volumes and re-measure both children at every cut."""
     origin = bounds(body)[0]
     nodes, pieces, contacts = [], [], []
 
     def visit(solid, path):
         if len(pieces) >= MAX_PIECES or path.bit_length() > 25:
-            raise CutError(f"For mange dele. Øg målene, så der højst dannes {MAX_PIECES} dele.")
+            raise planner.NoRoom(f"For mange dele. Øg målene, så der højst dannes {MAX_PIECES} dele.")
         here = len(nodes)
         nodes.append(None)
         piece = Piece(solid)
         counts = np.ceil((piece.high - piece.low - EPS) / limit).astype(int)
         first = len(pieces)
-        if max(counts) <= 1:
+        if max(counts) <= 1 and path not in required:
             gap = _empty_gap(piece) if separate and path != 1 else None
             if gap is None:
                 pieces.append(piece)
@@ -420,7 +422,7 @@ def _tree(body, limit, choose, *, separate=False, splits=None):
             if splits is not None:
                 splits[path] = solid, axis, level, upper, lower
         if any(p.status() != md.Error.NoError or p.is_empty() or p.volume() <= 0 for p in (lower, upper)):
-            raise CutError("Et snit gav en ugyldig del. Justér målene, eller reparér modellen.")
+            raise planner.NoRoom("Et snit gav en ugyldig del. Justér målene, eller reparér modellen.")
         left = visit(lower, path * 2)
         mid = len(pieces)
         right = visit(upper, path * 2 + 1)
@@ -587,15 +589,15 @@ def _refine(candidate, tips, limit, joint, margin, features=()):
     return changed
 
 
-def _planned_tree(body, limit, cuts, *, separate=False, splits=None):
+def _planned_tree(body, limit, cuts, *, separate=False, splits=None, scheduled=False):
     def replay(piece, counts, path):
         cut = cuts.get(path)
-        if cut is None or counts[cut.axis] != cut.before + cut.after:
+        if cut is None or (not scheduled and counts[cut.axis] != cut.before + cut.after):
             return _balanced(piece, limit, counts)
         k, z = cut.straight(piece, limit)
         return cut.tilt.resolve(piece, z) if cut.tilt else (k, z)
 
-    return _tree(body, limit, replay, separate=separate, splits=splits)
+    return _tree(body, limit, replay, separate=separate, splits=splits, required=cuts if scheduled else ())
 
 
 def _align_nearby(body, cuts, limit, joint):
@@ -739,6 +741,64 @@ def numbered_cuts(body, cuts, limit, joint, wall, nozzle, margin, report, detail
         model, seed, limit, joint, wall, nozzle, report=report, precise=True, allowance=0.15
     )
     return adjusted if missing <= remaining else revised
+
+
+def row_seeds(model, limit, pitch, joint):
+    """Compare axis orders before committing the source to long rows.
+
+    The first pass leaves one dimension unrestricted. Rank using the width
+    of the shared faces and the number of disconnected projections. Keep
+    alternative orders for details lost during simplification.
+    """
+    low, high = bounds(model)
+    span = high - low
+    counts = np.maximum(1, np.ceil((span - EPS) / limit).astype(int))
+    axes = tuple(sorted((k for k in range(3) if counts[k] > 1), key=lambda k: -span[k] / limit[k]))
+    if len(axes) < 2:
+        return [(axes[0], {})] if axes else []
+    ranked = []
+    seen = set()
+    for align in (None, True, False):
+        anchors = None
+        if align is not None:
+            anchors = planner.shared_levels(low, high, limit, counts, axes[0], align_ends=align)
+        for order in itertools.permutations(axes):
+            axis = order[-1]
+            partial = limit.copy()
+            partial[axis] = span[axis] + 1
+            search = planner.Planner(limit, order, pitch, anchors)
+            try:
+                pieces, _, contacts = _tree(model, partial, search)
+            except CutError:
+                continue
+            key = axis, tuple(search.cuts.items())
+            if key in seen:
+                continue
+            seen.add(key)
+            loose = sum(max(0, _material_count(piece) - 1) for piece in pieces)
+            small = sum(planner.undersized(piece.high - piece.low) for piece in pieces)
+            estimate = sum(math.ceil((p.high[axis] - p.low[axis] - EPS) / limit[axis]) for p in pieces)
+            narrow = 0
+            margin = 5 + (joint.wall if joint else 1)
+            for i, j, plane, h in contacts:
+                face = _contact(pieces[i], pieces[j], plane, h)
+                if face is not None and face.offset(-margin, circular_segments=12).area() < 25:
+                    narrow += 1
+            ranked.append(((small, loose, narrow, estimate), axis, search.cuts))
+    return [(axis, cuts) for _, axis, cuts in sorted(ranked, key=lambda item: item[0])]
+
+
+def row_cuts(candidate, axis, limit, joint, lettering):
+    """Keep the exact first-stage tree, appending each chosen row of cuts."""
+    levels = rows.arrange(candidate, axis, limit, joint, lettering, _contact)
+    if len(levels) + sum(map(len, levels.values())) > MAX_PIECES:
+        raise planner.NoRoom(f"For mange dele. Øg målene, så der højst dannes {MAX_PIECES} dele.")
+    layout = seams.Layout(candidate, {}, limit)
+    schedule = planner.Planner(limit, (axis,))
+    for i, positions in levels.items():
+        schedule.schedule([(axis, z) for z in positions], layout.leaves[i])
+    layout.cuts.update({path: planner.Cut(*fields) for path, fields in schedule.pending.items()})
+    return layout.cuts
 
 
 def analysis(body, limit, joint, margin):
@@ -1015,11 +1075,16 @@ def _connect(a, b, axes, level, spec, limit, remaining, section, engrave):
     return joints, True
 
 
+def _pack_grid(diameter, limit):
+    pitch = diameter + 2
+    return tuple(min(32, int((n + 2 + EPS) // pitch)) for n in limit[:2])
+
+
 def _packs(counts, limit):
     """Batch upright, disconnected loose plugs. Each batch also fits the limits."""
     for (diameter, depth), count in sorted(counts.items()):
         pitch = diameter + 2
-        nx, ny = [min(32, int((n + 2 + EPS) // pitch)) for n in limit[:2]]
+        nx, ny = _pack_grid(diameter, limit)
         if not nx or not ny:
             raise CutError("Der er ikke plads til de løse plugs. Øg målene.")
         while count:
@@ -1124,17 +1189,78 @@ def pack(sizes, bed, occupied):
     return locations
 
 
-def _join(candidate, origin, limit, spec, engrave, wall, nozzle, staged):
-    pieces, nodes, contacts = candidate
+class _NoLabel(planner.NoRoom):
+    def __init__(self):
+        super().__init__(NO_LABEL_ROOM)
+
+
+@dataclass(frozen=True)
+class _JoinOptions:
+    joint: Joint | None
+    engrave: bool
+    wall: float
+    nozzle: float
+    model_limit: int
+
+    @property
+    def lettering(self):
+        return (self.wall, self.nozzle) if self.engrave else None
+
+
+def _join(candidate, origin, limit, settings, staged):
+    spec, engrave = settings.joint, settings.engrave
+    wall, nozzle = settings.wall, settings.nozzle
+    pieces, _, contacts = candidate
     # Check the final full-resolution geometry, even when the analysis mesh
     # or the fallback grid missed a small extremity. Never count a plug.
     if any(planner.undersized(p.high - p.low) for p in pieces):
-        raise CutError(planner.MINIMUM_ERROR)
+        raise planner.NoRoom(planner.MINIMUM_ERROR)
     surfaces = {}
+    # Reject obviously impossible contacts before allocating all the pins.
+    # Even the narrowest single digit must fit in one of two orientations.
+    minimum = np.sort(minimum_footprint(1, wall, nozzle)) if engrave else None
     for i, j, axes, level in contacts:
         section = _contact(pieces[i], pieces[j], axes, level)
         if section is not None:
+            if engrave:
+                room = np.ptp(np.array(section.bounds()).reshape(2, 2), axis=0)
+                if np.any(np.sort(room) + EPS < minimum):
+                    raise _NoLabel()
             surfaces[i + 1, j + 1] = (axes, level, section)
+    # Allow for the packages of loose plugs as well as the model pieces.
+    # If two plugs per contact would exceed even the capacity for our
+    # smallest dowels, prioritise one on each connected face.
+    capacity = (settings.model_limit - len(pieces)) * math.prod(_pack_grid(1.5, limit))
+    singles = surfaces.keys() if 2 * len(surfaces) > min(MAX_JOINTS, capacity) else ()
+    joints, packs, missing, guide = _fit_contacts(
+        candidate, surfaces, origin, limit, settings, staged, singles
+    )
+    if spec and not singles:
+        # The actual dowel diameters may require more packs. A narrow
+        # labelled contact can also have room for just one of two pins.
+        if len(pieces) + len(packs) > settings.model_limit:
+            singles = surfaces.keys()
+        elif guide["unmarked"]:
+            singles = {tuple(p["parts"]) for p in guide["pairs"] if not p["label"] and len(p["joints"]) > 1}
+        if singles:
+            for piece in pieces:
+                piece.tools.clear()
+                piece.reserved.clear()
+                piece.marks.clear()
+            joints, packs, missing, guide = _fit_contacts(
+                candidate, surfaces, origin, limit, settings, staged, singles
+            )
+    if engrave and guide["unmarked"]:
+        raise _NoLabel()
+    if len(pieces) + len(packs) > settings.model_limit:
+        raise planner.NoRoom("Opdelingen overstiger projektets grænser. Vælg større dele.")
+    return joints, packs, missing, guide
+
+
+def _fit_contacts(candidate, surfaces, origin, limit, settings, staged, singles):
+    pieces, nodes, _ = candidate
+    spec, engrave = settings.joint, settings.engrave
+    wall, nozzle = settings.wall, settings.nozzle
     # First try the maximum useful number of plugs, with room in the
     # centre. If the pins on this or an adjacent face still get in the
     # way, reserve those numbers first, then refit the pins around them.
@@ -1162,6 +1288,12 @@ def _join(candidate, origin, limit, spec, engrave, wall, nozzle, staged):
             # can then move both sockets together as a last resort.
             slots = (len(pieces[i].tools), len(pieces[j].tools))
             if spec:
+                # Leave at least one slot for each remaining contact.
+                available = MAX_JOINTS - len(joints)
+                if available:
+                    available = max(1, available - (len(surfaces) - index))
+                if (x, y) in singles:
+                    available = min(available, len(section.decompose()))
                 pins, _ = _connect(
                     pieces[i],
                     pieces[j],
@@ -1169,13 +1301,13 @@ def _join(candidate, origin, limit, spec, engrave, wall, nozzle, staged):
                     level,
                     spec,
                     limit,
-                    MAX_JOINTS - len(joints),
+                    available,
                     section,
                     engrave and (x, y) not in priority,
                 )
                 if not pins:
                     if len(joints) >= MAX_JOINTS:
-                        raise CutError("For mange samlinger. Øg delstørrelsen.")
+                        raise planner.NoRoom("For mange samlinger. Øg delstørrelsen.")
                     missing.append([i + 1, j + 1])
                 for point, choice in pins:
                     loose[choice.diameter, choice.depth] += 1
@@ -1214,7 +1346,161 @@ def _join(candidate, origin, limit, spec, engrave, wall, nozzle, staged):
         reserved = reserve_numbers(pieces, surfaces, priority.values(), wall, origin, nozzle)
         if reserved is None:
             break
-    return joints, loose, missing, instructions
+    return joints, list(_packs(loose, limit)), missing, instructions
+
+
+def _centred(model, limit, lettering):
+    """Try common planes through both sides when independent rows failed."""
+    low, high = bounds(model)
+    order = sorted(range(3), key=lambda k: -(high[k] - low[k]) / limit[k])
+    for grid in rows.centred_grids(low, high, limit):
+        cuts = {}
+
+        def choose(piece, counts, path, grid=grid, cuts=cuts):
+            axis = next(k for k in order if counts[k] > 1)
+            lo, hi = piece.low[axis], piece.high[axis]
+            planes = grid[axis]
+            usable = planes[(planes >= lo + planner.MIN_PART - EPS) & (planes <= hi - planner.MIN_PART + EPS)]
+            if not len(usable):
+                raise planner.NoRoom(planner.MINIMUM_ERROR)
+            level = min(usable, key=lambda x: abs(x - (lo + hi) / 2))
+            before = math.ceil((level - lo - EPS) / limit[axis])
+            after = math.ceil((hi - level - EPS) / limit[axis])
+            cuts[path] = planner.Cut(axis, level, before, after)
+            return axis, level
+
+        try:
+            pieces, _, contacts = _tree(model, limit, choose)
+        except CutError:
+            continue
+        if any(planner.undersized(p.high - p.low) or _material_count(p) != 1 for p in pieces):
+            continue
+        if lettering:
+            labels = seams.Labels(*lettering)
+            for i, j, axes, level in contacts:
+                a, b = pieces[i], pieces[j]
+                section = _contact(a, b, axes, level)
+                if section is not None:
+                    labels.measure(i, j, a, b, axes, level, section)
+                    if labels.tight:
+                        break
+            if labels.tight:
+                continue
+        return cuts
+    return None
+
+
+def _rows(body, staged, limit, joint, lettering):
+    """Divide the model in rows, leaving the final axis flexible."""
+    if staged:
+        trial = staged.alternative()
+        analysis = planner.proxy_mesh(trial.root, trial.volume, limit)
+        if analysis:
+            model, pitch = analysis
+        else:
+            model = None
+    else:
+        model = body.simplify(min(0.25, min(limit) / 400)) if body.num_tri() > 20000 else body
+        pitch = 0
+    if model is not None:
+        choices = row_seeds(model, limit, pitch, joint)
+    else:
+        choices = []
+    if not choices:
+        span = staged.root.high - staged.root.low if staged else np.ptp(bounds(body), axis=0)
+        choices = [(int(k), {}) for k in np.argsort(-span / limit) if span[k] > limit[k] + EPS]
+    # Bound full resolution replays independently of the size of the tree.
+    for index, (axis, seed) in enumerate(choices[:3]):
+        try:
+            if staged:
+                if index:
+                    trial = staged.alternative()
+                yield trial.row_partition(axis, seed, limit, joint, lettering, proxy=model), trial
+            else:
+                partial = limit.copy()
+                partial[axis] = np.ptp(bounds(body), axis=0)[axis] + 1
+                candidate = _planned_tree(body, partial, seed, separate=True)
+                cuts = row_cuts(candidate, axis, limit, joint, lettering)
+                yield _planned_tree(body, limit, cuts, separate=True, scheduled=True), None
+        except planner.NoRoom:
+            continue
+    if model is not None and (cuts := _centred(model, limit, lettering)):
+        try:
+            if staged:
+                trial = staged.alternative()
+                yield trial._split(limit, cuts, scheduled=True), trial
+            else:
+                yield _planned_tree(body, limit, cuts, separate=True, scheduled=True), None
+        except planner.NoRoom:
+            return
+
+
+def _fit_layout(candidate, body, staged, origin, limit, settings, *, realign):
+    try:
+        result = _join(candidate, origin, limit, settings, staged)
+    except _NoLabel:
+        if not realign or candidate[1][0][0] == 3:
+            raise
+        if staged:
+            retry = staged.realign(candidate)
+            if not retry:
+                raise
+            candidate = retry
+        else:
+            cuts = seams.Layout(candidate, {}, limit).cuts
+            revised, _ = _fit_numbers(body, cuts, limit, settings.joint, *settings.lettering, precise=True)
+            if revised == cuts:
+                raise
+            candidate = _planned_tree(body, limit, revised, separate=True)
+        result = _join(candidate, origin, limit, settings, None)
+    return candidate, result
+
+
+def _layout(body, staged, origin, limit, settings):
+    """Retry a different layout when the actual pins and marks cannot fit."""
+    span = staged.root.high - staged.root.low if staged else np.ptp(bounds(body), axis=0)
+    counts = np.maximum(1, np.ceil((span - EPS) / limit).astype(int))
+    if max(counts) > MAX_PIECES:
+        raise CutError(f"Modellen kræver flere end {MAX_PIECES} dele. Øg målene.")
+    large = sum(counts > 1) >= 2 and np.prod(counts) > 128
+    if large and staged:
+        staged.check_limit(limit)
+    elif large and body.volume() > MAX_PIECES * float(np.prod(limit)) + EPS:
+        raise CutError(f"Modellen kræver flere end {MAX_PIECES} dele. Øg målene.")
+    error = planner.MINIMUM_ERROR
+    best, fewest_missing = None, math.inf
+    spec, lettering = settings.joint, settings.lettering
+    for use_rows in (True, False) if large else (False, True):
+        if use_rows:
+            if not np.any((counts > 1) & (span > counts * planner.MIN_PART + EPS)):
+                continue
+            attempts = _rows(body, staged, limit, spec, lettering)
+        else:
+            try:
+                base = staged.partition(limit, spec, lettering) if staged else partition(body, limit, spec)
+            except planner.NoRoom as exc:
+                error = str(exc)
+                continue
+            attempts = [(base, staged)]
+        for candidate, job in attempts:
+            try:
+                candidate, result = _fit_layout(
+                    candidate, body, job, origin, limit, settings, realign=not use_rows
+                )
+            except planner.NoRoom as exc:
+                error = str(exc)
+                continue
+            missing = len(result[2])
+            if not missing:
+                return candidate, job, result
+            # Keep the existing confirmation path if none of the other
+            # layouts can accommodate every requested plug.
+            if missing < fewest_missing:
+                fewest_missing = missing
+                best = candidate, job, result
+    if best:
+        return best
+    raise CutError(error)
 
 
 def plan(body, options, *, staged=None):
@@ -1242,35 +1528,14 @@ def plan(body, options, *, staged=None):
     if engrave and not spec:
         wall = number(options.get("wall", 1), 1, 10, "Kantafstand")
     origin = staged.origin if staged else bounds(body)[0]
-    if staged:
-        candidate = staged.partition(limit, spec, (wall, nozzle) if engrave else None)
-    else:
-        candidate = partition(body, limit, spec)
-    joints, loose, missing, instructions = _join(
-        candidate, origin, limit, spec, engrave, wall, nozzle, staged
-    )
-    if instructions["unmarked"] and candidate[1][0][0] != 3:
-        retry = None
-        if staged:
-            retry = staged.realign(candidate)
-        else:
-            cuts = seams.Layout(candidate, {}, limit).cuts
-            revised, _ = _fit_numbers(body, cuts, limit, spec, wall, nozzle, precise=True)
-            if revised != cuts:
-                retry = _planned_tree(body, limit, revised, separate=True)
-        if retry:
-            candidate = retry
-            joints, loose, missing, instructions = _join(
-                candidate, origin, limit, spec, engrave, wall, nozzle, None
-            )
-    if engrave and instructions["unmarked"]:
-        raise CutError(NO_LABEL_ROOM)
-    pieces, nodes, _ = candidate
-    packs = list(_packs(loose, limit))
-    sizes = [(p.high - p.low).round(6).tolist() for p in pieces] + [p["size"] for p in packs]
     existing = number(options.get("otherModels", 0), 0, MAX_MODELS, "Andre modeller")
+    settings = _JoinOptions(spec, engrave, wall, nozzle, int(MAX_MODELS - existing))
+    candidate, staged, joined = _layout(body, staged, origin, limit, settings)
+    joints, packs, missing, instructions = joined
+    pieces, nodes, _ = candidate
+    sizes = [(p.high - p.low).round(6).tolist() for p in pieces] + [p["size"] for p in packs]
     other_plates = number(options.get("otherPlates", 0), 0, MAX_PLATES, "Andre plader")
-    if len(sizes) + existing > MAX_MODELS or any(np.any(np.array(size) > limit + EPS) for size in sizes):
+    if len(sizes) > settings.model_limit or any(np.any(np.array(size) > limit + EPS) for size in sizes):
         raise CutError("Opdelingen overstiger projektets grænser. Vælg større dele.")
     locations = pack(sizes, bed, options.get("occupied", []))
     plates = 1 + max(p[0] for p in locations)

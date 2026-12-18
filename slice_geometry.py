@@ -26,7 +26,8 @@ MAX_PLATE_MODEL_BYTES = 384 * 1024**2
 # one operation. Bound the whole package as well as each decoded selection.
 MAX_PROJECT_MODEL_BYTES = 1024**3
 MAX_PLATES = 144
-MAX_MODELS = 256
+# Allow room for the model parts and the separately packed dowels.
+MAX_MODELS = 640
 # Percentages are a unit conversion, not print dimensions. Allow six
 # orders of magnitude either way while keeping the transform invertible.
 MIN_SCALE = 0.0001

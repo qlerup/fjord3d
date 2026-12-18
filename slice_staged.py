@@ -7,7 +7,9 @@ models. Only their indexed geometry is paged in on demand.
 """
 
 import math
+import tempfile
 from collections import Counter, defaultdict
+from copy import copy
 from pathlib import Path
 
 import manifold3d as md
@@ -165,7 +167,76 @@ def _cap(edges, axis, level):
     return points[faces], planner.Rim.measure(loops)
 
 
-class _Fragment(CutError):
+def _part_lower_bound(stream, limit, counts):
+    """Count material points that cannot share a print-sized bounding box.
+
+    Parallel X rays are spaced slightly farther apart than a part along Y
+    and Z. On each ray greedily place points in solid intervals, keeping
+    the X spacing across cavities too. Missing a feature only weakens the
+    bound. Skip ambiguous rays through triangle edges or open surfaces.
+    """
+    step = limit + 0.001
+    # Offset from the regular cut grid to avoid edges on symmetric models.
+    base = stream.low + step * 0.137
+    rays = defaultdict(list)
+    ambiguous = set()
+    hits = 0
+    for block in stream.blocks():
+        z = block[:, :, 2]
+        first = np.ceil((z.min(1) - base[2]) / step[2])
+        last = np.floor((z.max(1) - base[2]) / step[2])
+        active = first <= last
+        first, last, block = first[active], last[active], block[active]
+        for k in range(counts[2]):
+            tri = block[(first <= k) & (last >= k)]
+            if not len(tri):
+                continue
+            h = base[2] + step[2] * k
+            a, b, c = tri.transpose(1, 0, 2)
+            d, e = b - a, c - a
+            det = d[:, 1] * e[:, 2] - d[:, 2] * e[:, 1]
+            ymin, ymax = tri[:, :, 1].min(1), tri[:, :, 1].max(1)
+            for j in range(counts[1]):
+                y = base[1] + step[1] * j
+                key = k, j
+                if key in ambiguous:
+                    continue
+                # Barycentric coordinates in the YZ projection.
+                if np.any((ymin <= y) & (y <= ymax) & (np.abs(det) < 1e-12)):
+                    ambiguous.add(key)
+                    continue
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    u = ((y - a[:, 1]) * e[:, 2] - (h - a[:, 2]) * e[:, 1]) / det
+                    v = ((h - a[:, 2]) * d[:, 1] - (y - a[:, 1]) * d[:, 2]) / det
+                    margin = np.minimum(np.minimum(u, v), 1 - u - v)
+                if np.any(np.abs(margin) < 1e-9):
+                    ambiguous.add(key)
+                    continue
+                mask = margin > 0
+                x = a[mask, 0] + u[mask] * d[mask, 0] + v[mask] * e[mask, 0]
+                hits += len(x)
+                if hits > MAX_SECTION:
+                    return 0
+                rays[key].extend(zip(x, np.sign(det[mask]), strict=True))
+
+    total = 0
+    for key, crossings in rays.items():
+        if key in ambiguous or len(crossings) % 2:
+            continue
+        crossings.sort()
+        if any(sign != (-1 if i % 2 == 0 else 1) for i, (_, sign) in enumerate(crossings)):
+            continue
+        next_x = -math.inf
+        for (start, _), (end, _) in zip(crossings[::2], crossings[1::2], strict=True):
+            next_x = max(start, next_x)
+            if next_x <= end:
+                count = 1 + math.floor((end - next_x) / step[0])
+                total += count
+                next_x += count * step[0]
+    return total
+
+
+class _Fragment(planner.NoRoom):
     """Bounds of a small island found only on the full-resolution mesh."""
 
     def __init__(self, lo, hi):
@@ -235,7 +306,7 @@ class Stream:
                     if trial and rim.simple and not _survives_rounding(cap, (left, right)):
                         rim = planner.Rim()
         if not left.count or not right.count:
-            raise CutError("Snittet gav en tom del. Justér delstørrelsen.")
+            raise planner.NoRoom("Snittet gav en tom del. Justér delstørrelsen.")
         return rim
 
     def avoid_pocket(self, axis, level, left, right, limit, window, rim):
@@ -445,17 +516,31 @@ class DiskPiece(sp.Piece):
 
 
 class Staged:
-    def __init__(self, source, options, directory, report):
+    def __init__(self, source, options, directory, report, *, previous=None):
         self.directory = Path(directory)
-        self.report = report
+        self._notify = report
+        self.progress = 0
         self.source, self.options = source, options
-        report(2, "Indlæser modellen i blokke")
-        self._read()
-        report(10, "Planlægger snit")
+        self.report(2, "Indlæser modellen i blokke")
+        self._read(previous)
+        self.report(10, "Planlægger snit")
 
-    def _read(self):
+    def report(self, percent, message):
+        # A new layout revisits earlier operations in the same worker.
+        self.progress = max(self.progress, percent)
+        self._notify(self.progress, message)
+
+    def _read(self, previous=None):
         self.loaded = self.current = None
         self.islands = []
+        self.finished = 0
+        # A row search can have several passes. Move the uncut stream to
+        # the next pass instead of retaining multiple full-size copies.
+        if previous is not None and previous.root.path.is_file():
+            self.root = copy(previous.root)
+            self.root.path = previous.root.path.replace(self.directory / "1.bin")
+            self.origin, self.volume = previous.origin, previous.volume
+            return
         self.root = Stream(self.directory / "1.bin")
         volume = 0
         with self.root as root:
@@ -469,7 +554,6 @@ class Staged:
             raise CutError("Modellen har ugyldige dimensioner.")
         self.origin = root.low
         self.volume = volume
-        self.finished = 0
 
     def load(self, path):
         if self.current != path:
@@ -482,13 +566,28 @@ class Staged:
             self.loaded, self.current = solid, path
         return self.loaded
 
-    def partition(self, limit, joint=None, lettering=None):
+    def check_limit(self, limit):
         root = self.root
         counts = np.maximum(1, np.ceil((root.high - root.low - sp.EPS) / limit).astype(int))
         if max(counts) > sp.MAX_PIECES or abs(self.volume) > sp.MAX_PIECES * float(np.prod(limit)) + sp.EPS:
             raise CutError(f"Modellen kræver flere end {sp.MAX_PIECES} dele. Øg målene.")
         if self.volume < 0:
             raise CutError("Modellens overflade vender indad. Reparér modellen før opdeling.")
+        # Bound the extra scan on very wide grids and large source files.
+        if np.prod(counts) > sp.MAX_PIECES and counts[1] * counts[2] <= 256 and root.count <= 5_000_000:
+            minimum = _part_lower_bound(root, limit, counts)
+            if minimum > sp.MAX_PIECES:
+                raise CutError(
+                    f"Med den valgte orientering kræver modellen mindst {minimum} dele. "
+                    f"Grænsen er {sp.MAX_PIECES} dele. Øg de maksimale mål, eller rotér modellen."
+                )
+        return counts
+
+    def partition(self, limit, joint=None, lettering=None):
+        if not self.root.path.is_file():
+            self._read()
+        root = self.root
+        counts = self.check_limit(limit)
         cuts = {}
         if max(counts) > 1 and (analysis := planner.proxy_mesh(root, self.volume, limit)):
             self.report(10, "Sammenligner lige og skrå snit")
@@ -509,6 +608,46 @@ class Staged:
         self.cuts, self.cut_limit = cuts, limit
         return self._split(limit, cuts)
 
+    def alternative(self):
+        # Keep new piece numbers separate from any partially built tree.
+        # Returned DiskPieces retain their job and its private directory.
+        folder = tempfile.TemporaryDirectory(dir=self.directory)
+        job = Staged(self.source, self.options, folder.name, self.report, previous=self)
+        job.folder = folder
+        return job
+
+    def row_partition(self, axis, seed, limit, joint, lettering, *, proxy=None):
+        """Measure the neighbours on full detail before replaying all axes."""
+        partial = limit.copy()
+        partial[axis] = self.root.high[axis] - self.root.low[axis] + 1
+
+        def progress(value, message):
+            if value >= 10:
+                self.report(10 + (value - 10) // 3, message)
+
+        if np.all(self.root.high - self.root.low <= partial + sp.EPS):
+            # A single long row may be too dense to index as one piece.
+            # Propose its planes on the proxy, then cut and verify the source.
+            model = _indexed(self.root) if self.root.count <= MAX_LEAF else proxy
+            if model is None:
+                raise planner.NoRoom(planner.MINIMUM_ERROR)
+            candidate = [sp.Piece(model)], [[-1, 0, 0, 0]], []
+            cuts = sp.row_cuts(candidate, axis, limit, joint, lettering)
+            del model
+        else:
+            with tempfile.TemporaryDirectory(dir=self.directory) as work:
+                stage = Staged(self.source, self.options, work, progress, previous=self)
+                candidate = stage._split(partial, seed)
+                if any(isinstance(axes, Incline) for _, _, axes, _ in candidate[2]):
+                    raise planner.NoRoom(planner.MINIMUM_ERROR)
+                self.report(20, "Finder snit med plads til samlinger")
+                cuts = sp.row_cuts(candidate, axis, limit, joint, lettering)
+            del stage
+            self._read()
+        del candidate
+        self.cuts, self.cut_limit = cuts, limit
+        return self._split(limit, cuts, progress=20, scheduled=True)
+
     def realign(self, candidate):
         """One retry for coincident rows clamped differently on the source."""
         if not self.cuts:
@@ -525,7 +664,7 @@ class Staged:
         self._read()
         return self._split(self.cut_limit, {**self.cuts, **changes}, progress=70)
 
-    def _split(self, limit, cuts, progress=10):
+    def _split(self, limit, cuts, progress=10, *, scheduled=False):
         root = self.root
         counts = np.maximum(1, np.ceil((root.high - root.low - sp.EPS) / limit).astype(int))
         pieces, nodes, contacts = [], [], []
@@ -534,6 +673,7 @@ class Staged:
             np.linspace(l, h, count + 1)[1:-1]
             for l, h, count in zip(root.low, root.high, counts, strict=True)
         ]
+        start = min(38, progress)
         retries = 12
         aligned = Counter((c.axis, round(c.level, 4)) for c in cuts.values())
 
@@ -541,7 +681,7 @@ class Staged:
             nonlocal retries, progress
             first = len(pieces)
             if first >= sp.MAX_PIECES or path.bit_length() > 25:
-                raise CutError(f"For mange dele. Øg målene, så der højst dannes {sp.MAX_PIECES} dele.")
+                raise planner.NoRoom(f"For mange dele. Øg målene, så der højst dannes {sp.MAX_PIECES} dele.")
             here = len(nodes)
             nodes.append(None)
             span = stream.high - stream.low
@@ -550,11 +690,19 @@ class Staged:
             n = np.maximum(1, np.ceil((span - sp.EPS) / limit).astype(int))
             tilt = None
             window = None
-            if max(n) > 1:
+            if max(n) > 1 or (scheduled and path in cuts):
                 cut = cuts.get(path)
+                # The last row may deliberately have more than the minimum
+                # number of parts to keep both ends of a narrow seam intact.
+                if (
+                    scheduled
+                    and cut
+                    and not stream.low[cut.axis] + sp.EPS < cut.level < stream.high[cut.axis] - sp.EPS
+                ):
+                    raise planner.NoRoom(planner.MINIMUM_ERROR)
                 if (
                     cut
-                    and n[cut.axis] == cut.before + cut.after
+                    and (scheduled or n[cut.axis] == cut.before + cut.after)
                     and stream.low[cut.axis] + sp.EPS < cut.level < stream.high[cut.axis] - sp.EPS
                 ):
                     axis, level = cut.straight(stream, limit)
@@ -596,7 +744,9 @@ class Staged:
                     raise CutError(
                         "Modellen passer allerede inden for målene. Vælg mindre mål for at opdele den."
                     )
-                progress = max(progress, 10 + min(28, int(28 * self.finished / root.count)))
+                progress = max(
+                    progress, start + min(38 - start, int((38 - start) * self.finished / root.count))
+                )
                 self.report(progress, f"Kontrollerer del {first + 1}")
                 solid = stream.checked if stream.checked is not None else _indexed(stream)
                 stream.checked = None
@@ -649,7 +799,8 @@ class Staged:
                 if not isinstance(axis, Incline):
                     rim = stream.split(axis, level, left, right)
                     if (
-                        rim.pocket
+                        not scheduled
+                        and rim.pocket
                         and window is not None
                         and not attempted
                         and aligned[axis, round(level, 4)] == 1

@@ -15,7 +15,9 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
 
   function surface() {
     const {THREE:T}=view;
-    texture=new T.DataTexture(new Float32Array(512*2*4),512,2,T.RGBAFormat,T.FloatType);
+    // Two rows for up to 2 * 512 - 1 nodes, including the leaves.
+    const width=1024;
+    texture=new T.DataTexture(new Float32Array(width*2*4),width,2,T.RGBAFormat,T.FloatType);
     texture.needsUpdate=true;
     uniforms={
       splitTree:{value:texture}, splitOrigin:{value:box.min}, splitSpan:{value:box.getSize(new T.Vector3())},
@@ -226,7 +228,7 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
       texture.image.data.set(row.slice(0,4),4*i);
       if (row[0]>=0) {
         const n=row[0]>=3 ? row.slice(4) : [0,1,2].map(k=>Number(k===row[0]));
-        texture.image.data.set(n,4*(512+i));
+        texture.image.data.set(n,4*(texture.image.width+i));
       }
     });
     texture.needsUpdate=true;

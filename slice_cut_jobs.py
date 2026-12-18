@@ -32,7 +32,7 @@ INTERRUPTED = "Beregningen blev afbrudt. Start den igen."
 ACTIVE = ("queued", "running")
 # A completed preview can be reused for an hour. Its cut tree and signature
 # must come from the same planner as the subsequent export.
-PREVIEW_VERSION = 4
+PREVIEW_VERSION = 5
 
 
 class JobError(Exception):

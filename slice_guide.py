@@ -111,7 +111,7 @@ def exploded(plan, step, meshes, width=920):
                         joint["depth"],
                     )
                     vertices, faces = illustration_mesh(dowel, np.zeros(3))
-                    group.append((vertices @ basis, faces, (244, 184, 55), 250))
+                    group.append((vertices @ basis, faces, (244, 184, 55), 65535))
         groups.append(group)
     height = round(width * 0.29)
     bounds = [
@@ -129,7 +129,7 @@ def exploded(plan, step, meshes, width=920):
     )
     image = np.full((height, width, 3), 255, dtype="u1")
     depth = np.full((height, width), -np.inf, dtype="f")
-    ids = np.zeros((height, width), dtype="u1")
+    ids = np.zeros((height, width), dtype="u2")
     for idx, group in enumerate(groups):
         x = mid + (1 if idx else -1) * width * 0.055 - scale * bounds[idx][1 - idx][0]
         for xyz, faces, color, ident in group:

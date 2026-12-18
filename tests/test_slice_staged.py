@@ -9,6 +9,7 @@ import trimesh
 import slice_cut
 import slice_cut_jobs as jobs
 import slice_geometry
+import slice_partition
 import slice_repair
 import slice_staged
 import slice_stl
@@ -181,3 +182,41 @@ def test_supervisor_reports_limit_and_runs_next_request(tmp_path, monkeypatch):
             jobs.run(source, {"action": "inspect"}, tmp_path)
     result = jobs.run(source, {"action": "inspect"}, tmp_path)
     assert not result["inspection"]["needsRepair"] and result["inspection"]["triangles"] == 12
+
+
+def test_staged_rejects_unavoidable_part_count_before_cutting(tmp_path):
+    # Volume alone gives only 488 parts. Separated samples along each
+    # axis prove the box requires at least 576, regardless of cut order.
+    source = tmp_path / "large.stl"
+    trimesh.creation.box(extents=[752, 762, 851]).export(source)
+    job = slice_staged.Staged(source, {}, tmp_path, report)
+    with pytest.raises(CutError, match="mindst 576 dele.*512 dele"):
+        job.partition(np.full(3, 100.0))
+    assert job.root.path.exists()
+
+
+def test_part_bound_preserves_spacing_across_air_gaps(tmp_path):
+    # Both islands fit within one X span. Counting each interval separately
+    # would incorrectly double the bound. Unequal dimensions avoid edge hits.
+    source = tmp_path / "gap.stl"
+    block = trimesh.creation.box(extents=[30, 45, 50])
+    trimesh.util.concatenate([block, block.copy().apply_translation([50, 0, 0])]).export(source)
+    job = slice_staged.Staged(source, {}, tmp_path, report)
+    assert slice_staged._part_lower_bound(job.root, np.full(3, 100.0), [1, 1, 1]) == 1
+
+
+def test_staged_fallback_reads_original_again_after_a_failed_row(tmp_path, monkeypatch):
+    source = tmp_path / "source.stl"
+    trimesh.creation.box(extents=[120, 60, 35]).export(source)
+    options = dict(size=[60, 30, 35], bed=[150] * 3, mode="none")
+    job = slice_staged.Staged(source, options, tmp_path, report)
+    trial = job.alternative()
+    assert trial.root.path.is_file() and not job.root.path.exists()
+    # A speculative layout can exceed the budget even if the basic grid fits.
+    monkeypatch.setattr(slice_partition, "MAX_PIECES", 3)
+    with pytest.raises(slice_partition.planner.NoRoom, match="For mange dele"):
+        trial.row_partition(0, {}, np.array(options["size"]), None, None)
+    monkeypatch.setattr(slice_partition, "MAX_PIECES", 4)
+    plan, pieces = slice_partition.plan(None, options, staged=job)
+    assert plan["count"] == 4
+    assert sum(p.solid.volume() for p in pieces) == pytest.approx(120 * 60 * 35)

@@ -18,6 +18,10 @@ MINIMUM_ERROR = (
 )
 
 
+class NoRoom(CutError):
+    """A different cut layout can still be tried on the same input."""
+
+
 def undersized(span):
     """Measure the model material in print coordinates, excluding separate plugs."""
     return min(span) < MIN_PART - EPS
@@ -219,7 +223,7 @@ class Planner:
         planned = self.pending.pop(path, None)
         if planned is None or planned[0] != k or planned[2] + planned[3] != counts[k]:
             levels = self.layers(piece, k, int(counts[k]))
-            self._schedule(levels, path)
+            self.schedule(levels, path)
             planned = self.pending.pop(path)
         axis, level, before, after = planned
         if counts[k] == 2:
@@ -228,13 +232,13 @@ class Planner:
         self.cuts[path] = Cut(axis, level, before, after)
         return axis, level
 
-    def _schedule(self, levels, path):
+    def schedule(self, levels, path):
         if not levels:
             return
         i = len(levels) // 2
         self.pending[path] = (*levels[i], i + 1, len(levels) - i)
-        self._schedule(levels[:i], 2 * path)
-        self._schedule(levels[i + 1 :], 2 * path + 1)
+        self.schedule(levels[:i], 2 * path)
+        self.schedule(levels[i + 1 :], 2 * path + 1)
 
     def layers(self, piece, k, count):
         """Find the cheapest set of consecutive slabs by dynamic programming.

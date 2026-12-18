@@ -9,7 +9,9 @@ import trimesh
 
 import slice_cut as cutter
 import slice_geometry as geometry
+import slice_guide as guide
 import slice_partition as split
+from slice_planner import Cut
 
 
 def box(size=(24, 18, 8)):
@@ -169,3 +171,66 @@ def test_no_unsafe_plugs_or_unreviewed_files(tmp_path):
 def test_bad_partition_options_are_rejected(invalid):
     with pytest.raises(cutter.CutError):
         split.plan(md.Manifold.cube((48, 36, 16)), dict(dict(size=[24] * 3, bed=[100] * 3), **invalid))
+
+
+def test_large_assembly_fits_all_pins_and_uses_more_than_256_parts():
+    bed = [350, 320, 325]
+    plan, pieces = split.plan(md.Manifold.cube((700, 700, 600)), {"size": [100] * 3, "bed": bed})
+    assert plan["count"] == len(pieces) == 7 * 7 * 6
+    assert len(plan["nodes"]) == 2 * len(pieces) - 1
+    assert len(plan["joints"]) > 1200
+    assert not plan["missing"] and not plan["assembly"]["unmarked"]
+    assert sum(pack["qty"] for pack in plan["packs"]) == len(plan["joints"])
+    assert all(len(piece.marks) == len(piece.tools) // 2 for piece in pieces)
+    assert_layout(plan, bed)
+    meshes = [guide.illustration_mesh(p.solid, np.zeros(3)) for p in pieces]
+    step = next(s for s in plan["assembly"]["steps"] if s["a"][0] > 255)
+    image, _ = guide.exploded(plan, step, meshes, width=320)
+    assert (np.array(image) != 255).any()
+
+
+def test_centred_planes_avoid_thin_corners_on_a_rounded_model():
+    body = md.Manifold.sphere(100, 48)
+    limit = np.array([40.0, 38.0, 35.0])
+    cuts = split._centred(body, limit, (1, 0.4))
+    assert cuts
+    parts, _, contacts = split._planned_tree(body, limit, cuts, scheduled=True)
+    assert contacts
+    assert sum(piece.solid.volume() for piece in parts) == pytest.approx(body.volume())
+    for piece in parts:
+        assert np.all(piece.high - piece.low >= 15 - split.EPS)
+        assert np.all(piece.high - piece.low <= limit + split.EPS)
+
+
+def test_staggered_rows_share_a_cut_instead_of_leaving_a_three_mm_contact():
+    row = md.Manifold.cube((181, 45, 40))
+    body = row + row.translate((3, 45, 0))
+    limit = np.array([100.0, 45.0, 40.0])
+    seed = split._planned_tree(body, np.array([200, 45, 40]), {1: Cut(1, 45, 1, 1)})
+    spec = split.Joint.read(dict(shape="round", side="a", mode="dowel"), auto=True)
+    cuts = split.row_cuts(seed, 0, limit, spec, (1, 0.4))
+    # Independent midpoints at 90.5 and 93.5 would create a fifth contact.
+    assert cuts[2].level == cuts[3].level
+    result = split._planned_tree(body, limit, cuts, scheduled=True)
+    parts, _, contacts = result
+    assert len(parts) == len(contacts) == 4
+    assert sum(p.solid.volume() for p in parts) == pytest.approx(body.volume())
+    settings = split._JoinOptions(spec, True, 1, 0.4, geometry.MAX_MODELS)
+    _, _, missing, guide = split._join(result, np.zeros(3), limit, settings, None)
+    assert not missing and not guide["unmarked"]
+    assert all(pair["label"] and pair["joints"] for pair in guide["pairs"])
+
+
+@pytest.mark.parametrize("size", [15, 20])
+def test_small_cubes_can_share_project_space_with_other_models(size):
+    # There is room for 27 cubes and four packs of 16 plugs. The 20 mm
+    # case only runs out of space once the actual diameters are known.
+    body = md.Manifold.cube((3 * size,) * 3)
+    cfg = dict(size=[size] * 3, bed=[350, 320, 325], otherModels=geometry.MAX_MODELS - 31)
+    plan, pieces = split.plan(body, cfg)
+    assert plan["count"] == len(pieces) == 27 and len(plan["packs"]) == 4
+    assert len(plan["joints"]) == len(plan["assembly"]["pairs"]) == 54
+    assert not plan["missing"] and not plan["assembly"]["unmarked"]
+    assert all(pair["label"] and len(pair["joints"]) == 1 for pair in plan["assembly"]["pairs"])
+    assert all(np.allclose(part.high - part.low, size) for part in pieces)
+    assert_layout(plan, cfg["bed"])

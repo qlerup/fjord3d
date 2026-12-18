@@ -419,3 +419,41 @@ def test_stl_precision_is_checked_on_both_sides_of_a_proposed_seam():
     assert not st._survives_rounding(triangle, [short, tall])
     triangle[0, 2, 2] += 0.001
     assert st._survives_rounding(triangle, [short, tall])
+
+
+@pytest.mark.parametrize("backend", ["memory", "staged", "dense"])
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_maximum_is_not_a_required_cut_spacing(tmp_path, monkeypatch, backend, axis):
+    # Dividing a 200 mm model into two pieces forces a seam on a 3 mm
+    # bridge. A third part lets both seams pass through the broad shoulders.
+    shoulder = M.cube((80, 40, 40))
+    bridge = M.cube((60, 3, 40)).translate((70, 18, 0))
+    model = shoulder + bridge + shoulder.translate((120, 0, 0))
+    model = model.rotate(((0, 0, 0), (0, 0, 90), (0, 90, 0))[axis])
+    size = [50] * 3
+    size[axis] = 100
+    cfg = options(size)
+    if backend != "memory":
+        if backend == "dense":
+            # Force the one-row planning pass to stay within the leaf
+            # budget while keeping every original triangle for printing.
+            model = model.refine(6)
+            monkeypatch.setattr(st, "MAX_LEAF", model.num_tri() - 1)
+        events = []
+        job = st.Staged(save(model, tmp_path), cfg, tmp_path, lambda n, _: events.append(n))
+        plan, pieces = sp.plan(None, cfg, staged=job)
+        assert events == sorted(events)
+        assert not plan["islands"]
+        if backend == "dense":
+            assert sum(p.solid.num_tri() for p in pieces) >= model.num_tri()
+    else:
+        plan, pieces = sp.plan(model, cfg)
+    assert len(pieces) == 3
+    assert len(plan["assembly"]["pairs"]) == 2
+    assert all(pair["label"] and pair["joints"] for pair in plan["assembly"]["pairs"])
+    assert not plan["missing"]
+    assert sum(p.solid.volume() for p in pieces) == pytest.approx(model.volume())
+    for part in pieces:
+        assert np.all(part.high - part.low >= 15 - sp.EPS)
+        assert np.all(part.high - part.low <= np.array(size) + sp.EPS)
+        assert part.build().status() == md.Error.NoError
