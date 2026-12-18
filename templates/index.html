@@ -1267,6 +1267,29 @@
 {% include 'slice-workspace.html' %}
 {% include 'printer-dialogs.html' %}
 
+<dialog id="nozzleEditor" class="lan-modal" aria-labelledby="nozzleEditorTitle">
+  <header>
+    <h2>{{ icon("spool") }} <span id="nozzleEditorTitle"></span></h2>
+    <button id="nozzleClose" type="button" class="icon-btn" aria-label="Luk">{{ icon("x") }}</button>
+  </header>
+  <form id="nozzleForm" class="lan-body">
+    <div class="nozzle-pair">
+      <label>Diameter<select id="nozzleDiameter" class="select" required autofocus></select></label>
+      <label>Flow<select id="nozzleFlow" class="select" required></select></label>
+    </div>
+    <div class="nozzle-pair nozzle-material">
+      <label>Farve<input id="nozzleColor" class="input" type="color"></label>
+      <label>Filament<select id="nozzleProfile" class="select" required data-i18n-ignore></select></label>
+    </div>
+    <small id="nozzleEmpty" role="status" hidden>Ingen kompatibel filamentprofil. Vælg en anden diameter.</small>
+  </form>
+  <footer>
+    <button type="button" id="nozzleRemove" class="btn">Fjern dyse</button>
+    <button type="button" id="nozzleCancel" class="btn">Annuller</button>
+    <button type="submit" form="nozzleForm" id="nozzleSave" class="btn primary">Gem</button>
+  </footer>
+</dialog>
+
 <dialog id="plateNameDialog" class="lan-modal" aria-labelledby="plateNameTitle">
   <header>
     <h2 id="plateNameTitle">{{ icon("layers") }} Navngiv plade</h2>
@@ -1441,7 +1464,6 @@
           <div class="slice-studio-card-title">{{ icon("layers") }} Filamenter
             <button type="button" id="editFilaments" class="btn small">Bibliotek</button>
           </div>
-          <div id="primarySlotLabel" class="hidden"></div>
           <div class="material-primary" id="primaryMaterial">
             <label id="plateFirstColor" title="Farve til filament 1">
               <span class="sr-only">Farve til filament 1</span><input type="color" value="#ff6832">

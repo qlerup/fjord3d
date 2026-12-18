@@ -127,7 +127,21 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 .slice-nozzle-grid:has(>.slice-nozzle-col.hidden) .slice-nozzle-col:first-child {grid-column:1/-1; grid-template-columns:repeat(2,minmax(0,1fr))}
 .slice-nozzle-col-title {grid-column:1/-1}
 #nozzleRack {font-size:12px; color:var(--quiet)}
-#primarySlotLabel {font-size:13px; font-weight:650}
+#nozzleRack.modal-edit + .slice-nozzle-grid,
+#nozzleRack.modal-edit ~ .hint:last-child,
+.modal-edit #primaryMaterial, .modal-edit #plateAdd,
+.modal-edit #plateRows fieldset:not(:has(.object-choice)),
+.modal-edit #plateRows fieldset > :not(legend,.object-choice) {display:none!important}
+#nozzleEditor .nozzle-pair {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px}
+#nozzleEditor .nozzle-material {grid-template-columns:58px minmax(0,1fr)}
+#nozzleEditor label {display:grid; min-width:0; gap:5px; font-size:13px; font-weight:600}
+#nozzleColor {cursor:pointer; padding:3px; height:40px}
+#nozzleRemove {margin-right:auto; color:var(--danger)}
+#nozzleEmpty {color:var(--danger)}
+@media(max-width:400px) {
+  #nozzleEditor footer {padding:12px; gap:6px}
+  #nozzleEditor footer button {padding:9px; font-size:13px}
+}
 .h3c-slots {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px}
 .h3c-slots button {
   display:flex; align-items:center; justify-content:space-between; gap:3px; flex-wrap:wrap;
