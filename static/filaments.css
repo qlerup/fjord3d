@@ -27,7 +27,7 @@
 .material-head h2 {margin:0; font-size:19px; line-height:1.2; letter-spacing:-.03em}
 .material-head>div .ui-icon {color:var(--accent); width:23px; height:23px}
 .material-layout {display:grid; grid-template-columns:minmax(245px,33%) minmax(0,1fr); min-height:0}
-.material-list {display:grid; gap:11px; grid-template-rows:auto auto auto minmax(0,1fr) auto; background:#f7f8fa;
+.material-list {display:grid; gap:11px; grid-template-rows:repeat(4,auto) minmax(0,1fr) auto; background:#f7f8fa;
   min-height:0; min-width:0; border-right:1px solid var(--border); padding:18px 15px}
 #materialScope {display:flex; gap:2px; border-radius:9px; background:#e9ecf0; padding:3px}
 #materialScope button {flex:1 0 auto; padding:6px; border:0; background:none; color:var(--quiet); font-size:13px;
@@ -79,17 +79,20 @@
 #materialStatus.error {background:#fff0eb; color:#9d2b14}
 .material-actions {grid-row:3; border-top:1px solid var(--border); padding:15px 20px; justify-content:flex-end}
 #materialDelete {margin-right:auto; border:0; color:var(--danger)}
+@media(max-width:720px), (max-height:520px) {
+  #materialMachine {grid-column:1/-1}
+}
 @media(max-width:720px) {
   #filamentDialog {width:100vw; height:100dvh; border-radius:0}
   .material-head {padding:9px 14px}
   .material-layout {grid-template-columns:1fr; grid-template-rows:auto minmax(0,1fr)}
-  .material-list {grid-template-columns:1.1fr 1fr; grid-template-rows:auto auto auto; padding:10px 12px; gap:7px;
+  .material-list {grid-template-columns:1.1fr 1fr; grid-template-rows:repeat(4,auto); padding:10px 12px; gap:7px;
     border-bottom:1px solid var(--border); border-right:none}
-  #materialRows {display:flex; grid-area:3/1/4/-1; gap:6px; min-height:45px}
+  #materialRows {display:flex; grid-area:4/1/5/-1; gap:6px; min-height:45px}
   .material-row {flex:none; padding:6px 8px; background:white; width:auto; max-width:76vw; gap:7px}
   #materialRows .hint {margin:0}
   #materialScope button {font-size:12px; padding:4px 2px}
-  .material-import {padding:0; border:0; grid-area:2/2}
+  .material-import {padding:0; border:0; grid-area:3/2}
   .material-import .btn {min-height:34px; padding:4px; font-size:12px; gap:5px}
   .material-import p {display:none}
   #materialEditor {padding:15px 14px}
@@ -103,9 +106,9 @@
 @media(max-height:520px) {
   #filamentDialog {height:100dvh; width:100vw; border-radius:0}
   .material-layout {display:block; overflow:auto}
-  .material-list {display:grid; grid-template-columns:1fr 1fr; grid-template-rows:auto auto auto; padding:8px}
-  #materialRows {grid-area:3/1/4/-1; display:flex; min-height:60px}
-  .material-import {grid-area:2/2; padding:0; border:0}
+  .material-list {display:grid; grid-template-columns:1fr 1fr; grid-template-rows:repeat(4,auto); padding:8px}
+  #materialRows {grid-area:4/1/5/-1; display:flex; min-height:60px}
+  .material-import {grid-area:3/2; padding:0; border:0}
   .material-import p {display:none}
   .material-row {width:auto; flex:none}
   .material-edit {display:block}

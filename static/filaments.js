@@ -44,7 +44,8 @@
   const swatch = color => /^#[0-9a-f]{6}$/i.test(color) ? color : "#969fae";
   const $ = id => document.getElementById(id);
   const open = $("filamentDialog");
-  const machine = $("materialMachine"), list = $("materialRows"), search = $("materialSearch");
+  const model = $("materialMachine"), nozzle = $("materialNozzle");
+  const list = $("materialRows"), search = $("materialSearch");
   const fields = $("materialFields"), filter = $("materialFilter"), editor = $("materialEditor");
   const nameInput = $("materialRename"), variant = $("materialVariant"), status = $("materialStatus");
   const use = $("materialUse"), save = $("materialSave"), remove = $("materialDelete");
@@ -92,8 +93,21 @@
         [...list.querySelectorAll(".material-folder")].find(b => b.dataset.family === previous);
       target?.focus();
     }
+    function matches(machine) {
+      return (!model.value || machine.model===model.value) &&
+        (!nozzle.value || machine.diameter===nozzle.value);
+    }
+    function updateNozzles(preferred) {
+      const sizes = new Set(Object.values(catalog.machines)
+        .filter(m=>!model.value || m.model===model.value).map(m=>m.diameter));
+      nozzle.replaceChildren(new Option(tr("Alle dyser"),""),
+        ...[...sizes].sort((a,b)=>a-b).map(d=>new Option(d+" mm",d)));
+      nozzle.value = sizes.has(preferred) ? preferred : "";
+    }
     function renderList() {
-      const names = machine.value ? catalog.machines[machine.value].filaments : catalog.filament_profiles;
+      const filtered = model.value || nozzle.value;
+      const names = filtered ? [...new Set(Object.values(catalog.machines)
+        .filter(matches).flatMap(m=>m.filaments))] : catalog.filament_profiles;
       const query = search.value.toLowerCase().trim();
       const own = names.filter(n => profiles.has(n));
       const stock = names.filter(n => !profiles.has(n));
@@ -148,10 +162,10 @@
         fragment.append(row);
       }
       if (!fragment.childNodes.length) {
-        if (scope === "personal" && machine.value && profiles.size && !own.length) {
+        if (scope === "personal" && filtered && profiles.size && !own.length) {
           const all = node("button","material-row material-back",tr("Alle printere og dyser"));
           all.type = "button";
-          all.onclick = () => { machine.value=""; machine.onchange(); };
+          all.onclick = () => { model.value=""; nozzle.value=""; model.onchange(); };
           fragment.append(node("p","hint",tr("Ingen egne profiler til denne dyse.")), all);
         } else {
           fragment.append(node("p","hint",tr(query ? "Ingen match." : "Vælg en standardprofil og gem en kopi, eller importér dine profiler fra Bambu Studio.")));
@@ -311,10 +325,12 @@
         if (current===token) message(e.message,true);
       }
     }
-    function display(machineName, newScope) {
-      machine.replaceChildren(new Option("Alle printere og dyser",""),
-        ...Object.keys(catalog.machines).sort().map(key=>new Option(key,key)));
-      machine.value=machineName;
+    function display(modelName, diameter, newScope) {
+      const models = new Set(Object.values(catalog.machines).map(m=>m.model));
+      model.replaceChildren(new Option(tr("Alle printere"),""),
+        ...[...models].sort(sort).map(name=>new Option(name,name)));
+      model.value = models.has(modelName) ? modelName : "";
+      updateNozzles(diameter);
       scope=newScope;
       folder="";
       search.value="";
@@ -339,7 +355,9 @@
         await refresh();
         if (!open.open) return;
         const current = selected();
-        const initial = display(inSlice ? current.machine : "", (inSlice ? profiles.has(current.name) : profiles.size) ? "personal" : "stock");
+        const machine = inSlice && catalog.machines[current.machine];
+        const initial = display(machine?.model, machine?.diameter,
+          (inSlice ? profiles.has(current.name) : profiles.size) ? "personal" : "stock");
         const first = inSlice && current.name ? current.name : initial;
         if (first) await loadEntry(first);
         else message("Der er ingen tilgængelige profiler.");
@@ -358,9 +376,9 @@
         await refresh();
         if (inSlice) choose(!deleting && result.profile.printers.includes(selected().machine)
           ? result.profile.name : selected().name);
-        const key = machine.value;
-        const compatible = key && (deleting || result.profile.printers.includes(key));
-        display(compatible ? key : "","personal");
+        const compatible = deleting || result.profile.printers.some(key =>
+          catalog.machines[key] && matches(catalog.machines[key]));
+        display(compatible ? model.value : "", compatible ? nozzle.value : "", "personal");
         if (deleting) {
           entry=null;
           editor.hidden=true;
@@ -403,7 +421,7 @@
         const result=await post({action:"import",profiles:batch,replace});
         await refresh();
         if (inSlice) choose(selected().name);
-        display("","personal");
+        display("","","personal");
         await loadEntry(batch[0].name,"Import gennemført · "+text+(result.updated?" · "+result.updated+" opdateret":"")+
           (result.conflicts?" · "+result.conflicts+" sprunget over":""));
       } catch (e) {message(e.message,true);}
@@ -421,11 +439,25 @@
     open.onkeydown=e=>e.stopPropagation();
     nameInput.oninput=actions;
     search.oninput=()=>{ renderList(); list.scrollTo(0,0); };
-    machine.onchange=()=>{
+    function filterChanged() {
       folder="";
       const first = renderList();
-      if (first && !pending && !dirty()) loadEntry(first);
+      list.scrollTo(0,0);
+      if (pending || dirty()) return;
+      if (first) loadEntry(first);
+      else {
+        token++;
+        entry=null;
+        editor.hidden=true;
+        message();
+        actions();
+      }
+    }
+    model.onchange=()=>{
+      updateNozzles(nozzle.value);
+      filterChanged();
     };
+    nozzle.onchange=filterChanged;
     variant.onchange=renderFields;
     filter.oninput=renderFields;
     document.querySelectorAll("[data-material-scope]").forEach(b=>b.onclick=()=>{
