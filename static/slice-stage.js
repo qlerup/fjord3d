@@ -47,6 +47,76 @@ window.createSliceStage = function ({
     }
     return record.bounds.clone().translate(record.group.position);
   }
+  // Use the same plate-local limits for the warning and the visible surface.
+  // Evaluating per fragment also marks a plane crossing one large triangle.
+  const bufferMm = 5, epsilon = .001;
+  const warning = document.getElementById("volumeWarning");
+  const marked = new WeakSet();
+  function markMaterial(material, limits) {
+    if (marked.has(material)) return;
+    marked.add(material);
+    const compile = material.onBeforeCompile, key = material.customProgramCacheKey();
+    material.customProgramCacheKey = () => key+"-volume-v1";
+    material.onBeforeCompile = function(shader,renderer) {
+      compile.call(this,shader,renderer);
+      shader.uniforms.plateOrigin = {value:limits.origin};
+      shader.uniforms.plateLimit = {value:limits.limit};
+      shader.vertexShader = "varying vec3 platePoint;\nuniform vec3 plateOrigin;\n"+shader.vertexShader.replace(
+        "#include <project_vertex>", `#include <project_vertex>
+          platePoint = (modelMatrix * vec4(transformed,1.)).xyz - plateOrigin;`);
+      shader.fragmentShader = "varying vec3 platePoint;\nuniform vec3 plateLimit;\n"+shader.fragmentShader.replace(
+        "#include <colorspace_fragment>", `#include <colorspace_fragment>
+          vec3 clearance = plateLimit - vec3(abs(platePoint.xy),platePoint.z);
+          float gap = min(clearance.x,min(clearance.y,clearance.z));
+          bool outside = gap < -${epsilon} || platePoint.z < -${epsilon};
+          if (outside || gap < ${bufferMm.toFixed(1)} - ${epsilon}) {
+            float stripe = step(.5,fract((gl_FragCoord.x+gl_FragCoord.y)/12.));
+            vec3 tint = outside ? vec3(1.,.08,.14) : vec3(1.,.62,.02);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb,tint,.72+.26*stripe);
+          }`);
+    };
+    material.needsUpdate = true;
+  }
+  let lastWarning = "";
+  function checkVolume(active) {
+    let edge=false, top=false, below=false, outside=false;
+    for (const record of models.values()) {
+      if (!record.mesh) continue;
+      const {mat,mesh,plate} = record;
+      const height = plate===active ? p.bedHeightMm : plate.setup?.bed?.height_mm;
+      const box = bounds(record).translate(V().sub(mat.origin));
+      const sideGap = Math.min(mat.width/2-Math.max(-box.min.x,box.max.x),
+        mat.depth/2-Math.max(-box.min.y,box.max.y));
+      const topGap = height>0 ? height-box.max.z : Infinity;
+      const low = box.min.z < -epsilon;
+      const near = low || Math.min(sideGap,topGap) < bufferMm-epsilon;
+      if (near || record.limits) {
+        const limits = record.limits ||= {origin:V(),limit:V()};
+        limits.origin.copy(mat.origin);
+        limits.limit.set(mat.width/2,mat.depth/2,height>0 ? height : 1e9);
+        if (near) mesh.traverse(child=>{
+          if (child.isMesh && child.material.isMeshStandardMaterial) markMaterial(child.material,limits);
+        });
+      }
+      if (!near || plate!==active) continue;
+      top ||= topGap < bufferMm-epsilon;
+      edge ||= sideGap < bufferMm-epsilon;
+      below ||= low;
+      outside ||= low || Math.min(sideGap,topGap) < -epsilon;
+    }
+    const key = [edge,top,below,outside,p.bedHeightMm].join(",");
+    if (key===lastWarning) return;
+    lastWarning=key;
+    warning.hidden = !(edge || top || below);
+    warning.classList.toggle("outside",outside);
+    document.getElementById("volumeTitle").textContent = outside ?
+      "Uden for byggevolumenet" : "Mindre end 5 mm til grænsen";
+    const line = document.getElementById("volumeHeight");
+    line.hidden = !top;
+    if (top) line.querySelector("b").textContent = round(p.bedHeightMm-bufferMm);
+    document.getElementById("volumeEdge").hidden = !edge;
+    document.getElementById("volumeBelow").hidden = !below;
+  }
   function place(record, geometry, rotation) {
     if (!record?.mesh) return;
     const {group,mesh} = record, g = geometry, r = rotation;
@@ -462,6 +532,7 @@ window.createSliceStage = function ({
     if (!live || !canvas.clientWidth) return;
     const {tool,active} = project(), w = canvas.clientWidth, h = canvas.clientHeight;
     camera.updateMatrixWorld();
+    checkVolume(active);
     // Resolve visibility at draw time so late model/bed loads follow the current tool too.
     const isolate = ["cut","split","paint"].includes(tool);
     p.bedMesh.visible = !isolate && !p.plateGroup;
@@ -664,6 +735,7 @@ window.createSliceStage = function ({
   toolResize?.observe(toolbar);
   function destroy() {
     live = false;
+    warning.hidden = true;
     toolResize?.disconnect();
     listeners.abort();
     svg.replaceChildren();

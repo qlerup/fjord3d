@@ -2256,7 +2256,7 @@
     { key: "bambu-p3c", name: "P3C (256×256)", width_mm: 256, depth_mm: 256 },
     { key: "bambu-x2d", name: "X2D (256×256)", width_mm: 256, depth_mm: 256 },
     { key: "bambu-h2c", name: "Bambu Lab H2C (330×320)", width_mm: 330, depth_mm: 320 },
-    { key: "bambu-h3c", name: "Bambu Lab H3C (330×320)", width_mm: 330, depth_mm: 320 },
+    { key: "bambu-h3c", name: "Bambu Lab H3C (330×320)", width_mm: 330, depth_mm: 320, height_mm: 325 },
     { key: "bambu-h2d", name: "H2D / H2D Laser (350×320)", width_mm: 350, depth_mm: 320 },
     { key: "bambu-h2d-pro", name: "H2D Pro (350×320)", width_mm: 350, depth_mm: 320 },
     { key: "bambu-a1-mini", name: "A1 mini (180×180)", width_mm: 180, depth_mm: 180 },
@@ -7026,10 +7026,9 @@
       ? state.sliceProfiles.printer_beds
       : {};
     const fromDetected = pickSliceBedByProfileName(detectedBeds, selected);
-    if (fromMapped) return {...fromMapped,height_mm:fromDetected?.height_mm || fromMapped.height_mm};
-    if (fromDetected) return fromDetected;
-
-    return bedMapPresetByKey(guessBedMapModelKeyFromPrinterName(selected)) || parsedDefault;
+    const preset = bedMapPresetByKey(guessBedMapModelKeyFromPrinterName(selected));
+    return {...(fromMapped || fromDetected || preset || parsedDefault),
+      height_mm:fromDetected?.height_mm || fromMapped?.height_mm || preset?.height_mm};
   }
 
   function pickSliceBedMapEntryByProfileName(rawMap, profileName = "") {
@@ -10476,7 +10475,7 @@
     }
   }
 
-  function updateSlicePreviewBedSize(widthMm, depthMm) {
+  function updateSlicePreviewBedSize(widthMm, depthMm, heightMm) {
     const preview = state.slicePreview;
     if (!preview || !preview.THREE || !preview.bedMesh) return;
 
@@ -10486,6 +10485,7 @@
 
     preview.bedWidthMm = width;
     preview.bedDepthMm = depth;
+    preview.bedHeightMm = heightMm;
     preview.halfBase = Math.max(width, depth) * 0.66;
 
     if (preview.bedMesh.geometry && typeof preview.bedMesh.geometry.dispose === "function") {
@@ -10694,7 +10694,7 @@
       const d = clampSliceBedSizeMm(bed.depth_mm, DEFAULT_SLICE_BED_SIZE_MM.depth_mm);
       if (String(els.sliceBedDepthInput.value || "") !== String(d)) els.sliceBedDepthInput.value = String(d);
     }
-    updateSlicePreviewBedSize(bed.width_mm, bed.depth_mm);
+    updateSlicePreviewBedSize(bed.width_mm, bed.depth_mm, bed.height_mm);
     refreshSlicePreviewPlateFromSelection().catch(() => {});
   }
 

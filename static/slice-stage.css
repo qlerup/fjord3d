@@ -301,3 +301,18 @@
   border-radius:8px; border:0; min-height:42px; cursor:pointer}
 #meshRepairDialog #meshRepairYes {background:var(--orange); color:#1e1109}
 #meshRepairDialog [hidden] {display:none!important}
+
+#volumeWarning {
+  position:absolute; bottom:14px; right:18px; z-index:3; pointer-events:none;
+  display:flex; gap:9px; align-items:flex-start; max-width:calc(100% - 36px);
+  background:#251e14f5; color:#fff1d2; border:1px solid #e8a241; border-radius:11px;
+  padding:10px 14px; font-size:12px; line-height:1.45; box-shadow:0 4px 16px #0003;
+}
+#volumeWarning strong,#volumeWarning svg {color:#ffc15c; font-size:13px; flex:none}
+#volumeWarning.outside {background:#30191df5; border-color:#ff636e; color:#ffe3e4}
+#volumeWarning.outside :is(strong,svg) {color:#ff979d}
+#volumeWarning:not([hidden]) ~ .slice-result-box {bottom:112px; max-height:calc(100% - 120px)}
+@container (width < 700px) {
+  #volumeWarning {bottom:48px; right:7px; padding:6px 9px; gap:6px; font-size:11px; max-width:calc(100% - 14px)}
+  #volumeWarning strong {font-size:12px}
+}

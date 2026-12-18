@@ -1635,6 +1635,17 @@
               <span>Indlæser model…</span>
             </div>
 
+            <div id="volumeWarning" role="status" hidden>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3 2 21h20L12 3Z M12 9v5 M12 17v.2"/>
+              </svg>
+              <div>
+                <strong id="volumeTitle"></strong>
+                <div id="volumeHeight"><span>Anbefalet højde</span> ≤ <b></b> mm</div>
+                <div id="volumeEdge">Hold 5 mm afstand til pladens kant</div>
+                <div id="volumeBelow">En del af modellen ligger under pladen</div>
+              </div>
+            </div>
             <div id="sliceResultBox" class="slice-result-box hidden" aria-live="polite">
               <button type="button" id="resultFold" aria-expanded="true" aria-controls="sliceResultBox" title="Vis eller skjul resultat">{{ icon("layers") }} Printfil</button>
               <div id="sliceResultTitle" class="slice-result-title">Total estimation</div>
