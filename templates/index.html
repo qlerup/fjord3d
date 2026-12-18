@@ -1364,6 +1364,7 @@
         </div>
         <div class="slice-studio-card">
           <div class="slice-studio-card-title">{{ icon("spool") }} Dyser</div>
+          <div id="nozzleRack" class="plate-controls hidden"></div>
           <div class="slice-nozzle-grid">
             <div class="slice-nozzle-col">
               <div class="slice-nozzle-col-title">Venstre dyse</div>
@@ -1422,15 +1423,16 @@
               <label for="h3cPrimaryNozzle">Primær</label>
               <select id="h3cPrimaryNozzle" class="select"></select>
             </div>
-            <div id="h3cMaterial"></div>
             <button type="button" class="btn small" id="openNozzleRegions" hidden>Redigér dysevalg i Proces</button>
-            <div id="h3cFeatures"></div>
-            <label class="h3c-support"><input type="checkbox" id="h3cSupportEnabled"> Aktivér support</label>
-            <p class="hint" id="h3cSupportNotice" hidden>Support er slået fra. Valget af støttedyser bruges først, når du aktiverer support.</p>
-            <p class="hint">Top og bund omfatter også massivt fyld. Kontaktlag følger support, indtil du vælger en anden dyse.</p>
+            <details id="h3cAdvanced">
+              <summary>Fordel dyser på printområder</summary>
+              <div id="h3cFeatures"></div>
+              <label class="h3c-support"><input type="checkbox" id="h3cSupportEnabled"> Aktivér support</label>
+              <p class="hint" id="h3cSupportNotice" hidden>Support er slået fra. Valget af støttedyser bruges først, når du aktiverer support.</p>
+              <p class="hint">Top og bund omfatter også massivt fyld. Kontaktlag følger support, indtil du vælger en anden dyse.</p>
+            </details>
             <p id="h3cMessage" class="hint" role="status" hidden></p>
           </div>
-          <div id="nozzleRack" class="plate-controls hidden"></div>
           <div id="nozzleFlowNote" class="hint hidden" role="status">Flowtypen følger den valgte filamentprofil.</div>
           <div class="hint">Profilerne følger den valgte diameter.</div>
         </div>
@@ -1439,6 +1441,7 @@
           <div class="slice-studio-card-title">{{ icon("layers") }} Filamenter
             <button type="button" id="editFilaments" class="btn small">Bibliotek</button>
           </div>
+          <div id="primarySlotLabel" class="hidden"></div>
           <div class="material-primary" id="primaryMaterial">
             <label id="plateFirstColor" title="Farve til filament 1">
               <span class="sr-only">Farve til filament 1</span><input type="color" value="#ff6832">

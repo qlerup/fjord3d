@@ -5852,7 +5852,7 @@
       redo() {if (paintForward.length) replacePaint(paintForward.pop(),paintForward);}
     });
     plateEl("plateFirstColor").oninput = () => {
-      if (h3cEnabled()) renderPlate(); else redrawPaint();
+      if (isH3C()) renderPlate(); else redrawPaint();
       printers?.spools.targets();
     };
   }
@@ -6044,6 +6044,7 @@
     }
     plateEl("plateControls").classList.toggle("hidden", !active);
     plateEl("nozzleRack").classList.add("hidden");
+    plateEl("primarySlotLabel").classList.add("hidden");
     renderH3CRoles({},null);
     if (!active) return;
     const sizes = Object.keys(printerVariants()).sort();
@@ -6404,14 +6405,11 @@
   function renderH3CRoles(variants,plan) {
     const active = Boolean(plan);
     plateEl("h3cRoles").classList.toggle("hidden",!active);
-    const primary = plateEl("primaryMaterial");
-    if (active && primary.parentElement !== plateEl("h3cMaterial")) plateEl("h3cMaterial").append(primary);
-    else if (!active && primary.parentElement === plateEl("h3cMaterial")) plateEl("filamentWarnings").before(primary);
     if (!active) return;
     const rows = [primaryRow(),...plateExtras];
     const nozzle = plateEl("h3cPrimaryNozzle");
-    nozzle.replaceChildren(...rows.map((row,i)=>new Option("Dyse "+row.slot+" · F"+(i+1)+" · "+row.diameter+" mm",row.slot)));
-    nozzle.disabled = rows.length===1;
+    nozzle.replaceChildren(...rows.map((row,i)=>new Option("Dyse "+row.slot+" · "+row.diameter+" mm",row.slot)));
+    nozzle.closest(".h3c-primary").classList.toggle("hidden",rows.length===1);
     nozzle.onchange = () => selectH3CPrimary(Number(nozzle.value));
     const box = plateEl("h3cFeatures");
     box.replaceChildren();
@@ -6500,6 +6498,42 @@
       (roles.support_filament===1 && roles.support_interface_filament===1);
   }
 
+  function renderH3CRack(rack, max) {
+    const rows = plateFilaments();
+    const grid = document.createElement("div");
+    grid.className = "h3c-slots";
+    rack.append("Aktive dyser "+rows.length+" / "+max, grid);
+    for (let slot=1; slot<=max; slot++) {
+      const row = rows.find(item=>item.slot===slot);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.slot = slot;
+      const name = document.createElement("span");
+      name.textContent = "Dyse "+slot;
+      const value = document.createElement("strong");
+      if (row) {
+        const dot = document.createElement("span");
+        dot.className = "material-dot";
+        dot.style.backgroundColor = row.color;
+        name.prepend(dot);
+        button.title = row.profile;
+        value.textContent = row.diameter+" mm";
+      } else {
+        value.textContent = "+";
+        button.setAttribute("aria-label","Tilføj dyse "+slot);
+      }
+      button.append(name,value);
+      button.onclick = () => {
+        if (!row) addPlateFilament(primaryRow().diameter,slot);
+        const control = slot===primarySlot ? els.sliceNozzleLeftDiameterSelect :
+          plateEl("plateRows").querySelector('[data-slot="'+slot+'"]');
+        control?.focus({preventScroll:true});
+        control?.closest(".slice-nozzle-col, fieldset")?.scrollIntoView({block:"nearest"});
+      };
+      grid.append(button);
+    }
+  }
+
   function renderPlate() {
     const active = state.sliceProfiles.machines[els.slicePrinterSelect.value];
     if (!active) return;
@@ -6552,10 +6586,14 @@
     const regional = nozzleRegions?.active();
     rack.replaceChildren();
     rack.classList.toggle("hidden", !interchangeable);
+    const slotLabel = plateEl("primarySlotLabel");
+    slotLabel.classList.toggle("hidden",!h3c || regional);
+    slotLabel.textContent = "Filament 1 · Dyse "+primarySlot;
     if (interchangeable) {
-      // A connected printer's physical slots are chosen in the match dialog.
-      els.sliceNozzleLeftDiameterSelect.closest(".slice-nozzle-col").querySelector(".slice-nozzle-col-title").textContent =
-        regional ? "Primær · F1" : "Dyse "+primarySlot+" · F1";
+      const title = els.sliceNozzleLeftDiameterSelect.closest(".slice-nozzle-col").querySelector(".slice-nozzle-col-title");
+      title.textContent = regional ? "Primær · F1" : "Dyse "+primarySlot+(h3c ? " · Primær" : " · F1");
+    }
+    if (interchangeable && !h3c) {
       const grid = document.createElement("div");
       grid.className = "slice-nozzle-grid";
       rack.append("Aktive dyser " + (plateExtras.length+1) + " / " + max, grid);
@@ -6565,8 +6603,7 @@
         if (row && !sizes.includes(row.diameter)) row.diameter = active.diameter;
         const options = sizes.map(d => [d, d+" mm"]);
         if (i>=plateExtras.length-1) options.unshift(["", "Ikke aktiv"]);
-        const slot = h3c ? row?.slot || Array.from({length:max},(_,j)=>j+1)
-          .filter(n=>n!==primarySlot && !plateExtras.some(r=>r.slot===n))[i-plateExtras.length] : i+2;
+        const slot = i+2;
         const control = select(grid, "Dyse "+slot+" · F"+(i+2), options, row?.diameter || "", value => {
           if (!value) {
             removePlateFilament(i);
@@ -6591,12 +6628,13 @@
       color.type = "color";
       color.value = row.color;
       color.oninput = () => { pinH3CRow(row); row.color = color.value; redrawPaint(); };
-      color.onchange = () => { if (h3cPlan) renderPlate(); else printers?.spools.targets(); };
+      color.onchange = () => { if (h3c) renderPlate(); else printers?.spools.targets(); };
       if (!active.mixed || !variants[row.diameter]) row.diameter = active.diameter;
       if (dual && !i) els.sliceNozzleRightDiameterSelect.value = row.diameter;
-      if (active.mixed && ((!dual && !interchangeable) || (dual && i>0) || (regional && !linked))) {
-        select(box, "Dyse", Object.keys(variants).sort().map(d => [d, d + " mm"]), row.diameter,
+      if (active.mixed && ((h3c && !regional) || (!dual && !interchangeable) || (dual && i>0) || (regional && !linked))) {
+        const size = select(box, h3c ? "Diameter" : "Dyse", Object.keys(variants).sort().map(d => [d, d + " mm"]), row.diameter,
           value => { pinH3CRow(row); row.diameter = value; renderPlate(); });
+        if (h3c) size.dataset.slot = row.slot;
       }
       const target = variants[row.diameter];
       const names = target.filaments.filter(name => !dual || printers?.spools.linked() || ((target.filament_sides?.[name] ?? 3) & 2));
@@ -6635,7 +6673,7 @@
       const material = select(box, "Filament", [], row.profile, value => {
         pinH3CRow(row);
         updateMaterial(value);
-        if (h3cPlan) renderPlate();
+        if (h3c) renderPlate();
       });
       groupFilaments(material, names);
       material.value = row.profile;
@@ -6657,6 +6695,7 @@
     materialWarnings();
     const roles = plateEl("plateRoles");
     roles.replaceChildren();
+    if (h3c && !regional) renderH3CRack(rack,max);
     renderH3CRoles(variants,h3cPlan);
     syncSliceProcessSettingsTabUi();
     renderAmsSlots(nozzleRegions?.sync());
@@ -6709,13 +6748,14 @@
     if (!plateExtras.length) els.sliceNozzleRightDiameterSelect.value = els.sliceNozzleLeftDiameterSelect.value;
     renderPlate();
   }
-  function addPlateFilament(size) {
+  function addPlateFilament(size,slot) {
     const diameter = typeof size==="string" ? size : els.sliceNozzleRightDiameterSelect.value || els.sliceNozzleLeftDiameterSelect.value;
     if (isH3C()) {
       const primary = primaryRow(), target = printerVariants()[diameter];
       const best = matchH3C(primary,target,[]);
       const profile = best?.profile || h3cProfiles(target)[0];
-      makeH3CRow(target,profile,h3cInfo(profile).color || primary.color,false);
+      const row = makeH3CRow(target,profile,h3cInfo(profile).color || primary.color,false);
+      if (row && slot) row.slot = slot;
       renderPlate();
       return;
     }
