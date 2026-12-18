@@ -1973,6 +1973,16 @@ def verify(url, login):
         page.set_default_timeout(25000)
         page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(
             (url + "/", "blob:" + url + "/")) else route.abort())
+        # Give an existing Studio profile a deterministic colour, independent of the installed bundle.
+        black_profile = "Bambu TPU 75A(2.85mm) @BBL H3C"
+
+        def studio_colour(route):
+            response = route.fetch()
+            payload = response.json()
+            payload["profiles"]["filament_info"][black_profile]["color"] = "#000000"
+            route.fulfill(response=response, json=payload)
+
+        page.route(url + "/api/slice/profiles", studio_colour)
         errors = []
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.on("console", lambda msg: errors.append(msg.text) if "Multiple instances of Three.js" in msg.text else None)
@@ -2096,6 +2106,17 @@ def verify(url, login):
         rack = page.locator("#nozzleRack button")
         expect(rack).to_have_count(9)
         expect(page.locator("#primaryMaterial")).to_be_hidden()
+        rack.nth(1).click()
+        page.select_option("#nozzleProfile", black_profile)
+        expect(page.locator("#nozzleColor")).to_have_value("#000000")
+        page.click("#nozzleSave")
+        expect(rack.nth(1).locator(".material-dot")).to_have_css("background-color", "rgb(0, 0, 0)")
+        rack.nth(1).click()
+        page.fill("#nozzleColor", "#123abc")
+        page.click("#nozzleSave")
+        rack.nth(1).click()
+        expect(page.locator("#nozzleColor")).to_have_value("#123abc")
+        page.click("#nozzleRemove")
         rack.nth(4).click()
         expect(page.locator("#nozzleRemove")).to_be_hidden()
         page.click("#nozzleCancel")

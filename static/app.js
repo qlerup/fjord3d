@@ -6060,6 +6060,11 @@
     return state.sliceProfiles?.private_filaments?.find(p => p.name === name);
   }
 
+  function filamentColor(name) {
+    const color = ownFilament(name)?.color || state.sliceProfiles?.filament_info?.[name]?.color;
+    return /^#[0-9a-f]{6}$/i.test(color) ? color : "";
+  }
+
   function groupFilaments(select, names) {
     const groups = [document.createElement("optgroup"), document.createElement("optgroup")];
     groups[0].label = "Mine filamenter";
@@ -6152,7 +6157,7 @@
   function syncPrimaryColor(reset = false) {
     const control = plateEl("plateFirstColor").querySelector("input");
     const name = els.sliceFilamentProfileSelect.value;
-    if (reset || control.dataset.name !== name) control.value = ownFilament(name)?.color || "#ff6832";
+    if (reset || control.dataset.name !== name) control.value = filamentColor(name) || "#ff6832";
     control.dataset.name = name;
     refreshFlowControls();
     materialWarnings();
@@ -6531,12 +6536,14 @@
       const names = h3cProfiles(variants[size.value]);
       groupFilaments(profile,names);
       profile.value = preferredFilament(names,previous);
+      // Keep the plate's manual or spool colour when reopening an existing slot.
+      if (!row || profile.value!==previous) color.value = filamentColor(profile.value) || color.value;
       updateFlows(previousFlow);
     }
     updateProfiles(initial.profile,initial.flow);
     size.onchange = () => updateProfiles(profile.value,flow.value);
     profile.onchange = () => {
-      color.value = ownFilament(profile.value)?.color || color.value;
+      color.value = filamentColor(profile.value) || color.value;
       updateFlows(flow.value);
     };
     function close() {
@@ -6747,7 +6754,7 @@
       function updateMaterial(value) {
         row.profile = value;
         delete row.source;
-        const chosen = ownFilament(value)?.color;
+        const chosen = filamentColor(value);
         if (chosen) row.color = color.value = chosen;
         updateFlow();
         refreshFlowControls();
