@@ -156,7 +156,7 @@ window.initPrinters = function ({file, open, materials, showSetup, pickModels, u
     const show = slicer && workspace && fileId;
     const host = show && compact.matches ? el("lanNotices") : el("sliceResultBox");
     if (resultActions.parentElement !== host) host.append(resultActions);
-    el("lanPlan").hidden = !show || compact.matches;
+    el("lanPlan").hidden = !show || compact.matches || el("resultLan").disabled;
   }
   compact.addEventListener("change", syncResultActions);
   function sync() {

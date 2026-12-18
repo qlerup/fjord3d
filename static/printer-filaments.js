@@ -118,7 +118,6 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
       printer=stock=null;
       list.replaceChildren();
       panel.hidden=el("spoolPrinterRow").hidden=true;
-      el("manualAmsPlan").hidden=false;
     }
     function finish(answer) {
       if (box.open) box.close();
@@ -143,7 +142,8 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
       if (!ready) return;
       const devs=devices().filter(p=>!p.unavailable);
       const model=mx.model();
-      picker.replaceChildren(new Option("Uden printer · kun profil",""),
+      const manualLabel="Uden printer · kun profil";
+      picker.replaceChildren(new Option(window.Fjord3DI18n?.translateText(manualLabel) || manualLabel,""),
         ...devs.map(p=>new Option(label(p),p.serial)));
       el("spoolPrinterRow").hidden=!devs.length;
       const preferred=devs.find(p=>p.serial===current());
@@ -156,7 +156,6 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
       picker.value=printer?.serial||"";
       modelPicker.disabled=!!printer;
       panel.hidden=!printer;
-      el("manualAmsPlan").hidden=!!printer;
       if (changed) {
         ++sequence;
         busy=false;
@@ -235,7 +234,7 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
     picker.onchange=()=>{
       const next=devices().find(p=>p.serial===picker.value);
       if (next) usePrinter(next);
-      else { manual=true;sync(); }
+      else { manual=true;warning="";sync(); }
     };
     async function read(review) {
       const request=++sequence, source=printer;
@@ -371,14 +370,17 @@ window.spoolName = s => s.external ? "Ekstern "+s.unit :
       await loaded();
       if (!active || box.open) return null;
       if (!ready) sync(true);
-      if (!printer) return warning || profiles.plate?.nozzle_regions ? null : {offline:true};
+      const plate=profiles.plate;
+      // The printer list may have changed since the region plan was built.
+      // Never send a live plan without its review, or match a profile-only plan.
+      if (plate?.profile_only) return printer ? null : {offline:true};
+      if (!printer) return warning || plate?.nozzle_regions ? null : {offline:true};
       const problem=warning;
       warning="";
       const response=await review(profiles,problem);
       if (!response || !active) return null;
       if (response.offline) return response;
       const {serial,revision,chosen}=response;
-      const plate=profiles.plate;
       profiles.filament_match={serial,revision,choices:chosen.map(({spool,tool})=>({key:spool.key,position:tool.position}))};
       const mapped=chosen.map(({spool,tool},i)=>({...rows[i],color:spool.color || rows[i].color,
         flow:tool.flow || rows[i].flow || "standard"}));

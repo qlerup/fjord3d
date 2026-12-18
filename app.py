@@ -6316,7 +6316,13 @@ def _prepare_plate(body, source, printer, process, filament, overrides, private=
                                        (filament_profiles.describe(p) for p in (private or {}).values()))
     plan = slice_materials.prepare(request_plate, printer, catalog, filament, process, overrides)
     if plan.get("nozzle_regions"):
-        if not isinstance(body.get("filament_match"), dict):
+        # A profile-only job uses Studio slots and has no physical spool
+        # assignment. Missing or invalid matches must never imply this mode.
+        if request_plate.get("profile_only") is True:
+            if "filament_match" in body:
+                raise ValueError("Vælg enten en manuel H3C-profil eller spoler fra den tilsluttede printer.")
+            plan["profile_only"] = True
+        elif not isinstance(body.get("filament_match"), dict):
             raise ValueError(slice_nozzles.NO_MATCH)
         if body.get("nozzle_left_diameter") and body["nozzle_left_diameter"] != plan["rows"][0]["diameter"]:
             raise ValueError("Den primære dyse skal passe til printerprofilen.")
@@ -8600,7 +8606,7 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
         )
 
         region_plan = payload.get("plate") or {}
-        if region_plan.get("nozzle_regions"):
+        if region_plan.get("nozzle_regions") and not region_plan.get("profile_only"):
             with app.app_context(), closing(get_conn()) as db:
                 printer_api.recheck_assignment(db, payload.get("assignment"), slice_nozzles.H3C)
         if fast_slice:
@@ -8647,6 +8653,8 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
         nozzle_report = None
         if region_plan.get("nozzle_regions"):
             nozzle_report = slice_nozzles.verify(output_path, region_plan, _check_slice_job)
+            if region_plan.get("profile_only"):
+                nozzle_report["profile_only"] = True
         if not fast_slice and not payload.get("plate"):
             slice_materials.verify_single(output_path, printer_profile, print_profile, filament_profile,
                                           [nozzle_left_flow, nozzle_right_flow],

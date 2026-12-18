@@ -138,6 +138,24 @@ def test_measured_heights_tower_and_switch(tmp_path, request_plate):
     assert report["tower_trips"] == 2 and report["travels"] == 2
 
 
+def test_unused_region_reports_missing_material_instead_of_wrong_hardware(tmp_path, request_plate):
+    plan = prepare(request_plate)
+    plan["profile_only"] = True
+    settings = {**plan["roles"], "multi_nozzle_diameter_mode": "1", "filament_nozzle_map": ["1", "2"]}
+    # Studio omits an assigned material and its nozzle if the part has no
+    # geometry for that area, for example sparse infill on a very thin plate.
+    path = tmp_path / "plate.3mf"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("Metadata/project_settings.config", json.dumps(settings))
+        archive.writestr("Metadata/slice_info.config", (
+            '<config><plate><object/><filament id="1" group_id="1" used_m="0.62"/>'
+            '<nozzle id="1" nozzle_diameter="0.2"/></plate></config>'
+        ))
+        archive.writestr("Metadata/plate_1.gcode", b"")
+    with pytest.raises(ValueError, match="Filament 2 blev ikke brugt"):
+        slice_materials.verify(path, plan, {"extruder_max_nozzle_count": ["9"]})
+
+
 @pytest.mark.parametrize(
     ("before", "after", "message"),
     [

@@ -794,6 +794,94 @@ def check_nozzle_regions(page):
     print("H3C live inventory, manual match, actual layers and physical print plan OK")
 
 
+def check_profile_nozzle_regions(page):
+    """Keep the saved H3C disconnected and slice with diameters it does not have."""
+    expect(page.locator("#spoolPrinter")).to_have_value("")
+    page.select_option("#sliceNozzleLeftDiameterSelect", "0.4")
+    page.select_option("#sliceFilamentProfileSelect", "Bambu PLA Basic @BBL H3C")
+    page.fill("#plateFirstColor input", "#128899")
+    page.click('[data-workspace="process"]')
+    page.click("#nozzleRegionsTab")
+    page.check("#nozzleRegionsEnabled")
+    primary = page.locator("#region-wall_filament")
+    sparse = page.locator("#region-sparse_infill_filament")
+    expect(primary.locator("option")).to_have_text(["0,2 mm", "0,4 mm", "0,6 mm", "0,8 mm"])
+    expect(page.locator("#regionRefresh")).to_be_hidden()
+    expect(page.locator("#regionStatus")).to_contain_text("slice uden printer")
+    slots = page.locator("#amsSlots select")
+    page.check("#regionSupport")
+    page.select_option("#region-support_filament", "0.8")
+    expect(slots).to_have_count(2)
+    page.uncheck("#regionSupport")
+    expect(slots).to_have_count(0)
+    sparse.select_option("0.6")
+    assert_fit(page, ["#nozzleRegions", "#regionSizes"])
+
+    # The connected printer only reports 0.2 and 0.8. Switching to it must
+    # block this plan without erasing the user's manual choices.
+    page.click('[data-workspace="setup"]')
+    page.select_option("#spoolPrinter", "AREATEST")
+    page.click('[data-workspace="process"]')
+    page.click("#nozzleRegionsTab")
+    expect(primary).to_be_enabled()
+    expect(primary).to_have_value("?")
+    expect(sparse).to_have_value("?")
+    page.click('[data-workspace="setup"]')
+    use_manual_profile(page)
+    lookups = []
+
+    def observe(request):
+        if request.url.endswith("/lan/filaments"):
+            lookups.append(request.url)
+
+    page.on("request", observe)
+    expect(page.locator("#manualAmsPlan")).to_be_visible()
+    expect(page.locator("#plateMode")).to_be_hidden()
+    page.click('[data-workspace="process"]')
+    page.click("#nozzleRegionsTab")
+    expect(primary).to_have_value("0.4")
+    expect(sparse).to_have_value("0.6")
+    expect(slots).to_have_count(2)
+    expect(page.locator("#route-sparse_infill_filament")).to_contain_text("F2 · Bambu PLA Basic")
+    with page.expect_response(lambda r:r.url.endswith("/slice")) as job:
+        page.click("#sliceModalStartBtn")
+    assert job.value.ok, job.value.text()
+    body = job.value.request.post_data_json
+    plate = body["plate"]
+    assert plate["profile_only"] is True and "filament_match" not in body
+    assert "x-fjord3d-lan" not in job.value.request.headers
+    assert plate["nozzle_slots"] == [1, 2]
+    assert [r["diameter"] for r in plate["rows"]] == ["0.4", "0.6"]
+    assert all(r["color"] == "#128899" and "source" not in r for r in plate["rows"])
+    assert plate["roles"]["sparse_infill_filament"] == 2 and plate["roles"]["support_filament"] == 1
+    expect(page.locator("#spoolMatch")).to_be_hidden()
+    expect(page.locator("#nozzleResult")).to_be_visible(timeout=60000)
+    expect(page.locator("#resultLan")).to_be_hidden()
+    expect(page.locator("#sliceResultDownloadLink")).to_be_visible()
+    page.click("#nozzleResult summary")
+    expect(page.locator("#nozzleReport")).to_contain_text("Vægge · F1")
+    expect(page.locator("#nozzleReport")).to_contain_text("Infill · F2")
+    page.remove_listener("request", observe)
+    assert not lookups
+
+    base = urljoin(page.url, "/").rstrip("/")
+    result = page.request.get(base+"/api/files/1/slice-result").json()["item"]
+    assert result["nozzle_report"]["profile_only"] is True
+    headers = {"Origin": base, "X-Fjord3D-LAN": "1"}
+    review = page.request.post(base+"/api/slice/lan/plan", data={"serial": "AREATEST", "file_id": result["id"]},
+                               headers=headers)
+    assert review.status == 400 and "ikke bekræftet" in review.json()["error"]
+    # A missing live match must never silently select profile mode.
+    for changes, text in [
+        ({"plate": {k: v for k, v in plate.items() if k != "profile_only"}}, "H3C"),
+        ({"filament_match": {}}, "enten en manuel H3C-profil"),
+        ({"plate": dict(plate, nozzle_slots=[1, 1])}, "unik dyse"),
+    ]:
+        response = page.request.post(job.value.url, data={**body, **changes}, headers=headers)
+        assert response.status == 400 and text in response.json()["error"], response.text()
+    print("H3C profile-only area routing, tool changes and offline print restrictions OK")
+
+
 def check_ring(page):
     """Render a real Studio annulus and check the image as well as the GPU data."""
     import io
@@ -2191,6 +2279,7 @@ def verify(url, login):
         check_painted_project(page)
         page.click("#sliceModalCloseBtn")
         check_nozzle_regions(page)
+        check_profile_nozzle_regions(page)
         page.click("#sliceModalCloseBtn")
         check_makerworld(page)
         violations = page.evaluate("window.policyViolations")

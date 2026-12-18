@@ -4967,13 +4967,37 @@
     showStatus(els.sliceModalStatus, project.warning || "Profil indlæst. Kontrollér indstillinger og farver før slicing.", project.warning ? "warning" : "ok");
   }
 
-  function amsPlan() {
-    const plate = currentPlate();
+  function renderAmsSlots(plan) {
+    // In profile mode an area can use a new diameter without adding an
+    // editable colour to the palette. Support can also add or remove rows.
+    const rows=plan?.profile_only ? plan.rows : plateFilaments();
+    plateEl("manualAmsPlan").hidden=rows.length<2 || !!printers?.spools.linked() || plateEl("useObjects").checked;
+    const slots=plateEl("amsSlots");
+    const previous=new Map(Array.from(slots.querySelectorAll("select"), s=>[s.id,s.value]));
+    slots.replaceChildren();
+    if (rows.length<2) return;
+    const trays=Array.from("ABCD").flatMap(letter=>[1,2,3,4].map(n=>letter+n));
+    const rack=hasDirectRack();
+    rows.forEach((row,i)=>{
+      const label=document.createElement("label");
+      const input=document.createElement("select");
+      input.className="select";
+      input.id="ams"+(rack ? row.slot-1 : i);
+      input.replaceChildren(new Option("Auto",""),...trays.map(t=>new Option(t,t)));
+      input.value=previous.get(input.id) || "";
+      label.append("F"+(i+1)+(plan?.profile_only ? " · "+row.diameter.replace(".",",")+" mm" : ""),input);
+      slots.append(label);
+    });
+  }
+
+  function amsPlan(plate=currentPlate()) {
     if (!plate || plate.rows.length===1) return;
-    const assignments = plate.rows.map((r,i) => ({
-      filament: r.number || i+1, tray: plateEl("ams"+(plate.nozzle_slots ? plate.nozzle_slots[i]-1 : (r.number || i+1)-1)).value,
-      profile:r.profile, color:r.color, diameter:r.diameter
-    }));
+    const assignments = plate.rows.map((r,i) => {
+      const filament = r.number || i+1;
+      const slot = plate.nozzle_slots?.[i] || filament;
+      const tray = plateEl("ams"+(slot-1))?.value || "";
+      return {filament,tray,profile:r.profile,color:r.color,diameter:r.diameter};
+    });
     const slots = assignments.map(a => a.tray).filter(Boolean);
     if (slots.length !== new Set(slots).size) throw new Error("Samme AMS-plads er valgt flere gange.");
     return { printer: els.slicePrinterSelect.value, assignments };
@@ -5663,7 +5687,7 @@
         const base=state.sliceProcessSettingsBase || {}, overrides=state.sliceProcessSettingsOverrides || {};
         const combo=sliceProcessCurrentValueByCanonicalKey("infill_combination",base,overrides);
         return {plate:workPlate, spools:printers?.spools, variants:printerVariants(), rows:plateFilaments(),
-          roles:h3cPlan?.roles, process:els.slicePrintProfileSelect.value, overrides:{...overrides},
+          roles:h3cPlan?.roles, flows:availableFlows, process:els.slicePrintProfileSelect.value, overrides:{...overrides},
           support:isSliceProcessSupportEnabled(base,overrides),
           supportKey:Object.keys(base).find(k=>canonicalSliceProcessKey(k)==="enable_support"),
           combine:["true","1","on"].includes(String(combo).toLowerCase()),
@@ -5673,7 +5697,6 @@
       primary:changeRegionPrimary,
       setSupport:(key,on)=>updateSliceProcessSettingOverride(key,on,"bool"),
       changed:()=>{invalidatePlacement();renderPlate();},
-      setup:()=>showWorkspace(printers?.spools.has("Bambu Lab H3C")?"setup":"printer",true),
       open:()=>{showWorkspace("process",true);setSliceProcessSettingsActiveTab("nozzles");}
     });
     modelJobs=window.initModelJobs({
@@ -6530,7 +6553,7 @@
     rack.replaceChildren();
     rack.classList.toggle("hidden", !interchangeable);
     if (interchangeable) {
-      // The final physical slots are chosen in the match dialog.
+      // A connected printer's physical slots are chosen in the match dialog.
       els.sliceNozzleLeftDiameterSelect.closest(".slice-nozzle-col").querySelector(".slice-nozzle-col-title").textContent =
         regional ? "Primær · F1" : "Dyse "+primarySlot+" · F1";
       const grid = document.createElement("div");
@@ -6571,9 +6594,9 @@
       color.onchange = () => { if (h3cPlan) renderPlate(); else printers?.spools.targets(); };
       if (!active.mixed || !variants[row.diameter]) row.diameter = active.diameter;
       if (dual && !i) els.sliceNozzleRightDiameterSelect.value = row.diameter;
-      if (active.mixed && ((!dual && !interchangeable) || (dual && i>0))) {
+      if (active.mixed && ((!dual && !interchangeable) || (dual && i>0) || (regional && !linked))) {
         select(box, "Dyse", Object.keys(variants).sort().map(d => [d, d + " mm"]), row.diameter,
-          value => { row.diameter = value; renderPlate(); });
+          value => { pinH3CRow(row); row.diameter = value; renderPlate(); });
       }
       const target = variants[row.diameter];
       const names = target.filaments.filter(name => !dual || printers?.spools.linked() || ((target.filament_sides?.[name] ?? 3) & 2));
@@ -6632,22 +6655,11 @@
     });
     refreshFlowControls();
     materialWarnings();
-    const slots = plateEl("amsSlots");
-    const previous = new Map(Array.from(slots.querySelectorAll("select"), s => [s.id,s.value]));
-    slots.replaceChildren();
-    if (multi) {
-      const trays = [["", "Auto"], ...Array.from("ABCD").flatMap(letter =>
-        [1,2,3,4].map(n => [letter+n, letter+n]))];
-      for (let i=0; i<=plateExtras.length; i++) {
-        const id = "ams"+(h3c ? (i ? plateExtras[i-1].slot : primarySlot)-1 : i);
-        select(slots, "F"+(i+1), trays, previous.get(id) ?? "", () => {}).id = id;
-      }
-    }
     const roles = plateEl("plateRoles");
     roles.replaceChildren();
     renderH3CRoles(variants,h3cPlan);
     syncSliceProcessSettingsTabUi();
-    nozzleRegions?.sync();
+    renderAmsSlots(nozzleRegions?.sync());
     printers?.spools.targets();
     if (!objects && multi && !painting() && !h3c) {
       const options = [active, ...plateExtras].map((r, i) => [i+1, "F" + (i+1) + " · " + r.diameter + " mm"]);
@@ -9712,9 +9724,10 @@
       ? state.sliceProcessSettingsOverrides
       : {};
     const activeTab = setSliceProcessSettingsActiveTab(state.sliceProcessSettingsActiveTab, false);
-    if (activeTab==="nozzles") {
-      nozzleRegions?.sync();
-      return;
+    if (activeTab==="nozzles" || (nozzleRegions?.active() && !printers?.spools.linked())) {
+      const plan=nozzleRegions?.sync();
+      if (plan?.profile_only) renderAmsSlots(plan);
+      if (activeTab==="nozzles") return;
     }
     const activeTabLabel = SLICE_PROCESS_TAB_LABELS[activeTab] || "Settings";
     const search = String((els.sliceProcessSettingsSearchInput && els.sliceProcessSettingsSearchInput.value) || "").trim().toLowerCase();
@@ -11018,7 +11031,9 @@
 
     plateEl("openLayers").dataset.file = item?.id || "";
     plateEl("openLayers").disabled = !item?.id;
-    plateEl("resultLan").disabled = !item?.id;
+    const profileOnly = !!item?.nozzle_report?.profile_only;
+    plateEl("resultLan").disabled = !item?.id || profileOnly;
+    plateEl("resultLan").classList.toggle("hidden",profileOnly);
     printers?.artifact(item?.id);
     const resultItem = item && typeof item === "object" ? item : null;
     const summary = resultItem && resultItem.summary && typeof resultItem.summary === "object"
@@ -18628,7 +18643,7 @@
           profiles = selectedSliceProfiles();
           profiles.plate = currentPlate();
           profiles.filament_color = plateEl("plateFirstColor").querySelector("input").value;
-          if (profiles.plate && !printers?.spools.linked()) amsPlan();
+          if (profiles.plate && !printers?.spools.linked()) amsPlan(profiles.plate);
           if (painting() && profiles.plate) {
             const row=profiles.plate.rows[0];
             profiles.filament_profile=row.profile;

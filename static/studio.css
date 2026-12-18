@@ -181,7 +181,7 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 #nozzleRegionsTab:not([hidden]) + [data-slice-process-tab="experimental"] {grid-column:2/-1}
 #process-workspace:has(#nozzleRegions:not([hidden])) :is(.slice-process-settings-head,#sliceProcessSettingsMeta,#sliceProcessSettingsList,#sliceProcessSettingsList+.hint) {display:none}
 #nozzleRegions, #regionControls {display:grid; gap:10px; min-width:0}
-#nozzleRegions[hidden], #nozzleRegionsTab[hidden], #regionControls[hidden], #nozzleResult[hidden], #openNozzleRegions[hidden] {display:none!important}
+#nozzleRegions[hidden], #nozzleRegionsTab[hidden], #regionControls[hidden], #regionRefresh[hidden], #nozzleResult[hidden], #openNozzleRegions[hidden] {display:none!important}
 #h3cRoles.region-active > :not(#h3cMaterial,#openNozzleRegions), #nozzleRack.region-active {display:none}
 #nozzleRegions p {margin:0; line-height:1.45}
 .region-enable,.region-support {display:flex; align-items:center; gap:9px; font-size:13px; font-weight:650}

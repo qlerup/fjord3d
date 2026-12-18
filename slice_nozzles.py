@@ -30,7 +30,7 @@ COMBINATION = (
     "Slå Infill combination fra i Styrke. Bambu Studio samordner allerede lagene ved blandede dyser."
 )
 CONFLICT = "Dysevalg pr. printområde kræver fordeling på samme model. Behold maling og objektvalg ved at slå dysevalg fra."
-NO_MATCH = "Dysevalg kræver en tilsluttet H3C. Opdatér printerstatus og bekræft spoler og dyser."
+NO_MATCH = "Vælg en H3C under Opsætning. Brug kun profilen, eller bekræft spoler og dyser på en tilsluttet printer."
 INVALID = "Kunne ikke kontrollere dyser og bevægelser i den færdige G-kode."
 NUMBER = re.compile(rb"([XYZE])([+-]?(?:\d+(?:\.\d*)?|\.\d+))")
 TOOL = re.compile(rb"T(\d+)\b")
@@ -311,9 +311,9 @@ def verify(archive, plan, check=None):
         check_settings(plan, config)
         groups = [int(g) for g in config.get("filament_nozzle_map", [])]
         if groups != [r["slot"] - 1 for r in plan["rows"]]:
-            raise ValueError("Bambu Studio ændrede koblingen til de fysiske dyser.")
+            raise ValueError("Bambu Studio ændrede den valgte dysefordeling.")
         if [c.upper() for c in config.get("filament_colour", [])] != [r["color"] for r in plan["rows"]]:
-            raise ValueError("Farverne i printfilen passer ikke til de valgte spoler.")
+            raise ValueError("Farverne i printfilen passer ikke til de valgte filamenter.")
         diameters = [float(r["diameter"]) for r in plan["rows"]]
         if (
             [float(d) for d in config.get("extruder_nozzle_diameter", [])] != diameters

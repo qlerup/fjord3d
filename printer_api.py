@@ -339,7 +339,7 @@ def printing(a, db, owner, config, data, action):
             if saved:
                 plate["preferred"] = [s["tool"]["position"] for s in saved]
             elif db.execute("SELECT 1 FROM slice_nozzle_reports WHERE file_id=?", (fid,)).fetchone():
-                raise ValueError("Dysevalg blev bekræftet på en anden forbindelse. Match spoler og dyser igen, og slice til denne printer.")
+                raise ValueError("Dyser og spoler er ikke bekræftet på denne printer. Vælg den under Opsætning, og slice pladen igen.")
             report = lan.exchange(config)
             lan.resolve_groups(config, plate)
             lan.check_hardware(plate, report)

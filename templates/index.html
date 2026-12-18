@@ -1460,12 +1460,12 @@
               </label>
               <div id="plateRoles"></div>
               <div class="hint" id="plateHelp"></div>
-              <details id="manualAmsPlan"><summary>AMS-plan</summary>
-                <div id="amsSlots"></div>
-                <div class="hint">Vælg de tilsvarende pladser, når du sender filen til printeren. Planen gemmes separat.</div>
-                <button class="btn small" type="button" id="exportAms">Hent AMS-plan</button>
-              </details>
             </div>
+            <details id="manualAmsPlan" hidden><summary>AMS-plan</summary>
+              <div id="amsSlots"></div>
+              <div class="hint">Vælg de tilsvarende pladser, når du sender filen til printeren. Planen gemmes separat.</div>
+              <button class="btn small" type="button" id="exportAms">Hent AMS-plan</button>
+            </details>
           </div>
         </div>
 
@@ -1530,7 +1530,7 @@
           </div>
           <section id="nozzleRegions" role="tabpanel" aria-labelledby="nozzleRegionsTab" hidden>
             <label class="region-enable"><input type="checkbox" role="switch" id="nozzleRegionsEnabled"> Aktivér dysevalg pr. printområde</label>
-            <p class="hint">Vælg dysestørrelser her. Når du starter slicing, foreslår Fjord3D spoler og dyser ud fra farverne og materialerne på pladen. Du kan ændre forslaget i matchvinduet.</p>
+            <p id="regionHint" class="hint"></p>
             <div id="regionControls" hidden>
               <div class="region-stock">
                 <strong id="regionPrinter"></strong>

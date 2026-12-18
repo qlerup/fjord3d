@@ -404,16 +404,19 @@ def verify(archive, plan, machine, *, positioned=False):
             raise ValueError("Bambu Studio ændrede filamentfordelingen.")
         if len({r["diameter"] for r in plan["rows"]}) > 1 and config.get("multi_nozzle_diameter_mode") != "1":
             raise ValueError("Bambu Studio aktiverede ikke blandede dysestørrelser.")
+        for i in range(1, len(groups) + 1):
+            if i not in parts or float(parts[i].get("used_m", 0)) <= 0:
+                raise ValueError(f"Filament {i} blev ikke brugt. Kontrollér fyld og support.")
         if plan.get("nozzle_regions"):
             # Studio may sort equivalent hotends in slice_info even though
             # filament_nozzle_map preserves their requested physical slots.
             # Accept a permutation only within the same diameter/flow class.
             if ([int(v) for v in config.get("filament_nozzle_map", [])] != groups
                     or set(parts) != set(range(1, len(groups) + 1)) or set(nozzles) != set(groups)):
-                raise ValueError("Bambu Studio ændrede koblingen til de fysiske dyser.")
+                raise ValueError("Bambu Studio ændrede den valgte dysefordeling.")
             actual = [int(parts[i + 1].get("group_id", -1)) for i in range(len(groups))]
             if sorted(actual) != sorted(groups):
-                raise ValueError("Bambu Studio ændrede koblingen til de fysiske dyser.")
+                raise ValueError("Bambu Studio ændrede den valgte dysefordeling.")
             for requested, row in zip(groups, plan["rows"], strict=True):
                 tool = nozzles[requested]
                 if (float(tool.get("nozzle_diameter", 0)) != float(row["diameter"])
@@ -421,9 +424,7 @@ def verify(archive, plan, machine, *, positioned=False):
                     raise ValueError("Dysernes diameter eller flow passer ikke til de valgte hotends.")
             groups = actual
         for i, row in enumerate(plan["rows"]):
-            part, nozzle = parts.get(i + 1), nozzles.get(groups[i])
-            if part is None or float(part.get("used_m", 0)) <= 0:
-                raise ValueError(f"Filament {i+1} blev ikke brugt. Kontrollér fyld og support.")
+            part, nozzle = parts[i + 1], nozzles.get(groups[i])
             if (nozzle is None or int(nozzle.get("extruder_id")) != extruders[i]
                     or int(part.get("group_id")) != groups[i]
                     or float(nozzle.get("nozzle_diameter")) != float(row["diameter"])
