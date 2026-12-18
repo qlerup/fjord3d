@@ -1197,6 +1197,19 @@ def check_partition(page):
     page.uncheck("#geoLock")
     expect(page.locator("#scaleMmZ")).to_be_disabled()
     page.check("#geoLock")
+    # A 960 x 720 x 320 mm box needs 320 parts and 639 preview nodes.
+    # A short texture used to fail before the reviewed split could be applied.
+    page.fill("#scaleMmZ", "320")
+    page.press("#scaleMmZ", "Enter")
+    expect(page.locator("#geoSZ")).to_have_value("4000")
+    page.click("#sliceToolSplitBtn")
+    for axis in "XYZ":
+        page.fill("#split" + axis, "100")
+    page.click("#splitAnalyze")
+    expect(page.locator("#splitStatus")).to_contain_text("320 dele", timeout=60000)
+    expect(page.locator("#splitStepCount")).to_contain_text("319 trin")
+    expect(page.locator("#splitApply")).to_be_enabled()
+    page.click("#sliceToolScaleBtn")
     page.fill("#scaleMmZ","16")
     page.press("#scaleMmZ","Enter")
     expect(page.locator("#geoSZ")).to_have_value("200")
@@ -1953,6 +1966,12 @@ def verify(url, login):
         page.select_option("#sliceNozzleRightFlowSelect", "high_flow")
         expect(page.locator("#sliceNozzleRightFlowSelect")).to_have_value("high_flow")
         page.select_option("#slicePrinterSelect", label="Bambu Lab H3C")
+        # Manual profile selection persists across printer models. Reconnect
+        # the simulated printer before testing its spool matching dialog.
+        expect(page.locator("#spoolPrinter")).to_have_value("")
+        page.select_option("#spoolPrinter", "READYTEST")
+        expect(page.locator("#slicePrinterSelect")).to_be_disabled()
+        expect(page.locator("#slicePrinterSelect option:checked")).to_have_text("Bambu Lab H3C")
         page.select_option("#sliceNozzleLeftDiameterSelect", "0.6")
         assert "0.6 nozzle" in page.input_value("#slicePrinterSelect")
         assert "0.6 nozzle" in page.input_value("#sliceProcessProfileSelect")
