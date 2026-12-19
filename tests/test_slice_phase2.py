@@ -20,7 +20,7 @@ def model(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "_insert_activity_log_conn", lambda *a, **kw: None)
     monkeypatch.setattr(app, "file_disk_path", lambda row: tmp_path / "box.stl")
     monkeypatch.setattr(app, "folder_abs_path", lambda folder: ("", tmp_path))
-    monkeypatch.setattr(app, "current_user", SimpleNamespace(is_admin=True, username="admin"))
+    monkeypatch.setattr(app, "current_user", SimpleNamespace(id=1, is_admin=True, username="admin"))
     monkeypatch.setattr(app, "SLICING_DISABLED", False)
     monkeypatch.setattr(app, "SLICER_STATS", dict(app.SLICER_STATS))
     with closing(app.get_conn()) as conn:
@@ -78,6 +78,18 @@ def test_dropdown_roundtrip():
     for key, values in choices.items():
         for value in values:
             slicer_options.validate_overrides({key: value})
+
+
+def test_editor_bed_center_survives_queue(model, monkeypatch):
+    monkeypatch.setattr(app.filament_profiles, "snapshot", lambda *a: {})
+    monkeypatch.setattr(app, "_resolve_bambustudio_executable", lambda: "studio")
+    monkeypatch.setattr(app, "_validate_selected_slice_profiles", lambda *a, **k: "")
+    monkeypatch.setattr(app, "_save_user_slice_selection", lambda *a: None)
+    geometry = dict(x=0, y=0, z=0, sx=100, sy=100, sz=100)
+    with app.app.test_request_context(method="POST", json={"geometry": geometry}):
+        response = app.app.make_response(app.api_file_slice.__wrapped__(1))
+    assert response.status_code == 200 and response.get_json()["queued"], response.get_json()
+    assert app._next_slice_job()["geometry"] == geometry
 
 
 def test_cancel_before_start_and_resubmit(model):

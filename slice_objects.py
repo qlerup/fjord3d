@@ -6,6 +6,7 @@ import numpy as np
 import trimesh
 
 import slice_geometry as geometry
+import slice_stl
 
 
 def prepare(layout, count):
@@ -65,16 +66,27 @@ def assembly(layout, source, directory, bed, bounds=None):
     manual = layout["manual"]
     boxes, objects = [], []
     for i, row in enumerate(layout["objects"]):
-        if i and row.get("source_model"):
-            mesh = geometry.project_mesh(Path(row["path"]), plate=row["source_plate"], source_model=row["source_model"])
-        else:
-            mesh = geometry.load(Path(row["path"]) if i else source)
-        if row["orient"]:
-            orient(mesh)
+        input_path = Path(row["path"]) if i else source
+        path = directory / f"part-{i}.stl"
         scale = row["scale"]
-        geometry.arrange(mesh, dict(sx=scale, sy=scale, sz=scale, x=0, y=0), (0, 0, row["rotation"]), None)
+        params = dict(sx=scale, sy=scale, sz=scale, x=0, y=0)
+        angles = (0, 0, row["rotation"])
+        if not row["orient"] and input_path.suffix.lower() == ".stl":
+            [box] = geometry.place_stl(input_path, path, params, angles, None)
+        else:
+            if i and row.get("source_model"):
+                mesh = geometry.project_mesh(input_path, plate=row["source_plate"],
+                                             source_model=row["source_model"], compact=True)
+            else:
+                mesh = geometry.load(input_path)
+            if row["orient"]:
+                orient(mesh)
+            geometry.arrange(mesh, params, angles, None)
+            box = mesh.bounds.copy()
+            slice_stl.write_binary(mesh, path)
+            del mesh
         pos = np.asarray(bed)/2 + [row["x"], row["y"]]
-        lo, hi = mesh.bounds[:, :2] + pos
+        lo, hi = box[:, :2] + pos
         if manual:
             if np.any(lo < 0) or np.any(hi > bed):
                 raise ValueError(f"Objekt {i+1} ligger uden for pladen.")
@@ -83,8 +95,6 @@ def assembly(layout, source, directory, bed, bounds=None):
             boxes.append((lo, hi))
             if bounds is not None:
                 bounds.append((lo, hi))
-        path = directory / f"part-{i}.stl"
-        mesh.export(path)
         obj = dict(path=str(path), count=1, filaments=[row["filament"]], print_params=row["params"])
         if manual:
             obj.update(pos_x=[float(pos[0])], pos_y=[float(pos[1])], pos_z=[0])

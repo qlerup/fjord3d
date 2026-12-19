@@ -208,19 +208,23 @@ class Progress:
 
 @contextmanager
 def observe(command, enabled):
-    """Keep normal CLI behaviour for non-slicing commands and platforms without FIFOs."""
-    if not enabled or os.name != "posix" or "--slice" not in command:
+    """Give each slice private scratch space independently of progress reporting."""
+    if os.name != "posix" or not ("--slice" in command or "--export-gcode" in command):
         yield command, None, None
         return
     with tempfile.TemporaryDirectory(prefix="fjord3d-progress-") as tmp:
+        env = dict(os.environ, TMPDIR=tmp, FJORD3D_SLICE_SCRATCH=tmp)
+        if not enabled or "--slice" not in command:
+            yield command, env, None
+            return
         path = Path(tmp) / "progress.fifo"
         try:
             os.mkfifo(path, 0o600)
             fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
         except OSError:
-            yield command, None, None
+            yield command, env, None
             return
         try:
-            yield [command[0], "--pipe", str(path), *command[1:]], dict(os.environ, TMPDIR=tmp), Progress(Path(tmp), fd)
+            yield [command[0], "--pipe", str(path), *command[1:]], env, Progress(Path(tmp), fd)
         finally:
             os.close(fd)

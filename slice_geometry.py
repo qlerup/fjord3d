@@ -3,6 +3,7 @@ from array import array
 import math
 import os
 import posixpath
+import tempfile
 import threading
 import zipfile
 import zlib
@@ -20,6 +21,7 @@ UNITS = {"micron": .001, "millimeter": 1, "centimeter": 10, "meter": 1000,
 MAX_FACES = 2_000_000
 MAX_PLATE_FACES = 4_000_000
 MAX_STL_BYTES = 768 * 1024**2
+_LARGE_STL_BYTES = 16 * 1024**2
 MAX_MODEL_BYTES = 192 * 1024**2
 MAX_PLATE_MODEL_BYTES = 384 * 1024**2
 # A multi-plate package can be much larger than the geometry requested by
@@ -118,16 +120,17 @@ def _read_model(archive, member):
     return root, {o.get("id"): o for o in root.findall("{*}resources/{*}object")}
 
 
-class _CutModelReader(ET.TreeBuilder):
+class _PackedModelReader(ET.TreeBuilder):
     """Keep 3MF references, but pack millions of geometry tags as numbers.
 
-    Cutting doesn't use paint or face metadata. Avoid materializing the XML
-    element tree and two additional Python lists of lists for every triangle.
+    Preserve the original triangle order when reading Studio materials.
+    Geometry-only reads can skip colour attributes entirely.
     """
 
-    def __init__(self, chunks):
+    def __init__(self, chunks, colors):
         super().__init__()
         self.chunks = chunks
+        self.colors = colors
         self.mesh = None
         self.count = 0
 
@@ -144,13 +147,19 @@ class _CutModelReader(ET.TreeBuilder):
             else:
                 self.faces.extend(int(attrs[k]) for k in ("v1", "v2", "v3"))
                 self.count += 1
-                if self.count > MAX_FACES:
+                # A material import can select just one of several plates
+                # sharing a document. The visitor budgets the selected faces.
+                if self.colors is not None:
+                    self.colors[self.mesh].append(attrs.get("paint_color", ""))
+                elif self.count > MAX_FACES:
                     raise ValueError("For mange trekanter i 3MF.")
             return
         elem = super().start(tag, attrs)
         if kind == "mesh":
             self.mesh = elem
             self.vertices, self.faces = array("d"), array("I")
+            if self.colors is not None:
+                self.colors[elem] = []
         return elem
 
     def data(self, data):
@@ -168,8 +177,8 @@ class _CutModelReader(ET.TreeBuilder):
         return super().end(tag)
 
 
-def _read_cut_model(archive, member, chunks):
-    parser = ET.XMLParser(target=_CutModelReader(chunks))
+def _read_packed_model(archive, member, chunks, colors=None):
+    parser = ET.XMLParser(target=_PackedModelReader(chunks, colors))
     with archive.open(member) as stream:
         while block := stream.read(1024 * 1024):
             if b"\0" in block:
@@ -185,7 +194,7 @@ def draft_mesh(source):
     try:
         with zipfile.ZipFile(source["archive"]) as archive:
             member = "3D/Objects/" + source["ref"] + ".model"
-            _read_cut_model(archive, member, chunks)
+            _read_packed_model(archive, member, chunks)
         (vertices, faces), = chunks.values()
         if (not len(faces) or 84 + 50 * len(faces) != source["size"] or faces.max() >= len(vertices)
                 or not np.isfinite(vertices).all()):
@@ -241,6 +250,40 @@ def _editor_document(archive, member):
         return header, packed
 
 
+def _subtract_negative_parts(meshes, budget):
+    """Bake a component's sockets into its own solid before exporting to STL."""
+    import manifold3d as md
+
+    def solid(mesh):
+        data = md.Mesh64(np.ascontiguousarray(mesh.vertices, dtype=np.float64),
+                         np.ascontiguousarray(mesh.faces, dtype=np.uint64))
+        body = md.Manifold(data)
+        if body.status() != md.Error.NoError and data.merge():
+            body = md.Manifold(data)
+        if body.status() != md.Error.NoError or body.is_empty() or body.volume() <= 0:
+            raise ProjectError("En del med negative volumener har en ugyldig overflade. Brug Bambu Studio.")
+        return body
+
+    def checked_data(body):
+        if body.status() != md.Error.NoError or body.is_empty() or body.volume() <= 0 or body.num_tri() > budget:
+            raise ProjectError("De negative volumener giver en tom, ugyldig eller for stor model. Brug Bambu Studio.")
+        return body.to_mesh64()
+
+    body = md.Manifold.batch_boolean([solid(mesh) for mesh in meshes], md.OpType.Subtract)
+    data = checked_data(body)
+    # A socket can intersect a wall within one float32 step of an existing
+    # edge. Resolve collapsed faces at STL precision before assigning face
+    # numbers to the preview, paint and other parts of the plate.
+    corners = data.vert_properties[:, :3].astype(np.float32)
+    for start in range(0, len(data.tri_verts), 65536):
+        points = corners[data.tri_verts[start:start + 65536]].astype(np.float64)
+        normal = np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
+        if (normal == 0).all(axis=1).any():
+            data = checked_data(md.Manifold(body.to_mesh()))
+            break
+    return trimesh.Trimesh(data.vert_properties[:, :3], data.tri_verts, process=False)
+
+
 def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=None, source_model=None, compact=False):
     """Read an entire printable plate or one original model from our editable 3MF.
 
@@ -266,8 +309,10 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
     thumbnail = first_nonempty and compact and paint is None and source_model is None
     face_limit = MAX_PLATE_FACES if thumbnail else MAX_FACES
     remaining = face_limit
+    written = 0
     documents = {}
     chunks = {}
+    colors = {} if paint is not None else None
     detail_left = slice_paint.MAX_DETAIL
     visits = 0
     with zipfile.ZipFile(path) as archive:
@@ -286,8 +331,8 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
                 if bytes_left < 0:
                     raise ValueError("3MF-projektet er for stort.")
                 read = _editor_document if name == main and source_model is not None else _read_model
-                if compact and paint is None and read is _read_model:
-                    documents[name] = _read_cut_model(archive, names[name], chunks)
+                if (compact or paint is not None) and read is _read_model:
+                    documents[name] = _read_packed_model(archive, names[name], chunks, colors)
                 else:
                     documents[name] = read(archive, names[name])
             return documents[name]
@@ -307,7 +352,23 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
                 raise ProjectError("Ugyldigt filamentnummer i 3MF-projektet.")
             return value or default
 
-        def visit(item, parent, matrix, depth, color=1, volumes=None):
+        unsupported = ("Pladen har negative dele, modifikatorer eller støttevolumener, som ikke kan kombineres. "
+                       "Brug Bambu Studio, så de ikke bliver printet som massive dele.")
+
+        def append_piece(piece, oid, obj):
+            nonlocal written
+            if written + len(piece.faces) > face_limit:
+                raise ValueError("For stor eller ugyldig 3MF-geometri.")
+            parts.append(piece)
+            if structure is not None:
+                root_obj = settings.get(structure[-1]["id"])
+                part = next((p for p in root_obj.findall("part") if p.get("id") == oid), None) if root_obj is not None else None
+                label = part_name(part, obj.get("name") or f"Del {len(structure[-1]['parts']) + 1}")
+                structure[-1]["parts"].append(label[:240])
+                structure[-1].setdefault("ranges", []).append([len(parts) - 1, written, len(piece.faces)])
+            written += len(piece.faces)
+
+        def visit(item, parent, matrix, depth, color=1, volumes=None, operand=False):
             nonlocal remaining, visits, detail_left
             visits += 1
             if depth > 24 or visits > 4096:
@@ -319,21 +380,43 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
                 raise ValueError("Manglende 3MF-objekt.")
             placement = matrix if source_model is not None and depth <= 1 else matrix @ _matrix(item)
             oid = item.get("objectid")
+            children = obj.findall("{*}components/{*}component")
+            mesh = obj.find("{*}mesh")
+            if operand and (children or mesh is None):
+                raise ProjectError(unsupported)
             if depth == 0 and oid in settings:
                 color = extruder(settings[oid], 1)
                 volumes = {}
+                negative = []
                 for part in settings[oid].findall("part"):
                     subtype = part.get("subtype") or part.get("sub_type") or "normal_part"
-                    if subtype != "normal_part":
-                        raise ProjectError(
-                            "Pladen har negative dele, modifikatorer eller støttevolumener. "
-                            "Brug Bambu Studio, så de ikke bliver printet som massive dele.")
+                    if subtype == "negative_part":
+                        negative.append(part.get("id"))
+                    elif subtype != "normal_part":
+                        raise ProjectError(unsupported)
                     volumes[part.get("id")] = extruder(part, color)
+                if negative:
+                    # The normal volume owns these cutters. Resolve every ID
+                    # in this instance before consuming any of the geometry.
+                    refs = {child.get("objectid"): child for child in children}
+                    normal = volumes.keys() - set(negative)
+                    if (len(normal) != 1 or len(refs) != len(children) or refs.keys() != volumes.keys()
+                            or len(volumes) != len(settings[oid].findall("part")) or mesh is not None
+                            or source_model is not None):
+                        raise ProjectError(unsupported)
+                    primary, = normal
+                    operands = [visit(refs[key], name, placement, depth + 1, color, volumes, operand=True)
+                                for key in [primary, *negative]]
+                    piece = _subtract_negative_parts(operands, face_limit - written)
+                    if paint is not None and volumes[primary] != 1:
+                        value = slice_paint.convert(volumes[primary])
+                        paint.update((str(written + i), value) for i in range(len(piece.faces)))
+                    append_piece(piece, primary, obj)
+                    return
             if volumes:
                 color = volumes.get(oid, color)
-            for child in obj.findall("{*}components/{*}component"):
+            for child in children:
                 visit(child, name, placement, depth + 1, color, volumes)
-            mesh = obj.find("{*}mesh")
             if mesh is None:
                 return
             if mesh in chunks:
@@ -347,16 +430,20 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
                     raise ValueError("For stor eller ugyldig 3MF-geometri.")
                 v = np.array([[float(n.get(k)) for k in "xyz"] for n in vertices])
                 f = np.array([[int(n.get(k)) for k in ("v1", "v2", "v3")] for n in faces])
-            first = face_limit - remaining
             remaining -= len(f)
             if remaining < 0 or len(v) > 3 * len(f):
                 raise ValueError("For stor eller ugyldig 3MF-geometri.")
             if not len(f) or f.min() < 0 or f.max() >= len(v) or not np.isfinite(v).all():
                 raise ValueError("Ugyldige trekanter i 3MF.")
             if paint is not None:
+                codes = colors[mesh] if mesh in chunks else (face.get("paint_color", "") for face in faces)
+                if operand and any(codes):
+                    raise ProjectError("Brug Bambu Studio til malede modeller med negative dele.")
                 mirrored = np.linalg.det(placement[:3, :3]) < 0
-                for index, face in enumerate(faces):
-                    code = face.get("paint_color", "").upper()
+                for index, raw in enumerate(() if operand else codes):
+                    if not raw and color == 1:
+                        continue
+                    code = raw.upper()
                     # Repeated component references may multiply a compact tree
                     # from a small XML document far beyond the editing budget.
                     if len(code) > 2:
@@ -368,16 +455,12 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
                     except ValueError as exc:
                         raise ProjectError(str(exc)) from exc
                     if value != 1:
-                        paint[str(first + index)] = value
+                        paint[str(written + index)] = value
             piece = trimesh.Trimesh(v, f, process=False)
             piece.apply_transform(placement)
-            parts.append(piece)
-            if structure is not None:
-                root_obj = settings.get(structure[-1]["id"])
-                part = next((p for p in root_obj.findall("part") if p.get("id") == oid), None) if root_obj is not None else None
-                label = part_name(part, obj.get("name") or f"Del {len(structure[-1]['parts']) + 1}")
-                structure[-1]["parts"].append(label[:240])
-                structure[-1].setdefault("ranges", []).append([len(parts) - 1, first, len(f)])
+            if operand:
+                return piece
+            append_piece(piece, oid, obj)
 
         main = "3d/3dmodel.model"
         root, _ = document(main)
@@ -404,28 +487,40 @@ def project_mesh(path, paint=None, plate=1, *, first_nonempty=False, structure=N
         raise ValueError("Ukendt objekt på pladen. Kontrollér 3MF-projektet.")
     if not parts:
         raise ValueError("Projektet har ingen printbare objekter.")
+    # visit() references itself. Release its large captured containers now,
+    # before the next model on the same print plate is opened.
+    documents.clear()
+    chunks.clear()
+    if colors is not None:
+        colors.clear()
     combined = parts[0] if len(parts) == 1 else trimesh.util.concatenate(parts)
     combined.metadata["volume_counts"] = [len(piece.faces) for piece in parts]
+    parts.clear()
     return combined
 
 
-def load(path):
+def load(path, *, weld=False):
     if path.suffix.lower() == ".3mf":
         return project_mesh(path)
-    if path.stat().st_size >= 16 * 1024**2 and slice_stl.binary_count(path) is None:
-        return slice_stl.mesh(path, MAX_FACES)
+    if path.stat().st_size >= _LARGE_STL_BYTES:
+        count = slice_stl.binary_count(path)
+        if count is None:
+            return slice_stl.mesh(path, MAX_FACES)
+        if weld:
+            # Share exact corners before allocating per-vertex transform data.
+            # Independent edits still need a separate vertex per source part.
+            return slice_stl.mesh(path, count, max_coordinate=np.inf)
     return trimesh.load(str(path), file_type="stl", force="mesh", process=False)
 
 
-def placement(mesh, params, angles, bed):
-    # Keep the original file's pivot when a child moves. Recentring the
-    # resulting bounding box would also move every unselected sibling.
-    mesh.apply_translation(-mesh.bounds.mean(axis=0))
+def _basis(params, angles):
     basis = np.diag([params[k] / 100 for k in ("sx", "sy", "sz")] + [1.])
     for angle, axis in zip(angles, np.eye(3)):
         basis = trimesh.transformations.rotation_matrix(math.radians(angle), axis) @ basis
-    points = trimesh.transform_points(mesh.vertices, basis)
-    low, high = points.min(axis=0), points.max(axis=0)
+    return basis
+
+
+def _translation(low, high, params, bed):
     span = high - low
     if not np.isfinite(span).all() or np.any(span < .001):
         raise ValueError("Modellen har ugyldige dimensioner.")
@@ -433,8 +528,109 @@ def placement(mesh, params, angles, bed):
     if bed is not None:
         size = np.array(bed)
         offset = offset + size / 2
-    translation = [*(offset - (low[:2] + high[:2]) / 2), params.get("z", 0) - low[2]]
-    return basis, translation
+    return [*(offset - (low[:2] + high[:2]) / 2), params.get("z", 0) - low[2]]
+
+
+def _check_bounds(bounds, bed):
+    if bed is not None:
+        lo, hi = bounds
+        if np.any(lo[:2] < -.001) or np.any(hi[:2] > np.asarray(bed) + .001) or lo[2] < -.001:
+            raise ValueError("Modellen ligger uden for printpladen eller under den.")
+
+
+def _placed_blocks(source, params, angles, bed):
+    """Transform a whole STL without retaining vertices or normals between blocks."""
+    basis = _basis(params, angles)
+    mirrored = np.linalg.det(basis[:3, :3]) < 0
+
+    def read():
+        return slice_stl.triangles(source, max_faces=0xffffffff, max_coordinate=np.inf)
+
+    def scan(blocks):
+        low, high = np.full(3, np.inf), np.full(3, -np.inf)
+        count = 0
+        for points in blocks:
+            low = np.minimum(low, points.min(axis=(0, 1)))
+            high = np.maximum(high, points.max(axis=(0, 1)))
+            count += len(points)
+        return np.array([low, high]), count
+
+    # Match the editor's pivot even for a model far from the origin. Computing
+    # the pivot before scaling also avoids loss of precision in narrow models.
+    original, count = scan(read())
+    pivot = original.mean(axis=0)
+
+    def blocks():
+        for block in read():
+            points = trimesh.transform_points(block.reshape(-1, 3) - pivot, basis).reshape(-1, 3, 3)
+            yield points[:, ::-1] if mirrored else points
+
+    if any(angles):
+        (low, high), _ = scan(blocks())
+    else:
+        low, high = np.sort(trimesh.transform_points(original - pivot, basis), axis=0)
+    offset = _translation(low, high, params, bed)
+    bounds = np.array([low, high]) + offset
+    _check_bounds(bounds, bed)
+    return bounds, count, (slice_stl.binary_records(points + offset) for points in blocks())
+
+
+def _check_part(bounds, box, total):
+    if total > MAX_PLATE_FACES:
+        raise ValueError("Der er for mange trekanter på pladen. Flyt en del til en ny plade.")
+    lo, hi = box
+    if any(np.all(lo + .001 < b) and np.all(hi - .001 > a) for a, b in bounds):
+        raise ValueError(f"Del {len(bounds)+1} overlapper en anden del. Vælg Arrangér under Objekter.")
+
+
+def place_stl(source, output, params, angles, bed):
+    """Write all unpainted solids into a single binary STL, in plate order."""
+    items = [dict(path=source, geometry=params, rotation=angles), *params.get("parts", ())]
+    # Reject an invalid part without leaving a truncated print input.
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        pending = Path(tmp) / "plate.stl"
+        bounds = _write_plate(items, pending, bed)
+        pending.replace(output)
+    return bounds
+
+
+def _write_plate(items, output, bed):
+    bounds = []
+    total = 0
+    with output.open("wb") as stream:
+        stream.write(bytes(84))
+        for item in items:
+            path = Path(item["path"])
+            g, rotation = item["geometry"], item["rotation"]
+            if path.suffix.lower() == ".stl" and not g.get("edits"):
+                box, count, blocks = _placed_blocks(path, g, rotation, bed)
+            else:
+                # Edited 3MF volumes need their original per-part face ranges.
+                mesh = _part_mesh(item)
+                arrange(mesh, g, rotation, bed)
+                box, count = mesh.bounds.copy(), len(mesh.faces)
+                blocks = slice_stl.binary_blocks(mesh)
+                next(blocks)  # one header for the entire plate
+                del mesh
+            total += count
+            if bounds:
+                _check_part(bounds, box, total)
+            bounds.append(box)
+            stream.writelines(blocks)
+            if stream.tell() != 84 + total * slice_stl.RECORD.itemsize:
+                raise ValueError("STL-filen blev ændret under slicing.")
+        stream.seek(80)
+        stream.write(total.to_bytes(4, "little"))
+    return bounds
+
+
+def placement(mesh, params, angles, bed):
+    # Keep the original file's pivot when a child moves. Recentring the
+    # resulting bounding box would also move every unselected sibling.
+    mesh.apply_translation(-mesh.bounds.mean(axis=0))
+    basis = _basis(params, angles)
+    points = trimesh.transform_points(mesh.vertices, basis)
+    return basis, _translation(points.min(axis=0), points.max(axis=0), params, bed)
 
 
 def arrange(mesh, params, angles, bed):
@@ -468,29 +664,26 @@ def arrange(mesh, params, angles, bed):
     elif reflected:
         mesh.metadata["mirrored_ranges"] = [(0, len(mesh.faces))]
     mesh.apply_translation(translation)
-    if bed is not None:
-        size = np.array(bed)
-        lo, hi = mesh.bounds
-        if np.any(lo[:2] < -.001) or np.any(hi[:2] > size + .001) or lo[2] < -.001:
-            raise ValueError("Modellen ligger uden for printpladen eller under den.")
+    _check_bounds(mesh.bounds, bed)
+
+
+def _part_mesh(item):
+    source = Path(item["path"])
+    if source.suffix.lower() == ".3mf":
+        return project_mesh(source, plate=item["source_plate"], source_model=item.get("source_model"), compact=True)
+    return load(source, weld=not item["geometry"].get("edits"))
 
 
 def combine_parts(primary, parts, bed):
     """Keep the offsets seen in the workspace when exporting disconnected solids."""
     meshes, bounds = [primary], [primary.bounds]
     total = len(primary.faces)
-    for i, item in enumerate(parts, 2):
-        source = Path(item["path"])
-        mesh = (project_mesh(source, plate=item["source_plate"], source_model=item.get("source_model"), compact=True)
-                if source.suffix.lower() == ".3mf" else load(source))
+    for item in parts:
+        mesh = _part_mesh(item)
         total += len(mesh.faces)
-        if total > MAX_PLATE_FACES:
-            raise ValueError("Der er for mange trekanter på pladen. Flyt en del til en ny plade.")
         arrange(mesh, item["geometry"], item["rotation"], bed)
-        lo, hi = mesh.bounds
-        if any(np.all(lo + .001 < b) and np.all(hi - .001 > a) for a,b in bounds):
-            raise ValueError(f"Del {i} overlapper en anden del. Vælg Arrangér under Objekter.")
-        bounds.append((lo, hi))
+        _check_part(bounds, mesh.bounds, total)
+        bounds.append(mesh.bounds)
         meshes.append(mesh)
     combined = trimesh.util.concatenate(meshes)
     counts, reversed_ranges = [], []

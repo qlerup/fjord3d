@@ -17,6 +17,10 @@ services:
       args:
         BAMBUSTUDIO_APPIMAGE_URL: ${BAMBUSTUDIO_APPIMAGE_URL:-https://github.com/bambulab/BambuStudio/releases/download/v02.09.02.65/BambuStudio_ubuntu22.04-v02.09.02.65-20261208150728.AppImage}
     container_name: fjord3d
+    # Include the web workers and all Studio descendants. Avoid host swap
+    # thrashing. Studio's large, file-backed buffers use reclaimable pages.
+    mem_limit: "${FJORD3D_MEMORY_MB:-3072}m"
+    memswap_limit: "${FJORD3D_MEMORY_MB:-3072}m"
     ulimits:
       core: 0
     ports:

@@ -2,6 +2,7 @@
 
 import base64
 import configparser
+import gc
 import hashlib
 import html
 import io
@@ -266,13 +267,12 @@ try:
 except Exception:
     BAMBUSTUDIO_TIMEOUT_SEC = 1800
 try:
-    _attempt_timeout_default = min(BAMBUSTUDIO_TIMEOUT_SEC, 420)
     BAMBUSTUDIO_ATTEMPT_TIMEOUT_SEC = max(
         30,
-        int(str(os.getenv("BAMBUSTUDIO_ATTEMPT_TIMEOUT_SEC", str(_attempt_timeout_default))) or str(_attempt_timeout_default)),
+        int(str(os.getenv("BAMBUSTUDIO_ATTEMPT_TIMEOUT_SEC", str(BAMBUSTUDIO_TIMEOUT_SEC))) or str(BAMBUSTUDIO_TIMEOUT_SEC)),
     )
 except Exception:
-    BAMBUSTUDIO_ATTEMPT_TIMEOUT_SEC = min(BAMBUSTUDIO_TIMEOUT_SEC, 420)
+    BAMBUSTUDIO_ATTEMPT_TIMEOUT_SEC = BAMBUSTUDIO_TIMEOUT_SEC
 try:
     BAMBUSTUDIO_MAX_RETRY_EVENTS = max(1, int(str(os.getenv("BAMBUSTUDIO_MAX_RETRY_EVENTS", "12")) or "12"))
 except Exception:
@@ -2747,25 +2747,67 @@ def _store_slice_progress(observer: Optional[slice_progress.Progress]) -> None:
         app.logger.warning("Could not save slice progress", exc_info=True)
 
 
+def _release_slice_memory() -> None:
+    # Trimesh caches form cycles. Drop them before Studio's G-code peak and
+    # after the job, including cancellation, in the long-lived web worker.
+    gc.collect()
+    if os.name == "posix":
+        try:
+            import ctypes
+            ctypes.CDLL(None).malloc_trim(0)
+        except (AttributeError, OSError):
+            pass  # Only available with some libc allocators.
+
+
+def _slice_command_log(stream) -> str:
+    # Preserve both startup diagnostics and the final error. Studio can emit
+    # a warning for every layer or polygon of a large model.
+    end = stream.seek(0, os.SEEK_END)
+    stream.seek(0)
+    data = stream.read(32768)
+    if end > 65536:
+        stream.seek(-32768, os.SEEK_END)
+        data += b"\n...\n"
+    return (data + stream.read(32768)).decode("utf-8", errors="replace")
+
+
+def _slice_oom_kills() -> int:
+    # Docker's launcher can return 137 on both user cancellation and OOM.
+    # Only report memory exhaustion when the cgroup confirms a new kill.
+    try:
+        lines = Path("/sys/fs/cgroup/memory.events").read_text().splitlines()
+        return next((int(line.split()[1]) for line in lines if line.startswith("oom_kill ")), -1)
+    except (OSError, ValueError, IndexError):
+        return -1
+
+
 def _run_bambu_with_runtime_fallback(command: list[str], executable: str) -> tuple[subprocess.CompletedProcess[str], str]:
+    _release_slice_memory()
+
     def _run_slice_cmd(cmd: list[str]) -> subprocess.CompletedProcess[str]:
         _check_slice_job()
+        kills = _slice_oom_kills()
         deadline = time.monotonic() + BAMBUSTUDIO_ATTEMPT_TIMEOUT_SEC
         # The Docker launcher runs Xvfb, a shell and Studio. Terminate the
         # entire session so a canceled job cannot keep consuming CPU.
         with (slice_progress.observe(cmd, hasattr(_slice_context, "job")) as (args, env, observer),
-              subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
-                               text=True, start_new_session=(os.name == "posix")) as child):
+              tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr,
+              subprocess.Popen(args, stdout=stdout, stderr=stderr, env=env,
+                               start_new_session=(os.name == "posix")) as child):
             try:
                 while True:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise subprocess.TimeoutExpired(cmd, BAMBUSTUDIO_ATTEMPT_TIMEOUT_SEC)
                     try:
-                        stdout, stderr = child.communicate(timeout=min(remaining, 0.25))
+                        child.wait(timeout=min(remaining, 0.25))
                         _store_slice_progress(observer)
                         _check_slice_job()
-                        return subprocess.CompletedProcess(cmd, child.returncode, stdout, stderr)
+                        if child.returncode in {-9, 137} and kills >= 0 and _slice_oom_kills() > kills:
+                            raise MemoryError("Fjord3D nåede RAM-loftet under slicing. Kontrollér ledig plads på "
+                                              "den lokale disk og RAM-indstillingen i FjordHub.")
+                        return subprocess.CompletedProcess(cmd, child.returncode,
+                                                           _slice_command_log(stdout), _slice_command_log(stderr))
                     except subprocess.TimeoutExpired:
                         _check_slice_job()
                         _store_slice_progress(observer)
@@ -2777,7 +2819,7 @@ def _run_bambu_with_runtime_fallback(command: list[str], executable: str) -> tup
                         pass
                 else:
                     child.kill()
-                child.communicate()
+                child.wait()
                 raise
 
     def _resolve_exec_candidate(raw: str) -> str:
@@ -2791,7 +2833,7 @@ def _run_bambu_with_runtime_fallback(command: list[str], executable: str) -> tup
 
     try:
         proc = _run_slice_cmd(command)
-    except SliceCanceled:
+    except (SliceCanceled, MemoryError):
         raise
     except subprocess.TimeoutExpired:
         raise RuntimeError("BambuStudio timeout")
@@ -2821,7 +2863,7 @@ def _run_bambu_with_runtime_fallback(command: list[str], executable: str) -> tup
             alt_cmd = [candidate, *command[1:]]
             try:
                 alt_proc = _run_slice_cmd(alt_cmd)
-            except SliceCanceled:
+            except (SliceCanceled, MemoryError):
                 raise
             except Exception:
                 continue
@@ -6105,70 +6147,6 @@ def _best_effort_mesh_cleanup(mesh: Any) -> None:
         pass
 
 
-def _slice_debug_mesh_snapshot(mesh_path: Path) -> dict[str, Any]:
-    snapshot: dict[str, Any] = {
-        "path": str(mesh_path),
-        "exists": bool(mesh_path.exists() and mesh_path.is_file()),
-    }
-    if not snapshot["exists"]:
-        return snapshot
-
-    try:
-        mesh = _load_mesh_for_thumbnail(mesh_path)
-        _best_effort_mesh_cleanup(mesh)
-    except Exception as exc:
-        snapshot["error"] = str(exc)[:500]
-        return snapshot
-
-    try:
-        bounds = getattr(mesh, "bounds", None)
-        if bounds is not None and len(bounds) == 2:
-            mins = [float(v) for v in bounds[0]]
-            maxs = [float(v) for v in bounds[1]]
-            if len(mins) == 3 and len(maxs) == 3:
-                snapshot["bounds_min"] = [round(v, 5) for v in mins]
-                snapshot["bounds_max"] = [round(v, 5) for v in maxs]
-                extent_x = maxs[0] - mins[0]
-                extent_y = maxs[1] - mins[1]
-                extent_z = maxs[2] - mins[2]
-                snapshot["extents_mm"] = [round(extent_x, 5), round(extent_y, 5), round(extent_z, 5)]
-    except Exception:
-        pass
-
-    try:
-        face_count = int(len(getattr(mesh, "faces", []) or []))
-        snapshot["faces"] = face_count
-    except Exception:
-        pass
-
-    try:
-        vertex_count = int(len(getattr(mesh, "vertices", []) or []))
-        snapshot["vertices"] = vertex_count
-    except Exception:
-        pass
-
-    try:
-        snapshot["is_watertight"] = bool(getattr(mesh, "is_watertight", False))
-    except Exception:
-        pass
-
-    try:
-        components = mesh.split(only_watertight=False)
-        if isinstance(components, (list, tuple)):
-            snapshot["components"] = int(len(components))
-    except Exception:
-        pass
-
-    try:
-        volume = float(getattr(mesh, "volume", 0.0))
-        if math.isfinite(volume):
-            snapshot["volume_mm3"] = round(volume, 5)
-    except Exception:
-        pass
-
-    return snapshot
-
-
 def _write_centered_stl_for_slicing(
     input_stl: Path,
     output_stl: Path,
@@ -6184,12 +6162,15 @@ def _write_centered_stl_for_slicing(
         return False
 
     try:
-        mesh = _load_mesh_for_thumbnail(input_stl)
-    except Exception:
-        return False
+        # Keep the older outlier retry for malformed models. A normal large
+        # STL only needs its transformed bounds and a block at a time.
+        if input_stl.stat().st_size > 8 * 1024**2 and z_contact_mode == "min":
+            params = slice_geometry.transform(dict(x=placement_x_mm, y=placement_y_mm, z=placement_z_mm))
+            angles = (rotation_x_degrees, rotation_y_degrees, rotation_z_degrees)
+            slice_geometry.place_stl(input_stl, output_stl, params, angles, None)
+            return True
 
-    try:
-        centered = mesh.copy()
+        centered = _load_mesh_for_thumbnail(input_stl)
         _best_effort_mesh_cleanup(centered)
 
         rotation_x = _normalize_rotation_degrees(rotation_x_degrees)
@@ -6276,7 +6257,6 @@ def _write_centered_stl_for_slicing(
             return False
 
         centered.apply_translation([tx, ty, tz])
-        _best_effort_mesh_cleanup(centered)
 
         # Guard against tiny negative precision artifacts after transform.
         try:
@@ -6289,7 +6269,7 @@ def _write_centered_stl_for_slicing(
             pass
 
         output_stl.parent.mkdir(parents=True, exist_ok=True)
-        centered.export(str(output_stl))
+        slice_stl.write_binary(centered, output_stl)
         return output_stl.exists() and output_stl.is_file() and output_stl.stat().st_size > 0
     except Exception:
         try:
@@ -6853,71 +6833,30 @@ def _slice_stl_to_gcode(
         or normalized_lift_z > 1e-6
     )
 
-    slice_input_candidates: list[tuple[str, Path]] = []
     temp_slice_inputs: list[Path] = []
 
-    centered_input = output_gcode.with_suffix(".slice_input.centered.stl")
-    try:
-        if _write_centered_stl_for_slicing(
-            input_stl,
-            centered_input,
-            rotation_x_degrees=rotation_x_degrees,
-            rotation_y_degrees=rotation_y_degrees,
-            rotation_z_degrees=rotation_z_degrees,
-            placement_z_mm=normalized_lift_z,
-            z_contact_mode=z_contact_mode,
-        ):
-            slice_input_candidates.append(("center-origin", centered_input))
-            temp_slice_inputs.append(centered_input)
-    except Exception:
-        pass
-
-    if normalized_bed_width > 0.0 and normalized_bed_depth > 0.0:
-        corner_input = output_gcode.with_suffix(".slice_input.corner.stl")
-        try:
+    def candidates():
+        # Studio only needs the next origin when the previous attempt failed.
+        # The editor's explicit placement and unrotated plate skip both.
+        origins = [("center", 0., 0.)]
+        if normalized_bed_width > 0 and normalized_bed_depth > 0:
+            origins.append(("corner", normalized_bed_width / 2, normalized_bed_depth / 2))
+        for name, x, y in origins:
+            path = output_gcode.with_suffix(f".slice_input.{name}.stl")
             if _write_centered_stl_for_slicing(
-                input_stl,
-                corner_input,
-                rotation_x_degrees=rotation_x_degrees,
-                rotation_y_degrees=rotation_y_degrees,
-                rotation_z_degrees=rotation_z_degrees,
-                placement_x_mm=normalized_bed_width / 2.0,
-                placement_y_mm=normalized_bed_depth / 2.0,
-                placement_z_mm=normalized_lift_z,
+                input_stl, path, rotation_x_degrees, rotation_y_degrees, rotation_z_degrees,
+                placement_x_mm=x, placement_y_mm=y, placement_z_mm=normalized_lift_z,
                 z_contact_mode=z_contact_mode,
             ):
-                slice_input_candidates.append(("corner-origin", corner_input))
-                temp_slice_inputs.append(corner_input)
-        except Exception:
-            pass
-
-    transformed_candidates = [label for label, _path in slice_input_candidates if label in {"center-origin", "corner-origin"}]
-    if requested_transform:
-        if not transformed_candidates:
+                temp_slice_inputs.append(path)
+                yield name + "-origin", path
+        if not requested_transform:
+            yield "original", input_stl
+        elif not temp_slice_inputs:
             raise RuntimeError(
                 "Kunne ikke forberede roteret/loeftet STL til slicing. "
                 "Proev med lavere rotation/loeft eller upload en STL med korrekt orientering."
             )
-    else:
-        slice_input_candidates.append(("original", input_stl))
-
-    traced_candidates: list[dict[str, Any]] = []
-    for label, path in slice_input_candidates:
-        candidate_entry: dict[str, Any] = {
-            "label": label,
-            "path": str(path),
-        }
-        if debug_trace is not None:
-            candidate_entry["mesh_snapshot"] = _slice_debug_mesh_snapshot(path)
-        traced_candidates.append(candidate_entry)
-
-    _trace(
-        "slice-input-candidates",
-        {
-            "requested_transform": bool(requested_transform),
-            "candidates": traced_candidates,
-        },
-    )
 
     try:
         modern_profile_args = _build_modern_profile_args(
@@ -6935,29 +6874,29 @@ def _slice_stl_to_gcode(
         if geometry:
             settings = modern_profile_args[modern_profile_args.index("--load-settings") + 1]
             machine = _read_profile_json_payload(Path(settings.split(";")[0]))
-            # Keep even a centred painted model on the physical plate. The
-            # Studio CLI otherwise auto-arranges this input 3MF and moves its
-            # purge tower outside the area shared by the two extruders.
-            manual = bool((plate and "paint" in plate) or geometry["x"] or geometry["y"] or geometry.get("parts")
-                          or geometry.get("edits") or geometry.get("z"))
+            # The editor's (0, 0) is an explicit choice of bed centre too.
+            # Only an independent object list owns its own arrangement.
+            manual = not (plate and (plate.get("layout") or plate.get("extra")))
             bed = _extract_printer_bed_size_mm(machine) if manual else None
             if manual and not bed:
                 raise ValueError("Ukendt pladestørrelse.")
-            model = slice_geometry.load(input_stl)
-            slice_geometry.arrange(model, geometry, (rotation_x_degrees, rotation_y_degrees, rotation_z_degrees), bed)
-            if geometry.get("parts"):
-                model = slice_geometry.combine_parts(model, geometry["parts"], bed)
-            if model.bounds[0, 2] > .001:
-                raise ValueError("Hele modellen svæver. Flyt mindst én del ned på pladen før slicing.")
-            if plate and "paint" in plate:
-                prepared = output_gcode.with_name("paint.3mf")
+            angles = (rotation_x_degrees, rotation_y_degrees, rotation_z_degrees)
+            painted = plate and "paint" in plate
+            prepared = output_gcode.with_name("paint.3mf" if painted else "placed.stl")
+            if painted:
+                model = slice_geometry.load(input_stl, weld=not geometry.get("edits"))
+                slice_geometry.arrange(model, geometry, angles, bed)
+                if geometry.get("parts"):
+                    model = slice_geometry.combine_parts(model, geometry["parts"], bed)
+                bounds = model.metadata.get("part_bounds", [model.bounds])
                 slice_geometry.painted_project(model, plate["paint"], len(plate["rows"]), prepared,
                                                plate.get("part_paint", ()))
+                del model
             else:
-                prepared = output_gcode.with_name("placed.stl")
-                model.export(prepared)
+                bounds = slice_geometry.place_stl(input_stl, prepared, geometry, angles, bed)
+            if min(lo[2] for lo, hi in bounds) > .001:
+                raise ValueError("Hele modellen svæver. Flyt mindst én del ned på pladen før slicing.")
             if plate:
-                bounds = model.metadata.get("part_bounds", [model.bounds])
                 _slice_material_plate(executable, plate, settings, prepared, output_gcode, manual, bounds)
             else:
                 archive = output_gcode.with_name("plate.3mf")
@@ -6968,7 +6907,7 @@ def _slice_stl_to_gcode(
             return
         if plate:
             settings = modern_profile_args[modern_profile_args.index("--load-settings") + 1]
-            source = slice_input_candidates[0][1] if requested_transform else input_stl
+            source = next(candidates())[1] if requested_transform else input_stl
             _slice_material_plate(executable, plate, settings, source, output_gcode)
             return
 
@@ -7113,15 +7052,17 @@ def _slice_stl_to_gcode(
 
         errors: list[str] = []
         has_shared_lib_error = False
-        attempted_corner_origin = any(label == "corner-origin" for label, _path in slice_input_candidates)
+        attempted_corner_origin = False
 
-        for candidate_label, candidate_input in slice_input_candidates:
+        for candidate_label, candidate_input in candidates():
+            attempted_corner_origin |= candidate_label == "corner-origin"
             attempts = _build_attempts(candidate_input)
             _trace(
                 "attempt-batch",
                 {
                     "candidate_label": candidate_label,
                     "candidate_input": str(candidate_input),
+                    "size_bytes": candidate_input.stat().st_size,
                     "attempts": [
                         {
                             "label": attempt_label,
@@ -8475,6 +8416,7 @@ def _process_slice_job_payload(payload: Dict[str, Any]) -> None:
         del _slice_context.job
         _slice_context.__dict__.pop("filaments", None)
         _slice_context.__dict__.pop("color", None)
+        _release_slice_memory()
         with closing(get_conn()) as conn:
             row = conn.execute("SELECT slice_status FROM files WHERE id=? AND slice_job_id=?",
                                (file_id, job_id)).fetchone()
@@ -8584,7 +8526,8 @@ def _run_slice_job(payload: dict, file_id: int, job_id: str, workdir: Path) -> N
             if (payload.get("geometry") or {}).get("edits"):
                 payload["geometry"]["volume_counts"] = model.metadata["volume_counts"]
             source_path = workdir / "import.stl"
-            model.export(source_path)
+            slice_stl.write_binary(model, source_path)
+            del model
             plan = payload.get("plate")
             if plan and "extra" in plan:
                 plan["extra"] = [str(source_path) if path is None else path for path in plan["extra"]]
@@ -18658,7 +18601,7 @@ def api_file_slice(file_id: int):
             raise ValueError("Brug X og Y i objektlisten. Nulstil modellens position først.")
         if (geometry["x"] or geometry["y"]) and plate and plate.get("extra"):
             raise ValueError("Flere separate objekter placeres automatisk. Nulstil X og Y.")
-        if geometry == slice_geometry.transform({}) and not (plate and "paint" in plate):
+        if "geometry" not in body and "parts" not in body and not (plate and "paint" in plate):
             geometry = None
         if match is not None:
             model, _, size = printer_profile.removesuffix(" nozzle").rpartition(" ")

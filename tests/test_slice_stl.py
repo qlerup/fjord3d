@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import trimesh
 
+import slice_geometry
 import slice_stl
 import thumbnail_mesh as tm
 import thumbnail_sources as src
@@ -53,6 +54,62 @@ def test_streamed_3mf_volume_keeps_face_order_and_normals(tmp_path, monkeypatch)
     target = tmp_path / "input.stl"
     slice_stl.write_binary(mesh, target)
     assert target.read_bytes() == header + b"".join(blocks)
+
+
+@pytest.mark.parametrize("scale,angles", [
+    ((100, 100, 100), (0, 0, 0)),
+    ((80, 80, 80), (0, 0, 0)),
+    ((-125, 70, 50), (23, -15, 72)),
+    ((40, -110, -80), (0, 0, 90)),
+])
+def test_streamed_placement_matches_editor_across_blocks(tmp_path, monkeypatch, scale, angles):
+    source, target = tmp_path / "source.stl", tmp_path / "placed.stl"
+    original = trimesh.creation.icosphere(subdivisions=1, radius=23)
+    original.apply_translation([117.25, -40, 120])
+    original.export(source)
+    expected = slice_geometry.load(source)
+    params = slice_geometry.transform(dict(x=49, y=-57, sx=scale[0], sy=scale[1], sz=scale[2]))
+    bed = (330, 320)
+    slice_geometry.arrange(expected, params, angles, bed)
+    monkeypatch.setattr(slice_stl, "BLOCK", 7 * slice_stl.RECORD.itemsize)
+    monkeypatch.setattr(trimesh, "load", lambda *a, **k: pytest.fail("loaded a whole STL"))
+    [bounds] = slice_geometry.place_stl(source, target, params, angles, bed)
+    np.testing.assert_allclose(bounds, expected.bounds, atol=1e-6)
+    np.testing.assert_allclose(bounds.mean(axis=0)[:2], [214, 103])
+    assert slice_stl.binary_count(target) == len(original.faces)
+    data = np.frombuffer(target.read_bytes(), offset=84, dtype=slice_stl.RECORD)
+    np.testing.assert_allclose(data["points"], expected.triangles, atol=2e-5)
+    np.testing.assert_allclose(data["normal"], expected.face_normals, atol=2e-5)
+
+
+def test_streamed_placement_rejects_outside_instead_of_moving_model(tmp_path):
+    source, target = tmp_path / "source.stl", tmp_path / "placed.stl"
+    trimesh.creation.box(extents=[25, 30, 12]).export(source, file_type="stl_ascii")
+    with pytest.raises(ValueError, match="uden for printpladen"):
+        slice_geometry.place_stl(source, target, slice_geometry.transform({"x": 159}), (0, 0, 0), (330, 320))
+    assert not target.exists()
+
+
+def test_streamed_plate_preserves_offsets_order_and_overlap_checks(tmp_path, monkeypatch):
+    a, b, output = (tmp_path / name for name in ("left.stl", "right.3mf", "placed.stl"))
+    cube = trimesh.creation.box(extents=[20, 12, 8])
+    cube.export(a)
+    slice_geometry.painted_project(cube, {}, 1, b)
+    params = slice_geometry.transform({"x": -38, "y": -14})
+    params["parts"] = [dict(path=b, source_plate=1, geometry=slice_geometry.transform({"x": 26, "y": 17}),
+                            rotation=(0, 0, 90))]
+    monkeypatch.setattr(slice_geometry, "combine_parts", lambda *a: pytest.fail("whole plate in memory"))
+    bounds = slice_geometry.place_stl(a, output, params, (0, 0, 0), (330, 320))
+    assert slice_stl.binary_count(output) == 24
+    data = np.frombuffer(output.read_bytes(), offset=84, dtype=slice_stl.RECORD)
+    for box, part, center in zip(bounds, np.split(data["points"], 2), [(127, 146), (191, 177)], strict=True):
+        np.testing.assert_allclose(box, [part.min((0, 1)), part.max((0, 1))], atol=1e-5)
+        np.testing.assert_allclose(box.mean(axis=0)[:2], center)
+    original = output.read_bytes()
+    params["parts"][0]["geometry"].update(x=-36, y=-13)
+    with pytest.raises(ValueError, match="overlapper"):
+        slice_geometry.place_stl(a, output, params, (0, 0, 0), (330, 320))
+    assert output.read_bytes() == original
 
 
 def test_preview_preserves_source_order_and_aligns_positions(tmp_path, monkeypatch):

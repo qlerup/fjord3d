@@ -132,6 +132,73 @@ def test_selected_plate_does_not_turn_modifiers_into_solids(tmp_path, subtype):
         slice_geometry.project_mesh(source, plate=2)
 
 
+def sockets_project(path, *, component=2, paint=False):
+    """Two copies share the same source. Only the first has a through hole."""
+    volumes = []
+    for i, size in enumerate(([20, 12, 10], [6, 4, 14]), 1):
+        slice_geometry.painted_project(trimesh.creation.box(extents=size), {}, 1, path)
+        with zipfile.ZipFile(path) as archive:
+            xml = archive.read("3D/3dmodel.model").decode()
+        if not paint:
+            xml = xml.replace(' paint_color="4"', "")
+        volumes.append(xml.replace('id="1"', f'id="{i}"'))
+    with zipfile.ZipFile(path, "w") as archive:
+        for i, xml in enumerate(volumes, 1):
+            archive.writestr(f"3D/{i}.model", xml)
+        archive.writestr("3D/3dmodel.model", f"""<model xmlns:p="project"><resources>
+            <object id="10"><components>
+            <component p:path="2.model" objectid="{component}" transform="1 0 0 0 1 0 0 0 1 4 -2 0"/>
+            <component p:path="1.model" objectid="1"/></components></object>
+            <object id="11"><components><component p:path="1.model" objectid="1"/></components></object>
+            </resources><build><item objectid="10" transform="1 0 0 0 1 0 0 0 1 25 40 5"/>
+            <item objectid="11" transform="1 0 0 0 1 0 0 0 1 70 40 5"/></build></model>""")
+        archive.writestr("Metadata/model_settings.config", """<config><object id="10">
+            <part id="1" subtype="normal_part"><metadata key="name" value="Socket"/>
+            <metadata key="extruder" value="2"/></part><part id="2" subtype="negative_part"/></object>
+            <object id="11"><part id="1"><metadata key="extruder" value="3"/></part></object></config>""")
+
+
+def test_sockets_are_subtracted_before_placement_and_keep_other_instances_intact(tmp_path):
+    source = tmp_path / "sockets.3mf"
+    sockets_project(source)
+    structure, paint = [], {}
+    mesh = slice_geometry.project_mesh(source, structure=structure, paint=paint)
+    preview = slice_geometry.project_mesh(source, compact=True)
+    assert mesh.is_volume and mesh.volume == pytest.approx(2160 + 2400)
+    assert mesh.center_mass[:2] == pytest.approx([(25*2160 - 4*240 + 70*2400)/4560, 40 + 2*240/4560])
+    assert (mesh.triangles == preview.triangles).all()
+    n, m = mesh.metadata["volume_counts"]
+    assert structure[0]["parts"] == ["Socket"] and structure[0]["ranges"] == [[0, 0, n]]
+    assert structure[1]["ranges"] == [[1, n, 12]] and m == 12
+    assert paint == {str(i): 2 if i < n else 3 for i in range(n + m)}
+
+
+def test_ambiguous_cutters_and_face_paint_are_never_silently_applied(tmp_path):
+    source = tmp_path / "sockets.3mf"
+    sockets_project(source, component=1)
+    with pytest.raises(slice_geometry.ProjectError, match="modifikatorer"):
+        slice_geometry.project_mesh(source, compact=True)
+    sockets_project(source, paint=True)
+    with pytest.raises(slice_geometry.ProjectError, match="malede modeller"):
+        slice_geometry.project_mesh(source, paint={})
+
+
+def test_sockets_near_an_edge_have_no_zero_area_stl_faces(tmp_path):
+    import numpy as np
+    import slice_stl
+
+    solid = trimesh.creation.box(extents=[20, 10, 10]).apply_translation([150, 80, 5])
+    socket = trimesh.creation.box(extents=[4, 4, 14]).apply_translation([157.999999, 80, 5])
+    model = slice_geometry._subtract_negative_parts([solid, socket], 1000)
+    assert model.is_volume and model.volume == pytest.approx(1840)
+    path = tmp_path / "socket.stl"
+    slice_stl.write_binary(model, path)
+    triangles = np.concatenate(list(slice_stl.triangles(path, 1000)))
+    assert len(triangles) == len(model.faces)
+    a, b, c = np.moveaxis(triangles, 1, 0)
+    assert np.all(np.linalg.norm(np.cross(b - a, c - a), axis=1) > 0)
+
+
 def test_incomplete_3mf_palette_is_never_silently_substituted(tmp_path):
     import app
 

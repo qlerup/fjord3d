@@ -5,6 +5,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends libtiff5 libjpe
     && mkdir /studio-libs \
     && cp -L /usr/lib/*/libtiff.so.5 /usr/lib/*/libjpeg.so.8 /studio-libs/
 
+FROM debian:bookworm-slim AS studio-memory
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libjemalloc-dev
+COPY native/studio_scratch.c /src/
+RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-z,defs,-z,relro,-z,now \
+    /src/studio_scratch.c -ljemalloc -o /studio_scratch.so
+
 FROM python:3.11-slim-bookworm AS studio-base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -50,6 +56,7 @@ RUN set -eux; \
         libgl1 \
         libharfbuzz0b \
         libice6 \
+        libjemalloc2 \
         libnss3 \
         libopengl0 \
         libpulse0 \
@@ -273,10 +280,15 @@ RUN set -eux; \
         'run_bambu() {' \
         '    target="$1"' \
         '    shift' \
-        '    if command -v xvfb-run >/dev/null 2>&1; then' \
-        '        xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX +render" "$target" "$@"' \
+        '    if [ -n "${FJORD3D_SLICE_SCRATCH:-}" ]; then' \
+        '        set -- env LD_PRELOAD=libjemalloc.so.2:/usr/local/lib/studio_scratch.so MALLOC_CONF=narenas:1,oversize_threshold:0,retain:true,dirty_decay_ms:0,muzzy_decay_ms:0 "$target" "$@"' \
         '    else' \
-        '        "$target" "$@"' \
+        '        set -- "$target" "$@"' \
+        '    fi' \
+        '    if command -v xvfb-run >/dev/null 2>&1; then' \
+        '        xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX +render" "$@"' \
+        '    else' \
+        '        "$@"' \
         '    fi' \
         '}' \
         'primary="/opt/bambu-studio/appdir/bin/bambu-studio-console"' \
@@ -313,6 +325,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     pip install -U pip setuptools wheel \
     && pip install -r requirements.txt
 
+COPY --from=studio-memory /studio_scratch.so /usr/local/lib/studio_scratch.so
 COPY . .
 
 RUN mkdir -p /app/static/vendor \

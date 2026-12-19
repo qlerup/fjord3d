@@ -66,6 +66,13 @@
       "title": "Bambu Studio / Slicer",
       "fields": [
         {
+          "key": "FJORD3D_MEMORY_MB",
+          "label": "RAM til hele Fjord3D (MiB)",
+          "type": "number",
+          "default": "3072",
+          "hint": "Fælles RAM-loft for Fjord3D og Bambu Studio. Store slicing-job bruger også midlertidig lokal diskplads."
+        },
+        {
           "key": "BAMBUSTUDIO_BIN",
           "label": "Bambu Studio binary",
           "type": "text",

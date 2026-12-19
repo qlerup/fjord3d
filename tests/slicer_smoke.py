@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -12,6 +13,37 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import trimesh
+
+
+def scratch_allocation():
+    """Run in a fresh process with the same allocator as the Studio launcher."""
+    import ctypes
+
+    libc = ctypes.CDLL(None)
+    libc.malloc.argtypes = [ctypes.c_size_t]
+    libc.malloc.restype = ctypes.c_void_p
+    libc.calloc.argtypes = [ctypes.c_size_t, ctypes.c_size_t]
+    libc.calloc.restype = ctypes.c_void_p
+    libc.free.argtypes = [ctypes.c_void_p]
+    directory = os.environ["FJORD3D_SLICE_SCRATCH"]
+    size = 576 * 1024**2
+    for clear in (False, True):
+        ptr = libc.calloc(size, 1) if clear else libc.malloc(size)
+        assert ptr
+        for line in Path("/proc/self/maps").read_text().splitlines():
+            low, high = (int(field, 16) for field in line.split()[0].split("-"))
+            if low <= ptr < high:
+                assert "rw-s" in line and directory in line and "(deleted)" in line, line
+                break
+        else:
+            raise AssertionError("Missing Studio scratch mapping")
+        # Touch two pages only. Reusing an extent must respect calloc's zeroing.
+        for offset in (0, size - 1):
+            byte = ctypes.c_ubyte.from_address(ptr + offset)
+            if clear:
+                assert byte.value == 0
+            byte.value = 173
+        libc.free(ptr)
 
 
 def exercise(app, model, side, diameter, support, sizes=(), objects=False, case=""):
@@ -62,8 +94,12 @@ def exercise(app, model, side, diameter, support, sizes=(), objects=False, case=
         else:
             model_mesh.export(source)
         row = app.upsert_file_record("", source.name, source, "smoke", None)
-        if case == "move":
-            selection["geometry"] = dict(x=14, y=8, sx=-150, sy=120, sz=80)
+        if case in ("move", "center", "scale"):
+            selection["geometry"] = {
+                "move": dict(x=14, y=8, sx=-150, sy=120, sz=80),
+                "center": dict(x=0, y=0, sx=100, sy=100, sz=100),
+                "scale": dict(x=0, y=0, sx=80, sy=80, sz=80),
+            }[case]
     if sizes:
         import slice_materials
         rows = [dict(diameter=size, profile=f"Bambu PLA Basic @BBL {model}" +
@@ -139,10 +175,18 @@ def exercise(app, model, side, diameter, support, sizes=(), objects=False, case=
     assert settings["enable_support"] == settings["support_on_build_plate_only"] == str(int(support))
     if not case:
         assert bool(code.count("; FEATURE: Support")) == support
-    if case == "move":
+    if case in ("move", "center", "scale"):
+        # Check actual extrusions, including a deliberately centred model.
+        # Startup, purge and travel commands are unrelated to part placement.
         wall = code.split("; FEATURE: Outer wall", 1)[1].split("; FEATURE:", 1)[0]
-        xs = [float(n) for n in re.findall(r"^G1 X([0-9.]+) Y[0-9.]+ E", wall, re.M)]
-        assert abs((max(xs) + min(xs))/2 - 179) < 1 and 34 < max(xs) - min(xs) < 37, xs[:6]
+        points = re.findall(r"^G1 X([0-9.]+) Y([0-9.]+) E", wall, re.M)
+        assert points
+        g = selection["geometry"]
+        for axis, key, center, width in ((0, "x", 165, 24), (1, "y", 160, 16)):
+            coords = [float(p[axis]) for p in points]
+            assert abs((max(coords) + min(coords))/2 - center - g[key]) < .2, coords[:6]
+            span = width * abs(g["s" + key]) / 100
+            assert span - 2 < max(coords) - min(coords) < span + .1, coords[:6]
     if side:
         wanted = "1" if side == "left" else "2"
         assert settings["filament_map"] == wanted, settings["filament_map"]
@@ -227,6 +271,14 @@ def cancel_active_slice(app):
 def main():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     with tempfile.TemporaryDirectory() as tmp:
+        library = Path("/usr/local/lib/studio_scratch.so")
+        if library.exists():
+            with tempfile.TemporaryDirectory(dir=tmp) as scratch:
+                env = dict(os.environ, LD_PRELOAD=f"libjemalloc.so.2:{library}", FJORD3D_SLICE_SCRATCH=scratch,
+                           MALLOC_CONF="narenas:1,oversize_threshold:0,retain:true,dirty_decay_ms:0,muzzy_decay_ms:0")
+                subprocess.run([sys.executable, __file__, "--scratch"], check=True, env=env)
+                assert not list(Path(scratch).iterdir())
+                print("OK Studio file-backed allocation, reuse and cleanup")
         for key in ("DATA_DIR", "UPLOAD_ROOT", "TUS_TMP_DIR", "THUMBS_DIR"):
             os.environ[key] = str(Path(tmp) / key)
         import app
@@ -244,7 +296,7 @@ def main():
         exercise(app, "H2C", "", "0.4", False, ("0.4",), case="layout-right")
         for case in ("project-layout", "project-objects"):
             exercise(app, "H3C", "", "0.4", False, ("0.4", "0.6"), objects=True, case=case)
-        for case in ("move", "paint", "project"):
+        for case in ("move", "center", "scale", "paint", "project"):
             exercise(app, "H3C", "", "0.4", False, ("0.4", "0.6") if case == "paint" else (), case=case)
         exercise(app, "H2C", "", "0.4", False, ("0.4", "0.4"), case="paint")
         for model, sizes, objects in [
@@ -272,4 +324,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--scratch"]:
+        scratch_allocation()
+    else:
+        main()

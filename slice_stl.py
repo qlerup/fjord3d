@@ -100,11 +100,11 @@ def triangles(path, max_faces, *, max_coordinate=1e6, preview_warnings=None):
             yield points
 
 
-def mesh(path, max_faces):
+def mesh(path, max_faces, *, max_coordinate=1e6):
     """Weld identical STL corners before transforms, without decimating the print."""
     import trimesh
 
-    points = np.concatenate(list(triangles(path, max_faces))).reshape(-1, 3)
+    points = np.concatenate(list(triangles(path, max_faces, max_coordinate=max_coordinate))).reshape(-1, 3)
     points[points == 0] = 0  # Canonicalise negative zero before comparing bytes.
     _, selected, faces = np.unique(points.view("V12").ravel(), return_index=True, return_inverse=True)
     return trimesh.Trimesh(vertices=points[selected], faces=faces.reshape(-1, 3), process=False)
@@ -118,19 +118,24 @@ def preview_blocks(mesh):
         yield triangles.astype("<f4", copy=False).tobytes()
 
 
+def binary_records(points):
+    """Encode one block of triangles, including normals after the final transform."""
+    normal = np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
+    length = np.linalg.norm(normal, axis=1, keepdims=True)
+    np.divide(normal, length, out=normal, where=length > 0)
+    records = np.zeros(len(points), dtype=RECORD)
+    records["normal"] = normal
+    records["points"] = points
+    return records.tobytes()
+
+
 def binary_blocks(mesh):
     """Stream indexed volumes to a printer or viewer without caching all face normals."""
     yield bytes(80) + len(mesh.faces).to_bytes(4, "little")
     step = BLOCK // RECORD.itemsize
     for start in range(0, len(mesh.faces), step):
         triangles = np.asarray(mesh.vertices)[mesh.faces[start : start + step]]
-        normal = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
-        length = np.linalg.norm(normal, axis=1, keepdims=True)
-        np.divide(normal, length, out=normal, where=length > 0)
-        records = np.zeros(len(triangles), dtype=RECORD)
-        records["normal"] = normal
-        records["points"] = triangles
-        yield records.tobytes()
+        yield binary_records(triangles)
 
 
 def write_binary(mesh, path):
