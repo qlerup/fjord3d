@@ -910,6 +910,8 @@ def check_profile_nozzle_regions(page):
 def check_ring(page):
     """Render a real Studio annulus and check the image as well as the GPU data."""
     import io
+    import re
+    import zipfile
     import numpy as np
     from PIL import Image
 
@@ -924,6 +926,16 @@ def check_ring(page):
         slice_plate(page)
     assert job.value.ok,job.value.text()
     expect(page.locator("#sliceModalStatus")).to_contain_text("Slicing færdig",timeout=60000)
+    # Explicit placement changes where Studio starts the bottom fill. The
+    # widest line can sit on either side of the rounding threshold.
+    # Compare the displayed range with the actual first layer of this print.
+    download = page.request.get(urljoin(page.url, page.get_attribute("#sliceResultDownloadLink", "href")))
+    assert download.ok
+    with zipfile.ZipFile(io.BytesIO(download.body())) as archive:
+        first_layer = archive.read("Metadata/plate_1.gcode").split(b"; CHANGE_LAYER", 2)[1]
+    widths = [float(w) for w in re.findall(rb"^; LINE_WIDTH: ([0-9.]+)", first_layer, re.M)]
+    assert widths and min(widths) == .5 and .606 <= max(widths) < .607, widths
+    widest = f"{max(widths):.3f}".replace(".", ",")
     page.evaluate("""() => {
         const original=window.createLayerScene;
         window.createLayerScene=(modules,canvas,data,palette)=>{
@@ -972,7 +984,7 @@ def check_ring(page):
         solid=green[(.38<d)&(d<.82)]
         assert (solid>85).mean()>.992,"artificial gaps in the skin"
         if first:
-            expect(page.locator("#layerMeasure")).to_contain_text("0,5–0,606 mm")
+            expect(page.locator("#layerMeasure")).to_contain_text(f"0,5–{widest} mm")
             expect(page.locator("#layerMeasure")).to_contain_text("Højde 0,2 mm")
         return d, np.median(solid)
     page.click("#layerTop")
