@@ -1032,6 +1032,21 @@ def check_stage(page, touch=False, run_slice=True):
     expect(page.locator("#plateLabels span:visible")).to_have_count(3)
     expect(page.locator("#plateTree .tree-native")).to_have_count(6)
     expect(page.locator("#sliceModalStartBtn")).to_be_enabled()
+    if not touch:
+        import base64
+        import struct
+        lines = b"".join(struct.pack("<Bhhhh", feature, 5000, 5000, 6000, 5500) for feature in range(4))
+        page.evaluate("stageProbe.stage.slicing({stage:'Genererer væglinjer'})")
+        expect(page.locator("#liveSliceScan")).to_be_visible()
+        page.wait_for_function("!stageProbe.modelGroup.children[0].visible")
+        page.evaluate("preview => stageProbe.stage.slicing({preview})",
+                      {"z": 2.4, "lines": base64.b64encode(lines).decode("ascii")})
+        expect(page.locator("#liveSliceFeatures span:visible")).to_have_count(4)
+        expect(page.locator("#liveSliceZ")).to_have_text("Z 2.4 mm")
+        page.evaluate("stageProbe.stage.slicing(null)")
+        expect(page.locator("#liveSliceKey")).to_be_hidden()
+        assert page.evaluate("stageProbe.modelGroup.children[0].visible")
+
     def visible_meshes():
         return page.evaluate("""() => {
             const {scene,modelGroup,bedMesh,plateGroup}=window.stageProbe;

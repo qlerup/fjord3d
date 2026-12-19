@@ -528,6 +528,17 @@ window.createSliceStage = function ({
     mat.label.style.maxWidth=Math.round(available)+"px";
     return center;
   }
+  let liveSlice;
+  function slicing(progress) {
+    if (progress) {
+      liveSlice ||= window.createLiveSlice(p, render);
+      liveSlice.update(progress);
+    } else if (liveSlice) {
+      liveSlice.destroy();
+      liveSlice=null;
+      render();
+    }
+  }
   function draw() {
     if (!live || !canvas.clientWidth) return;
     const {tool,active} = project(), w = canvas.clientWidth, h = canvas.clientHeight;
@@ -543,6 +554,7 @@ window.createSliceStage = function ({
       const ranges=tool==="paint" && group===p.modelGroup ? sub?.ranges : null;
       if (mesh && (ranges || mesh.geometry.drawRange.count!==Infinity)) window.slicePaint.isolate(mesh,ranges);
     }
+    liveSlice?.sync(models,active,bounds);
     for (const [plate,mat] of mats) {
       mat.node.visible = !isolate;
       if (isolate) { mat.label.hidden=true; continue; }
@@ -735,6 +747,7 @@ window.createSliceStage = function ({
   toolResize?.observe(toolbar);
   function destroy() {
     live = false;
+    liveSlice?.destroy();
     warning.hidden = true;
     toolResize?.disconnect();
     listeners.abort();
@@ -747,6 +760,6 @@ window.createSliceStage = function ({
     selectBox.dispose();
     p.modelGroup = null;
   }
-  return {layout,load,activate,arrangement,positionParts,colorModels,complete,fit,resized,draw,apply,
+  return {slicing,layout,load,activate,arrangement,positionParts,colorModels,complete,fit,resized,draw,apply,
     selectFragment,selectBounds,destroy,bounds:()=>bounds(),get fragment(){return sub?.key || null;},get ranges(){return sub?.ranges;}};
 };

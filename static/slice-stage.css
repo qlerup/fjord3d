@@ -316,3 +316,18 @@
   #volumeWarning {bottom:48px; right:7px; padding:6px 9px; gap:6px; font-size:11px; max-width:calc(100% - 14px)}
   #volumeWarning strong {font-size:12px}
 }
+
+#liveSliceKey {
+  position:absolute; z-index:2; bottom:14px; right:18px; pointer-events:none; padding:9px 13px;
+  max-width:calc(100% - 36px); border:1px solid #546076; border-radius:11px; background:#141a25ed;
+  color:#e4ecfc; font-size:12px; line-height:1.45; font-variant-numeric:tabular-nums;
+}
+#liveSliceZ {color:#b5c5dd; font-weight:500; margin-left:6px}
+#liveSliceFeatures {display:flex; flex-wrap:wrap; gap:4px 11px; margin-top:4px}
+#liveSliceFeatures span::before {content:""; display:inline-block; width:8px; height:8px; margin-right:5px;
+  border-radius:50%; background:var(--path-color)}
+#liveSliceKey:has(~ #volumeWarning:not([hidden])) {bottom:120px}
+@container (width < 700px) {
+  #liveSliceKey {right:7px; bottom:48px; font-size:11px; padding:6px 9px; max-width:calc(100% - 14px)}
+  #liveSliceKey:has(~ #volumeWarning:not([hidden])) {bottom:140px}
+}

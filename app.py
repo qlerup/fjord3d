@@ -17063,9 +17063,11 @@ def api_file_statuses():
             if not user_can_access_file(current_user, row, "view"):
                 continue
             thumb = _thumb_url_for_row(row, "api_file_thumb", file_id=row["id"]) if row["thumb_rel"] else ""
+            progress = json.loads(row["progress"] or "{}")
+            progress.pop("preview", None)  # Only the open slicer needs toolpath samples.
             items.append(dict(_slice_status_fields(row), thumb_status=row["thumb_status"] or "none",
                               thumb_url=thumb, thumb_error=row["thumb_error"] or "",
-                              slice_progress=json.loads(row["progress"] or "{}")))
+                              slice_progress=progress))
     jobs = list_zip_jobs_for_folder(folder) if folder and body.get("zip") else []
     return jsonify(ok=True, items=items, zip_jobs=jobs)
 

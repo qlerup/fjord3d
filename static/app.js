@@ -11118,6 +11118,7 @@
   }
 
   function stopSliceResultWatch() {
+    state.slicePreview?.stage?.slicing(null);
     state.sliceResultFetchToken += 1;
     plateEl("sliceProgress").classList.add("hidden");
     if (els.sliceModalCancelBtn) els.sliceModalCancelBtn.disabled = false;
@@ -11248,6 +11249,7 @@
   }
 
   function showSliceProgress(status, progress = {}) {
+    state.slicePreview?.stage?.slicing(progress || {});
     showStatus(els.sliceModalStatus, "");
     const saving = status === "publishing";
     const stage = saving ? "Gemmer printfil" : status === "queued" ? "Venter i kø"
@@ -11315,8 +11317,8 @@
     if (isSlicePending(source)) {
       state.sliceResultJobId = source.slice_job_id;
       showSliceProgress(status, progress);
-      const writingLayers = progress?.percent >= 75 && progress.percent < 93;
-      scheduleSliceResultWatchTick(status === "queued" ? 2000 : writingLayers ? 400 : 800);
+      const writingLayers = progress?.preview || (progress?.percent >= 75 && progress.percent < 93);
+      scheduleSliceResultWatchTick(status === "queued" ? 2000 : writingLayers ? 300 : 800);
       return;
     }
 

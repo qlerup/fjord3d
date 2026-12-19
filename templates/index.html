@@ -1635,6 +1635,13 @@
               <span>Indlæser model…</span>
             </div>
 
+            <div id="liveSliceKey" hidden>
+              <span id="liveSliceScan">Modelvisning · afventer G-kode</span>
+              <span id="liveSlicePaths" hidden>
+                <strong>Udsnit af G-koden</strong> <b id="liveSliceZ"></b>
+                <span id="liveSliceFeatures"><span>Vægge</span><span>Fyld</span><span>Support</span><span>Overflader</span></span>
+              </span>
+            </div>
             <div id="volumeWarning" role="status" hidden>
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 3 2 21h20L12 3Z M12 9v5 M12 17v.2"/>
@@ -1996,6 +2003,7 @@
 <script src="{{ url_for('static', filename='slice-workspace.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-paint.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-project.js', v=app_build) }}"></script>
+<script src="{{ url_for('static', filename='slice-live.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-stage.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-layer-view.js', v=app_build) }}"></script>
 <script src="{{ url_for('static', filename='slice-fit.js', v=app_build) }}"></script>
