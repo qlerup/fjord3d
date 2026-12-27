@@ -5122,8 +5122,9 @@
     plateEl("paintClear").disabled=!n;
     plateEl("paintCount").textContent=n+(n===1?" malet trekant":" malede trekanter");
   }
+  const supportTints={normal:"#279aff",tree:"#39dd91",underside:"#ffb342"};
   function supportColors(part) {
-    return ["#b6c3d4",supportKind(part)==="tree" ? "#41e098" : "#38baff","#ff475d"];
+    return ["#b6c3d4",supportTints[supportKind(part)],"#ff475d"];
   }
   function redrawPaint() {
     const preview=state.slicePreview;
@@ -5131,13 +5132,16 @@
       const part=workPlate.focus, kind=supportKind(part);
       plateEl("multiSupport").checked=!!workPlate.multiSupport;
       plateEl("supportManual").checked=!workPlate.supportAuto;
-      plateEl("supportKind").disabled=!workPlate.multiSupport;
-      plateEl("supportKind").value=kind;
       const colors=supportColors(part);
-      paintUi.render(colors.map(color=>({color,profile:part.name})),null,true);
+      const tools=workPlate.multiSupport ? [
+        {label:"Normal",kind:"normal",color:supportTints.normal},
+        {label:"Træ",kind:"tree",color:supportTints.tree}
+      ] : [{label:"Støt",color:colors[1]}];
+      paintUi.render([{label:"Visk ud",color:colors[0],value:1},...tools,
+        {label:"Blokér",color:colors[2],value:3}],null,kind);
       paintUi.status(part.supportBack.length,part.supportForward.length);
       const mesh=preview.modelGroup.children.find(n=>n.isMesh);
-      if (mesh) window.slicePaint.display(preview.THREE,mesh,part.supportFaces,colors);
+      if (mesh) window.slicePaint.display(preview.THREE,mesh,part.supportFaces,colors,supportTints.underside);
       paintCount();
       renderSlicePreview();
       return;
@@ -5179,7 +5183,7 @@
           enableSupport();
         paintUi.status(part.supportBack.length,0);
       }
-      window.slicePaint.display(T,mesh,next,supportColors(part));
+      window.slicePaint.display(T,mesh,next,supportColors(part),supportTints.underside);
       paintCount();
       renderSlicePreview();
     } else if (first) replacePaint(next);
@@ -5933,16 +5937,18 @@
       invalidatePlacement();
       redrawPaint();
     };
-    plateEl("supportKind").onchange=e=>{
-      workPlate.focus.supportKind=e.target.value;
-      invalidatePlacement();
-      redrawPaint();
-    };
+    plateEl("supportBelow").onclick=()=>state.slicePreview?.stage.fit("model","below");
     plateEl("supportManual").onchange=e=>{
       workPlate.supportAuto=!e.target.checked;
       invalidatePlacement();
     };
     paintUi=window.bindSlicePaint({
+      preview:()=>state.slicePreview,
+      setSupportKind(kind) {
+        workPlate.focus.supportKind=kind;
+        invalidatePlacement();
+        redrawPaint();
+      },
       canvas:els.slicePreviewCanvas,active:()=>supporting() || (state.sliceActiveTool==="paint" && painting()),
       ready:()=>canChangePlate() && !els.slicePreviewCanvas.hasAttribute("aria-busy") &&
         !els.sliceModal.classList.contains("hidden") && !document.querySelector("dialog[open]"),
@@ -10922,7 +10928,10 @@
     controls.minPolarAngle = 0;
     controls.maxPolarAngle = Math.PI;
     controls.target.set(0, 0, 0);
-    const onControlsChange = () => renderSlicePreview();
+    const onControlsChange = () => {
+      renderSlicePreview();
+      paintUi?.refreshCursor();
+    };
     controls.addEventListener("change", onControlsChange);
 
     const preview = {
@@ -10990,7 +10999,7 @@
       rotate:"Træk i en ring, eller indtast en vinkel",
       scale:"Indtast et slutmål i mm, når proportionerne er låst",
       mirror:"Spejl om en eller flere akser",
-      support:"Vælg ét objekt ad gangen · Træk uden for modellen for at dreje",
+      support:"Supporttypen gælder alle støtteområder på det valgte objekt",
       paint:"Tryk for at male · F1 gendanner grundfarven"
     };
     els.sliceStageToolHint.textContent = hint[mode] || "";
@@ -11001,6 +11010,7 @@
     if (cutTool?.pending) return;
     const previous=state.sliceActiveTool;
     state.sliceActiveTool = mode;
+    paintUi?.hideCursor();
     if (!["cut","split"].includes(mode)) cutTool?.close();
     const isolated=["support","paint","cut","split"].includes(mode);
     els.sliceModal.classList.toggle("model-isolated",isolated);

@@ -347,6 +347,7 @@ window.createSliceStage = function ({
     if (!model) target.z *= .45;
     const named = !model && (which==="plate" ? active.name : project().plates.some(plate=>plate.name));
     const dir = (direction === "above" ? V(0,-.0001,1) :
+      direction === "below" ? V(0,-.0001,-1) :
       which === "all" && mats.size>1 ? V(.16,-1,1.32) :
       named && width<720 ? V(.1,-1,.88) : V(.45,-1,1.3)).normalize();
     const right = V().crossVectors(camera.up,dir).normalize();
@@ -575,6 +576,15 @@ window.createSliceStage = function ({
     if (!live || !canvas.clientWidth) return;
     const {tool,active} = project(), w = canvas.clientWidth, h = canvas.clientHeight;
     camera.updateMatrixWorld();
+    if (canvas.dataset.tool==="support") {
+      const label=document.getElementById("supportView");
+      const z=camera.matrixWorld.elements[10];
+      const view=z<-.08 ? "Set nedefra" : z>.08 ? "Set oppefra" : "Set fra siden";
+      if (label.dataset.view!==view) {
+        label.dataset.view=view;
+        label.textContent=view;
+      }
+    }
     checkVolume(active);
     // Resolve visibility at draw time so late model/bed loads follow the current tool too.
     const isolate = ["cut","split","paint"].includes(tool);

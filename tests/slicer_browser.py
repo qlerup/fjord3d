@@ -590,6 +590,19 @@ def check_painted_project(page):
         if (Object.keys(paint).length) throw Error("Smart fill stopped with protection disabled");
         mesh.geometry.dispose();
         mesh.material.dispose();
+
+        // Both thin sheets face the camera and both lie within the radius.
+        // Only the two connected triangles on the nearest sheet may change.
+        const sheet = new T.BufferGeometry(), vertices = [];
+        for (const z of [0,-.05]) vertices.push(-5,-5,z,5,-5,z,5,5,z,-5,-5,z,5,5,z,-5,5,z);
+        sheet.setAttribute("position",new T.Float32BufferAttribute(vertices,3));
+        sheet.computeVertexNormals();
+        const sheets = new T.Mesh(sheet), marks = {};
+        const brush = new T.Raycaster(new T.Vector3(1,0,50),new T.Vector3(0,0,-1));
+        window.slicePaint.apply(T,sheets,{},marks,brush,{mode:"brush",radius:3,choice:2});
+        if (Object.keys(marks).join()!=="0,1") throw Error("Round brush crossed layers or stopped at a seam");
+        sheet.dispose();
+        sheets.material.dispose();
     }""")
     page.set_viewport_size(dict(width=390, height=844))
     page.click('.quick-slice[data-file-id="1"]')
@@ -1087,8 +1100,13 @@ def check_stage(page, touch=False, run_slice=True):
     expect(page.locator("#supportControls")).to_be_visible()
     expect(page.locator("#paintAdd")).to_be_hidden()
     assert visible_meshes() == [1, True, False]
+    page.click("#supportBelow")
+    expect(page.locator("#supportView")).to_have_text("Set nedefra")
     page.check("#multiSupport")
-    page.select_option("#supportKind", "tree")
+    for kind in ("tree", "normal"):
+        button = page.locator(f'#paintPalette [data-kind="{kind}"]')
+        button.click()
+        expect(button).to_have_attribute("aria-pressed", "true")
     page.select_option("#paintMode", "brush")
     expect(page.locator("#paintSize")).to_be_visible()
     page.select_option("#paintMode", "smart")

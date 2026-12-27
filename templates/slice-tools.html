@@ -46,10 +46,12 @@
         <select id="supportObject" aria-label="Vælg objekt"></select>
       </div>
       <div class="paint-row">
-        <select id="supportKind" aria-label="Supporttype for objekt">
-          <option value="normal">Normal</option><option value="tree">Træ</option>
-        </select>
         <label><input id="supportManual" type="checkbox"> Kun malede områder</label>
+        <button type="button" id="supportBelow">Vis underside</button>
+      </div>
+      <div class="paint-row support-direction">
+        <span>Vender mod pladen</span>
+        <strong id="supportView"></strong>
       </div>
     </div>
     <div class="paint-row">

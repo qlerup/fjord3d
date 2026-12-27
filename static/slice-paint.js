@@ -164,10 +164,35 @@ window.slicePaint = (() => {
     return queue.subarray(0,length);
   }
 
-  function dab(T, mesh, point, direction, values, {mode,radius,choice}, first, end) {
-    const height=mode==="height", limit=radius*radius;
+  // Walk only the front-facing patch under the pointer. A distance test alone
+  // also reaches other shells and the far side of thin walls.
+  function* brushFaces(T,mesh,structure,hit,origin,radius,first,end) {
     const {position,normal}=mesh.geometry.attributes;
+    const links=topology(position,structure);
     const normals=new T.Matrix3().getNormalMatrix(mesh.matrixWorld);
+    const edge=new T.Line3(), near=new T.Vector3(), facing=new T.Vector3();
+    const seen=new Set([hit.faceIndex]), queue=[hit.faceIndex];
+    for (let cursor=0;cursor<queue.length;cursor++) {
+      const face=queue[cursor], start=face*3;
+      yield start;
+      for (let k=0;k<3;k++) {
+        const other=Math.floor(links[start+k]/3);
+        if (other<first || other>=end || seen.has(other)) continue;
+        edge.start.fromBufferAttribute(position,start+k).applyMatrix4(mesh.matrixWorld);
+        edge.end.fromBufferAttribute(position,start+(k+1)%3).applyMatrix4(mesh.matrixWorld);
+        edge.closestPointToPoint(hit.point,true,near);
+        if (near.distanceToSquared(hit.point)>radius*radius) continue;
+        seen.add(other);
+        facing.fromBufferAttribute(normal,other*3).applyMatrix3(normals);
+        if (facing.dot(near.subVectors(origin,edge.start))>0) queue.push(other);
+      }
+    }
+  }
+
+  function dab(T, mesh, hit, ray, structure, values, {mode,radius,choice}, first, end) {
+    const point=hit.point;
+    const height=mode==="height", limit=radius*radius;
+    const {position}=mesh.geometry.attributes;
     const near=new T.Vector3(),tri=new T.Triangle(), changes=new Map();
     const delta=height ? p=>Math.abs(p.z-point.z)*2<=radius : p=>p.distanceToSquared(point)<=limit;
     const minEdge=Math.min(.35,Math.max(.06,radius/8))**2;
@@ -194,10 +219,11 @@ window.slicePaint = (() => {
       return {node,children};
     }
     const a=new T.Vector3(),b=new T.Vector3(),c=new T.Vector3();
-    for (let i=first*3;i<end*3;i+=3) {
+    const faces=mode==="brush" ? brushFaces(T,mesh,structure,hit,ray.origin,radius,first,end)
+      : (function*(){for (let i=first*3;i<end*3;i+=3) yield i;})();
+    for (const i of faces) {
       const old=values[i/3] || 1;
       if (old===choice) continue;
-      if (mode==="brush" && near.fromBufferAttribute(normal,i).applyMatrix3(normals).dot(direction)>=0) continue;
       a.fromBufferAttribute(position,i).applyMatrix4(mesh.matrixWorld);
       b.fromBufferAttribute(position,i+1).applyMatrix4(mesh.matrixWorld);
       c.fromBufferAttribute(position,i+2).applyMatrix4(mesh.matrixWorld);
@@ -223,7 +249,7 @@ window.slicePaint = (() => {
       const hit=ray.intersectObject(mesh,false)[0];
       if (!hit || hit.faceIndex<first || hit.faceIndex>=end) return false;
       if (["brush","sphere","height"].includes(mode))
-        changes=dab(T,mesh,hit.point,ray.ray.direction,values,settings,first,end);
+        changes=dab(T,mesh,hit,ray.ray,part.structure,values,settings,first,end);
       else if (mode==="face") faces=[hit.faceIndex];
       else faces=region(T,mesh,part.structure,values,hit.faceIndex,settings,first,end);
     }
@@ -252,7 +278,7 @@ window.slicePaint = (() => {
 
   // Draw only detailed triangles as a separate surface. Picking always uses
   // the source mesh so that subdivision never invalidates a saved face ID.
-  function display(T,mesh,values,colors) {
+  function display(T,mesh,values,colors,underside=null) {
     const {geometry,material}=mesh;
     const pos=geometry.attributes.position;
     const current=overlays.get(mesh)?.surface;
@@ -264,11 +290,20 @@ window.slicePaint = (() => {
     }
     const palette=colors.map(hex=>new T.Color(hex));
     const details=[];
+    const down=underside && new T.Color(underside);
+    const normal=new T.Vector3();
+    const worldNormals=down && new T.Matrix3().getNormalMatrix(mesh.matrixWorld);
+    function baseColor(i) {
+      if (down && normal.fromBufferAttribute(geometry.attributes.normal,i).applyMatrix3(worldNormals).normalize().z < -.001)
+        return down;
+      return palette[0];
+    }
     if (values) {
       if (!geometry.attributes.color) geometry.setAttribute("color",new T.BufferAttribute(new Float32Array(pos.count*3),3));
       const layer=geometry.attributes.color;
       for (let i=0;i<pos.count;i+=3) {
-        const value=values[i/3] || 1, col=palette[value-1] || palette[0];
+        const value=values[i/3] || 1;
+        const col=(typeof value==="number" && value>1 && palette[value-1]) || baseColor(i);
         if (typeof value==="string") details.push(i);
         for (let j=i;j<i+3;j++) layer.setXYZ(j,col.r,col.g,col.b);
       }
@@ -283,10 +318,10 @@ window.slicePaint = (() => {
     let size=0;
     for (const i of details) unpack(values[i/3],()=>{size+=9;});
     const vertices=new Float32Array(size),rgb=new Float32Array(size);
-    let at=0;
+    let at=0, base;
     function write(a,b,c,tree) {
       if (typeof tree==="number") {
-        const color=palette[tree-1] || palette[0];
+        const color=tree===1 ? base : palette[tree-1] || base;
         for (const p of [a,b,c]) {
           p.toArray(vertices,at);
           color.toArray(rgb,at);
@@ -301,6 +336,7 @@ window.slicePaint = (() => {
     let index=0;
     for (const i of details) {
       offsets[index++]=at/3;
+      base=baseColor(i);
       const tree=unpack(values[i/3]);
       write(v(i),v(i+1),v(i+2),mesh.userData.mirrored?.[i/3] ? reflect(tree) : tree);
     }
@@ -310,7 +346,7 @@ window.slicePaint = (() => {
     detail.setAttribute("color",new T.BufferAttribute(rgb,3));
     detail.computeVertexNormals();
     const surface=new T.Mesh(detail,material.clone());
-    Object.assign(surface.material,{polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
+    Object.assign(surface.material,{polygonOffset:true,polygonOffsetFactor:0,polygonOffsetUnits:-1});
     mesh.add(surface);
     // Each original triangle can expand to a different number of vertices.
     // Map both ends of the visible interval to the detailed surface.
@@ -333,14 +369,62 @@ window.slicePaint = (() => {
   return {apply,display,isolate,span,plan,remap};
 })();
 
-window.bindSlicePaint = function ({canvas,active,open,close,limit,add,change,setColor,undo,redo,clear,ready}) {
+window.bindSlicePaint = function ({canvas,preview,active,open,close,limit,add,change,setColor,setSupportKind,undo,redo,clear,ready}) {
   const el=id=>document.getElementById(id);
   const tool=el("paintMode"), size=el("paintSize");
   const palette=el("paintPalette"), message=el("paintMessage"), slider=el("paintAngle");
   const whole=el("paintSelection"), tint=el("paintTint");
   let stroke,down,choice="";
   const report=text=>{ message.hidden=!text;message.textContent=text; };
+  const radius=()=>Math.max(.1,Math.min(200,size.valueAsNumber || 3));
+  const cursor=document.createElement("div");
+  cursor.id="paintCursor";
+  cursor.hidden=true;
+  cursor.setAttribute("aria-hidden","true");
+  canvas.after(cursor);
+  let pointer, frame;
+  function hideCursor() {
+    pointer=null;
+    cursor.hidden=true;
+  }
+  function refreshCursor() {
+    if (!pointer || frame) return;
+    frame=requestAnimationFrame(()=>{
+      frame=null;
+      cursor.hidden=true;
+      if (!pointer || !active() || !ready() || !choice || !["brush","sphere"].includes(tool.value)) return;
+      const p=preview(), mesh=p?.modelGroup?.children.find(n=>n.isMesh);
+      if (!mesh) return;
+      const rect=canvas.getBoundingClientRect();
+      const x=pointer.clientX-rect.left, y=pointer.clientY-rect.top;
+      if (x<0 || y<0 || x>=rect.width || y>=rect.height) return;
+      const ray=new p.THREE.Raycaster();
+      ray.setFromCamera({x:x*2/rect.width-1,y:1-y*2/rect.height},p.camera);
+      const hit=ray.intersectObject(mesh,false)[0];
+      if (!hit) return;
+      // The projection's vertical scale converts the diameter at the hit depth to CSS pixels.
+      const depth=-hit.point.applyMatrix4(p.camera.matrixWorldInverse).z;
+      const diameter=radius()*rect.height*p.camera.projectionMatrix.elements[5]/depth;
+      if (!(diameter>0)) return;
+      cursor.style.width=cursor.style.height=diameter+"px";
+      cursor.style.left=x+"px";
+      cursor.style.top=y+"px";
+      cursor.hidden=false;
+    });
+  }
+  function trackPointer(e) {
+    if (!active() || !["brush","sphere"].includes(tool.value)) return;
+    pointer=e;
+    refreshCursor();
+  }
+  canvas.addEventListener("pointermove",trackPointer,true);
+  canvas.addEventListener("pointerdown",trackPointer,true);
+  canvas.addEventListener("pointerleave",hideCursor);
+  canvas.addEventListener("pointercancel",hideCursor);
+  canvas.addEventListener("pointerup",e=>{if(e.pointerType==="touch") hideCursor();});
+  size.addEventListener("input",refreshCursor);
   function updateTool() {
+    hideCursor();
     const height=tool.value==="height";
     const sized=["brush","sphere","height"].includes(tool.value);
     el("paintAngleRow").hidden=tool.value!=="smart";
@@ -355,13 +439,18 @@ window.bindSlicePaint = function ({canvas,active,open,close,limit,add,change,set
   }
   function mark() {
     for (const b of palette.children) {
-      const current=b.value===(choice || "1");
+      const current=b.value===(choice || "1") && (!b.dataset.kind || b.dataset.kind===selectedKind);
       b.setAttribute("aria-pressed",String(current));
-      if (current) tint.value=b.dataset.color;
+      if (current) {
+        cursor.style.color=b.dataset.color;
+        tint.value=b.dataset.color;
+      }
     }
   }
-  let supportMode=false, savedChoice="", supportChoice="2";
-  function render(rows, fragment, support=false) {
+  let supportMode=false, savedChoice="", supportChoice="2", selectedKind;
+  function render(rows, fragment, kind=null) {
+    const support=!!kind;
+    selectedKind=kind;
     if (support!==supportMode) {
       if (support) { savedChoice=choice; choice=supportChoice; }
       else { supportChoice=choice; choice=savedChoice; }
@@ -373,15 +462,21 @@ window.bindSlicePaint = function ({canvas,active,open,close,limit,add,change,set
     palette.setAttribute("aria-label",support ? "Mal support" : "Filamentfarver");
     palette.replaceChildren();
     for (const [i,row] of rows.entries()) {
-      const n=String(i+1), short=support ? ["Visk ud","Støt","Blokér"][i] : "F"+n;
-      const name=[short,row.profile.split(" @")[0],row.color.toUpperCase()].join(" · ");
+      const n=String(support ? row.value || 2 : i+1), short=support ? row.label : "F"+n;
+      const name=support ? short : [short,row.profile.split(" @")[0],row.color.toUpperCase()].join(" · ");
       const b=document.createElement("button"),swatch=document.createElement("i");
       b.type="button";b.value=n;b.title=name;
       b.setAttribute("aria-label",name);
       b.dataset.color=row.color;
       swatch.style.backgroundColor=row.color;
       b.append(swatch,short);
-      b.onclick=()=>{choice=n;mark();report("");};
+      if (row.kind) b.dataset.kind=row.kind;
+      b.onclick=()=>{
+        choice=n;
+        if (row.kind && row.kind!==selectedKind) setSupportKind(row.kind);
+        else mark();
+        report("");
+      };
       palette.append(b);
     }
     if (rows.length<2) choice="";
@@ -395,7 +490,7 @@ window.bindSlicePaint = function ({canvas,active,open,close,limit,add,change,set
   function paint(e,first,selection=false) {
     if (!active() || !ready() || !choice) return false;
     const mode=selection?"selection":tool.value;
-    const mm=Math.max(.1,Math.min(200,size.valueAsNumber || 3));
+    const mm=radius();
     try {
       const updated=change(e,first,{mode,choice:Number(choice),angle:slider.valueAsNumber,
         radius:mm,protect:el("paintProtect").checked});
@@ -466,5 +561,5 @@ window.bindSlicePaint = function ({canvas,active,open,close,limit,add,change,set
     }
   });
   updateTool();
-  return {render,status,report};
+  return {render,status,report,refreshCursor,hideCursor};
 };

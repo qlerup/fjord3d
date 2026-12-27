@@ -252,13 +252,26 @@
 #paintPanel #paintClear {min-height:26px; padding:4px 8px; color:#ffd2bb}
 #paintCount {font-variant-numeric:tabular-nums; padding-left:3px}
 #slicePreviewCanvas:is([data-tool=paint],[data-tool=support]) {cursor:crosshair}
+#paintCursor {
+  position:absolute; z-index:2; pointer-events:none; transform:translate(-50%,-50%);
+  box-sizing:border-box; border:2px solid currentColor; border-radius:50%;
+  box-shadow:0 0 0 1px #111b, inset 0 0 0 1px #111b;
+  background:color-mix(in srgb,currentColor 14%,transparent);
+}
 #supportControls .paint-row {margin-bottom:5px; justify-content:space-between}
 #supportControls select {color-scheme:dark; color:#eef2f8; background:#323d4d; border:1px solid #596679;
   padding:4px; height:32px; border-radius:6px; min-width:0; flex:1}
 #supportControls label {white-space:nowrap; gap:4px}
 #supportControls input {accent-color:#ff9256}
+.support-direction {color:#ced9e7; font-size:11px}
+.support-direction span {display:flex; align-items:center; gap:6px}
+.support-direction span::before {content:""; width:11px; height:11px; border-radius:50%; background:#ffb342}
+.support-direction strong {font-weight:600; color:#fff}
+#supportBelow {background:#ffffff17; padding:4px 8px}
 #paintPanel.support-mode :is(#paintAdd,#paintTintControl,#paintSelection) {display:none}
-#paintPanel.support-mode #paintPalette button {flex:1; justify-content:center}
+#paintPanel.support-mode #paintPalette {flex-wrap:wrap}
+#paintPanel.support-mode #paintPalette button {flex:1 0 auto; justify-content:center; padding-inline:5px}
+#paintPanel.support-mode #paintPalette i {width:14px; height:14px}
 #sliceModal:has(#slicePreviewCanvas[data-tool=paint]) #plateAssignments > label:has(#plateMode) {display:none}
 @container (width < 560px) {
   .slice-stage-tool-strip .slice-stage-tool-btn {min-width:29px; padding:7px 4px}
