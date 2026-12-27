@@ -94,6 +94,26 @@ def validate(layers, count):
             convert(value, count)
 
 
+def support_layers(layers, size):
+    if not isinstance(layers, list) or len(layers) != size:
+        raise ValueError("Der mangler supportvalg for en model.")
+    result = []
+    for layer in layers:
+        if not isinstance(layer, dict) or layer.get("type") not in (
+                "normal(auto)", "tree(auto)", "normal(manual)", "tree(manual)"):
+            raise ValueError("Ugyldig supporttype.")
+        result.append({"type": layer["type"], "faces": layer.get("faces", {})})
+    validate([item["faces"] for item in result], 3)
+    return result
+
+
+def support_code(value):
+    # The editor reserves 1 for erasing. Studio uses state 0 for untouched
+    # triangles, 1 for enforcers and 2 for blockers. Keep split nodes intact.
+    raw = code(value) if type(value) is int else value
+    return re.sub("0C|8|4", lambda m: {"4": "0", "8": "4", "0C": "8"}[m[0]], raw)
+
+
 def merge(mesh, layers, count, palette=None):
     """Apply validated per-model assignments to a server-built mesh in order."""
     validate(layers, count)

@@ -1,7 +1,7 @@
 /* Compact, in-canvas tool options. Toolbar dimensions never affect the camera. */
 .slice-studio-stage {container-type:size}
 .slice-stage-toolbar {width:max-content; max-width:calc(100% - 14px); gap:5px}
-.slice-stage-tool-strip .slice-stage-tool-btn {transition:none}
+.slice-stage-tool-strip .slice-stage-tool-btn {transition:none; white-space:nowrap}
 /* Changes to the warning text must not resize the canvas mid-drag. */
 .slice-preview-meta {height:54px; overflow:auto; align-content:center; padding:5px}
 @container (width < 790px) {
@@ -251,7 +251,14 @@
 .paint-summary {justify-content:space-between; color:#bcc8d8; border-top:1px solid #ffffff1f; padding-top:3px}
 #paintPanel #paintClear {min-height:26px; padding:4px 8px; color:#ffd2bb}
 #paintCount {font-variant-numeric:tabular-nums; padding-left:3px}
-#slicePreviewCanvas[data-tool=paint] {cursor:crosshair}
+#slicePreviewCanvas:is([data-tool=paint],[data-tool=support]) {cursor:crosshair}
+#supportControls .paint-row {margin-bottom:5px; justify-content:space-between}
+#supportControls select {color-scheme:dark; color:#eef2f8; background:#323d4d; border:1px solid #596679;
+  padding:4px; height:32px; border-radius:6px; min-width:0; flex:1}
+#supportControls label {white-space:nowrap; gap:4px}
+#supportControls input {accent-color:#ff9256}
+#paintPanel.support-mode :is(#paintAdd,#paintTintControl,#paintSelection) {display:none}
+#paintPanel.support-mode #paintPalette button {flex:1; justify-content:center}
 #sliceModal:has(#slicePreviewCanvas[data-tool=paint]) #plateAssignments > label:has(#plateMode) {display:none}
 @container (width < 560px) {
   .slice-stage-tool-strip .slice-stage-tool-btn {min-width:29px; padding:7px 4px}

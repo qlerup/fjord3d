@@ -1083,6 +1083,19 @@ def check_stage(page, touch=False, run_slice=True):
     assert visible_meshes() == [3, True, True]
     expect(page.locator("#plateLabels span:visible")).to_have_count(3)
 
+    page.click("#sliceToolSupportBtn")
+    expect(page.locator("#supportControls")).to_be_visible()
+    expect(page.locator("#paintAdd")).to_be_hidden()
+    assert visible_meshes() == [1, True, False]
+    page.check("#multiSupport")
+    page.select_option("#supportKind", "tree")
+    page.select_option("#paintMode", "brush")
+    expect(page.locator("#paintSize")).to_be_visible()
+    page.select_option("#paintMode", "smart")
+    expect(page.locator("#paintAngle")).to_be_visible()
+    page.uncheck("#multiSupport")
+    page.click("#paintFinish")
+    expect(page.locator("#sliceToolSplitBtn")).to_have_attribute("title", "opdel (Beta)")
     for start, finish in [("#sliceToolCutBtn", "#cutClose"), ("#sliceToolSplitBtn", "#splitClose"),
                           ("#sliceToolPaintBtn", "#paintFinish")]:
         page.click(start)

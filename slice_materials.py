@@ -83,6 +83,29 @@ def single_flow_args(machine, flows, side):
     return args
 
 
+def nozzle_margins(machine, width):
+    """Widths reachable by just one nozzle on a dual-extruder bed."""
+    areas = machine.get("extruder_printable_area")
+    if not isinstance(areas, list) or len(areas) != 2 or re.search(
+            r"\b[PH]3C\b", str(machine.get("printer_model") or machine.get("name")), re.I):
+        return {}
+    try:
+        ranges = []
+        for area in areas:
+            points = [tuple(map(float, pair.split("x"))) for pair in area.split(",")]
+            xs = sorted({x for x, y in points})
+            ys = {y for x, y in points}
+            if len(xs) != 2 or len(ys) != 2 or len(set(points)) != 4:
+                return {}
+            ranges.append(xs)
+    except (ValueError, AttributeError):
+        return {}
+    (left, end), (start, right) = ranges
+    if not (left == 0 <= start < end <= right == width):
+        return {}
+    return {"left_only_mm": start, "right_only_mm": width - end}
+
+
 def machine_settings(path, read):
     """Resolve the same local machine inheritance for discovery and preview.
 

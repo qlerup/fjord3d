@@ -47,6 +47,39 @@ def write(tmp_path, plates):
     return path
 
 
+def test_support_project(tmp_path):
+    supports = [dict(type="tree(manual)", faces={"1": 2, "2": 3, "5": "48483"})]
+    path = write(tmp_path, [dict(PLATE, supports=supports, multi_support=True, support_enabled=True)])
+    plate, = project.manifest(path)
+    assert plate["supports"] == supports and plate["multi_support"] and plate["support_enabled"]
+    with zipfile.ZipFile(path) as archive:
+        xml = archive.read("3D/3dmodel.model")
+        assert b'paint_color="8" paint_supports="4"' in xml
+        assert b'paint_supports="8"' in xml and b'paint_supports="04043"' in xml
+        assert b'key="support_type" value="tree(manual)"' in archive.read("Metadata/model_settings.config")
+
+
+def test_support_objects(tmp_path):
+    boxes = [trimesh.creation.box().apply_translation([x, 5, .5]) for x in (4, 8)]
+    mesh = trimesh.util.concatenate(boxes)
+    mesh.metadata.update(part_counts=[12, 12], part_bounds=[b.bounds for b in boxes])
+    layers = [dict(type="tree(manual)", faces={"1": 2}), dict(type="normal(auto)", faces={"1": 3})]
+    path = tmp_path / "objects.3mf"
+    geometry.painted_project(mesh, {}, 1, path, [{}], layers)
+    with zipfile.ZipFile(path) as archive:
+        xml = archive.read("3D/3dmodel.model")
+        assert xml.count(b"<object ") == 2 and xml.count(b"<item ") == 2
+        assert xml.index(b'paint_supports="4"') < xml.index(b'</object>') < xml.index(b'paint_supports="8"')
+        config = archive.read("Metadata/model_settings.config")
+        assert config.index(b'tree(manual)') < config.index(b'</object>') < config.index(b'normal(auto)')
+    for invalid in [[], [{}], [dict(type="invalid")], [dict(type="tree(auto)", faces={"1": 4})]]:
+        with pytest.raises(ValueError):
+            paint.support_layers(invalid, 1)
+    layers[0]["faces"] = {"12": 2}
+    with pytest.raises(ValueError):
+        geometry.painted_project(mesh, {}, 1, path, [{}], layers)
+
+
 def test_plate_names_round_trip_in_manifest_and_studio_metadata(tmp_path):
     name = "Låg & hængsler <2>"
     path = write(tmp_path, [dict(PLATE, name="  "+name+"  "), dict(PLATE, models=[], name="Ekstra"), PLATE])
@@ -314,6 +347,25 @@ def library(tmp_path, monkeypatch):
     with tempfile.TemporaryDirectory() as scratch:
         monkeypatch.setattr(app.cut_queue.drafts, "root", Path(scratch)/"drafts")
         yield app, app.app.test_client(), entry, source
+
+
+def test_support_queue(library, monkeypatch):
+    app, client, entry, source = library
+    with client.session_transaction() as session:
+        session["_user_id"] = "1"
+    monkeypatch.setattr(app, "_start_slice_worker_if_needed", lambda: None)
+    monkeypatch.setattr(app, "_validate_selected_slice_profiles", lambda *args, **kwargs: "")
+    monkeypatch.setattr(app, "_resolve_bambustudio_executable", lambda: "")
+    monkeypatch.setattr(app, "SLICING_DISABLED", False)
+    endpoint = f"/api/files/{entry['id']}/slice"
+    layers = [dict(type="normal(manual)", faces={"2": 2}), dict(type="tree(auto)", faces={"3": 3})]
+    assert client.post(endpoint, json=dict(supports=layers)).status_code == 400
+    response = client.post(endpoint, json=dict(parts=[{"file_id": entry["id"], "geometry": {"x": 40}}],
+                                               supports=layers))
+    assert response.status_code == 200, response.json
+    job = app._next_slice_job()
+    assert job["support_mode"] == "on"
+    assert job["geometry"]["supports"] == layers
 
 
 def test_save_in_library_permissions_reopen_and_rollback(library, monkeypatch):

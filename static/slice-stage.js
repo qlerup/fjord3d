@@ -135,7 +135,35 @@ window.createSliceStage = function ({
     group.updateMatrixWorld(true);
   }
 
-  function buildMat(plate, width, depth) {
+  function nozzleBand(node,width,depth,span,side) {
+    if (!(span>0 && span<width)) return;
+    const texture=document.createElement("canvas");
+    texture.height=1024;
+    texture.width=Math.max(16,Math.round(1024*span/depth));
+    const ctx=texture.getContext("2d");
+    ctx.fillStyle="#151c2d99";
+    ctx.fillRect(0,0,texture.width,texture.height);
+    ctx.strokeStyle="#ffc57888";
+    ctx.lineWidth=4;
+    for (let y=-texture.width;y<texture.height;y+=36) {
+      ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(texture.width,y+texture.width); ctx.stroke();
+    }
+    ctx.translate(texture.width/2,512);
+    ctx.rotate(side<0 ? -Math.PI/2 : Math.PI/2);
+    ctx.fillStyle="#202839";
+    ctx.fillRect(-240,-19,480,38);
+    ctx.textAlign="center"; ctx.textBaseline="middle";
+    ctx.fillStyle="#ffda9d"; ctx.font="bold 24px sans-serif";
+    ctx.fillText((side<0 ? "Kun venstre dyse" : "Kun højre dyse")+" · "+span+" mm",0,0);
+    const map=new T.CanvasTexture(texture);
+    map.colorSpace=T.SRGBColorSpace;
+    const band=new T.Mesh(new T.PlaneGeometry(span,depth),
+      new T.MeshBasicMaterial({map,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2}));
+    band.position.set(side*(width-span)/2,0,.08);
+    band.renderOrder=3;
+    node.add(band);
+  }
+  function buildMat(plate, width, depth, left, right) {
     const node = new T.Group(), label = document.createElement("span");
     const bed = new T.Mesh(new T.BoxGeometry(width, depth, 2.2),
       new T.MeshStandardMaterial({color:0x404956, roughness:0.9}));
@@ -144,11 +172,14 @@ window.createSliceStage = function ({
     scene.add(node);
     label.setAttribute("data-plate",plate.id);
     labels.append(label);
-    return {node,bed,label,width,depth,origin:node.position};
+    nozzleBand(node,width,depth,left,-1);
+    nozzleBand(node,width,depth,right,1);
+    return {node,bed,label,width,depth,left,right,origin:node.position};
   }
   function dropMat(mat) {
     mat.label.remove();
     scene.remove(mat.node);
+    for (const child of mat.node.children) child.material.map?.dispose();
     dispose(mat.node);
   }
   function dropModel(record) {
@@ -173,9 +204,10 @@ window.createSliceStage = function ({
       const bed = plate === active ? {} : plate.setup?.bed || {};
       const w = bed.width_mm || p.bedWidthMm, d = bed.depth_mm || p.bedDepthMm;
       let mat = mats.get(plate);
-      if (!mat || mat.width !== w || mat.depth !== d) {
+      const {left_only_mm:left,right_only_mm:right}=(plate===active ? p.nozzleBed : bed) || {};
+      if (!mat || mat.width !== w || mat.depth !== d || mat.left!==left || mat.right!==right) {
         if (mat) dropMat(mat);
-        mat = buildMat(plate, w, d);
+        mat = buildMat(plate, w, d, left, right);
         mats.set(plate, mat);
       }
       const selected = plate === active;

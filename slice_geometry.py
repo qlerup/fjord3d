@@ -696,9 +696,21 @@ def combine_parts(primary, parts, bed):
     return combined
 
 
-def painted_project(mesh, assignments, count, path, other_parts=()):
+def painted_project(mesh, assignments, count, path, other_parts=(), supports=None):
     """Pass only normalized per-face assignments and printable geometry to Studio."""
     colors = slice_paint.merge(mesh, [assignments, *other_parts], count)
+    sizes = mesh.metadata.get("part_counts", [len(mesh.faces)])
+    markings = {}
+    if supports:
+        supports = slice_paint.support_layers(supports, len(sizes))
+        markings = slice_paint.merge(mesh, [s["faces"] for s in supports], 3)
+        if len({s["type"] for s in supports}) == 1:
+            # Keep assemblies together, including parts intentionally above Z=0.
+            sizes = [len(mesh.faces)]
+        elif any(abs(lo[2]) > .001 for lo, hi in mesh.metadata["part_bounds"]):
+            raise ValueError("Ved forskellige supporttyper skal hvert objekt stå på pladen.")
+    else:
+        sizes = [len(mesh.faces)]
     mesh.merge_vertices()
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -709,12 +721,39 @@ def painted_project(mesh, assignments, count, path, other_parts=()):
                    'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')
         with z.open("3D/3dmodel.model", "w") as model:
             model.write(b'<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">'
-                        b'<resources><object type="model" id="1"><mesh><vertices>')
-            for x, y, zval in mesh.vertices:
-                model.write(f'<vertex x="{x}" y="{y}" z="{zval}"/>'.encode())
-            model.write(b'</vertices><triangles>')
-            for i, (a, b, c) in enumerate(mesh.faces):
-                color = colors.get(i, 1)
-                code = slice_paint.code(color) if type(color) is int else color
-                model.write(f'<triangle v1="{a}" v2="{b}" v3="{c}" paint_color="{code}"/>'.encode())
-            model.write(b'</triangles></mesh></object></resources><build><item objectid="1"/></build></model>')
+                        b'<resources>')
+            config = ET.Element("config")
+            start = 0
+            for oid, size in enumerate(sizes, 1):
+                faces = mesh.faces[start:start+size]
+                vertices = mesh.vertices
+                if len(sizes) > 1:
+                    ids, local = np.unique(faces.ravel(), return_inverse=True)
+                    vertices, faces = mesh.vertices[ids], local.reshape(-1, 3)
+                model.write(f'<object type="model" id="{oid}"><mesh><vertices>'.encode())
+                for x, y, zval in vertices:
+                    model.write(f'<vertex x="{x}" y="{y}" z="{zval}"/>'.encode())
+                model.write(b'</vertices><triangles>')
+                for i, (a, b, c) in enumerate(faces, start):
+                    detail = ""
+                    if not supports or i in colors:
+                        color = colors.get(i, 1)
+                        code = slice_paint.code(color) if type(color) is int else color
+                        detail = f' paint_color="{code}"'
+                    if i in markings:
+                        detail += f' paint_supports="{slice_paint.support_code(markings[i])}"'
+                    model.write(f'<triangle v1="{a}" v2="{b}" v3="{c}"{detail}/>'.encode())
+                model.write(b'</triangles></mesh></object>')
+                start += size
+                if supports:
+                    obj = ET.SubElement(config, "object", id=str(oid))
+                    for key, value in (("enable_support", "1"), ("support_type", supports[oid-1]["type"]),
+                                       ("support_style", "default")):
+                        ET.SubElement(obj, "metadata", key=key, value=value)
+                    ET.SubElement(obj, "part", id=str(oid), subtype="normal_part")
+            model.write(b'</resources><build>')
+            for oid in range(1, len(sizes)+1):
+                model.write(f'<item objectid="{oid}"/>'.encode())
+            model.write(b'</build></model>')
+        if supports:
+            z.writestr("Metadata/model_settings.config", ET.tostring(config))

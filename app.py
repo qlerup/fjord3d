@@ -2363,6 +2363,7 @@ def _collect_printer_profile_bed_sizes(profile_root: str = "") -> dict[str, dict
                 beds[name] = {
                     "width_mm": float(bed_size[0]),
                     "depth_mm": float(bed_size[1]),
+                    **slice_materials.nozzle_margins(effective, bed_size[0]),
                 }
                 if height and 1 <= height[0] <= 2000:
                     beds[name]["height_mm"] = height[0]
@@ -6882,15 +6883,17 @@ def _slice_stl_to_gcode(
                 raise ValueError("Ukendt pladestørrelse.")
             angles = (rotation_x_degrees, rotation_y_degrees, rotation_z_degrees)
             painted = plate and "paint" in plate
-            prepared = output_gcode.with_name("paint.3mf" if painted else "placed.stl")
-            if painted:
+            supports = geometry.get("supports")
+            prepared = output_gcode.with_name("paint.3mf" if painted or supports else "placed.stl")
+            if painted or supports:
                 model = slice_geometry.load(input_stl, weld=not geometry.get("edits"))
                 slice_geometry.arrange(model, geometry, angles, bed)
                 if geometry.get("parts"):
                     model = slice_geometry.combine_parts(model, geometry["parts"], bed)
                 bounds = model.metadata.get("part_bounds", [model.bounds])
-                slice_geometry.painted_project(model, plate["paint"], len(plate["rows"]), prepared,
-                                               plate.get("part_paint", ()))
+                layers = [plate["paint"], *plate["part_paint"]] if painted else [{} for _ in bounds]
+                slice_geometry.painted_project(model, layers[0], len(plate["rows"]) if painted else 1,
+                                               prepared, layers[1:], supports)
                 del model
             else:
                 bounds = slice_geometry.place_stl(input_stl, prepared, geometry, angles, bed)
@@ -18601,7 +18604,13 @@ def api_file_slice(file_id: int):
             raise ValueError("Brug X og Y i objektlisten. Nulstil modellens position først.")
         if (geometry["x"] or geometry["y"]) and plate and plate.get("extra"):
             raise ValueError("Flere separate objekter placeres automatisk. Nulstil X og Y.")
-        if "geometry" not in body and "parts" not in body and not (plate and "paint" in plate):
+        if "supports" in body:
+            if fast_slice or (plate and (plate.get("layout") or plate.get("extra"))):
+                raise ValueError("Mal support på separate modeller i 3D-visningen.")
+            geometry["supports"] = slice_paint.support_layers(body["supports"], 1 + len(geometry.get("parts", [])))
+            support_mode, support_type, support_style = "on", "", ""
+            process_overrides["enable_support"] = True
+        elif "geometry" not in body and "parts" not in body and not (plate and "paint" in plate):
             geometry = None
         if match is not None:
             model, _, size = printer_profile.removesuffix(" nozzle").rpartition(" ")

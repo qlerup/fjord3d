@@ -40,6 +40,18 @@
   {% include 'slice-cut.html' %}
   {% include 'slice-split.html' %}
   <div data-tool="paint" id="paintPanel" hidden class="stage-inputs">
+    <div id="supportControls" hidden>
+      <div class="paint-row">
+        <label><input id="multiSupport" type="checkbox"> Multi support</label>
+        <select id="supportObject" aria-label="Vælg objekt"></select>
+      </div>
+      <div class="paint-row">
+        <select id="supportKind" aria-label="Supporttype for objekt">
+          <option value="normal">Normal</option><option value="tree">Træ</option>
+        </select>
+        <label><input id="supportManual" type="checkbox"> Kun malede områder</label>
+      </div>
+    </div>
     <div class="paint-row">
       <select aria-label="Maleværktøj" id="paintMode">
         <option value="smart">Smart spand</option>

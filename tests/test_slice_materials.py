@@ -123,6 +123,18 @@ def test_high_flow_uses_physical_nozzles():
     with pytest.raises(ValueError, match="samme flow"):
         materials.routing(plan, {"extruder_variant_list": variants})
 
+@pytest.mark.parametrize("model,width,start,end", [
+    ("H2D", 350, 25, 325), ("H2D Pro", 350, 25, 325), ("H2C", 330, 25, 325), ("X2D", 256, 20.5, 256)
+])
+def test_nozzle_margins(model, width, start, end):
+    machine = dict(printer_model="Bambu Lab " + model, extruder_printable_area=[
+        f"0x0,{end}x0,{end}x320,0x320", f"{start}x0,{width}x0,{width}x320,{start}x320"])
+    assert materials.nozzle_margins(machine, width) == {"left_only_mm": start, "right_only_mm": width-end}
+    for excluded in ("P3C", "H3C"):
+        assert not materials.nozzle_margins(dict(machine, printer_model=excluded), width)
+    assert not materials.nozzle_margins(dict(machine, extruder_printable_area=["bad", ""]), width)
+
+
 def test_inherited_bed_size_and_limits(tmp_path, monkeypatch):
     folder = tmp_path / "machine"
     folder.mkdir()

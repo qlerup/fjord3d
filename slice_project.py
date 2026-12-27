@@ -171,6 +171,10 @@ def _plates(raw):
         if count > MAX_MODELS:
             raise ERROR("Der er for mange modeller i projektet.")
         setup["models"] = [_model(p) for p in parts]
+        if "supports" in item:
+            setup.update(supports=paint.support_layers(item["supports"], len(parts)),
+                         multi_support=item.get("multi_support") is True,
+                         support_enabled=item.get("support_enabled") is True)
         if "assembly" in item:
             assembly = _layout(item["assembly"], len(setup["rows"]))
             assembly["primary"] = _model(item["assembly"].get("primary"))
@@ -355,16 +359,16 @@ def _paths(archive):
         'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')
 
 
-def _volume(stream, mesh, first, count, oid, name, default, colors, identity=""):
+def _volume(stream, mesh, first, count, oid, name, default, colors, identity="", markings=None):
     # Weld the STL's independent corner vertices within this volume only.
     indices = mesh.faces[first:first+count]
     used, remap = np.unique(indices.ravel(), return_inverse=True)
     part = trimesh.Trimesh(mesh.vertices[used], remap.reshape((-1, 3)), process=False)
     part.merge_vertices()
-    _write_mesh(stream, part, first, oid, name, default, colors, identity)
+    _write_mesh(stream, part, first, oid, name, default, colors, identity, markings)
 
 
-def _write_mesh(stream, part, first, oid, name, default, colors, identity):
+def _write_mesh(stream, part, first, oid, name, default, colors, identity, markings=None):
     """Write an indexed mesh in its original face order, including any detail paint."""
     stream.write((f'<object id="{oid}"{identity} name={quoteattr(name)} type="model" pid="1" pindex="{default-1}">'
                   '<mesh><vertices>').encode())
@@ -383,6 +387,8 @@ def _write_mesh(stream, part, first, oid, name, default, colors, identity):
                 code = paint.code(color) if type(color) is int else color
                 base = color if type(color) is int else default
                 detail = f' pid="1" p1="{base-1}" paint_color="{code}"'
+            if markings and i in markings:
+                detail += f' paint_supports="{paint.support_code(markings[i])}"'
             block.append(f'<triangle v1="{a}" v2="{b}" v3="{c}"{detail}/>')
         stream.write("".join(block).encode())
     stream.write(b'</triangles></mesh></object>')
@@ -411,9 +417,9 @@ class _Volumes:
         if self.external:
             element.set("p:UUID", str(uuid.uuid4()))
 
-    def write(self, stream, page, number, mesh, first, count, vid, name, default, colors):
+    def write(self, stream, page, number, mesh, first, count, vid, name, default, colors, markings):
         if not self.external:
-            _volume(stream, mesh, first, count, vid, name, default, colors)
+            _volume(stream, mesh, first, count, vid, name, default, colors, markings=markings)
             return None
         if len(self.links) >= 4088:
             raise ERROR("Der er for mange dele i projektet.")
@@ -421,7 +427,7 @@ class _Volumes:
         with self.archive.open(member, "w") as child:
             child.write((self.header + "<resources>").encode())
             child.write(self.materials)
-            _volume(child, mesh, first, count, vid, name, default, colors, f' p:UUID="{uuid.uuid4()}"')
+            _volume(child, mesh, first, count, vid, name, default, colors, f' p:UUID="{uuid.uuid4()}"', markings)
             child.write(b"</resources><build/></model>")
         size = self.archive.getinfo(member).file_size
         self.model_sizes[page, number] += size
@@ -477,6 +483,8 @@ def _model_resources(stream, config, build, sheet, plate, model, number, serial,
     edits = {item["part"]: item["matrix"] for item in model["geometry"].get("edits", [])}
     mapping = dict(enumerate(plate["palette"], 1))
     colors = paint.merge(mesh, [model["paint"]], len(mapping), palette=mapping)
+    support = plate["supports"][number-1] if plate.get("supports") else None
+    markings = paint.merge(mesh, [support["faces"]], 3) if support else {}
     default = mapping[row["filament"]] if row else mapping[1]
     for obj in structure:
         parts = []
@@ -490,7 +498,7 @@ def _model_resources(stream, config, build, sheet, plate, model, number, serial,
                 moved = trimesh.transform_points(mesh.vertices[vertices], basis @ local)
                 points[vertices] = moved[:, :2] - origin[:2]
             vid = str(next(serial))
-            link = volumes.write(stream, sheet, number, mesh, first, size, vid, _text(label, 240), default, colors)
+            link = volumes.write(stream, sheet, number, mesh, first, size, vid, _text(label, 240), default, colors, markings)
             parts.append((vid, label, local, size, link))
         if not parts:
             continue
@@ -499,6 +507,10 @@ def _model_resources(stream, config, build, sheet, plate, model, number, serial,
         obj_config = ET.SubElement(config, "object", id=oid)
         _metadata(obj_config, "name", name)
         _metadata(obj_config, "extruder", default)
+        if support:
+            _metadata(obj_config, "enable_support", int(plate["support_enabled"]))
+            _metadata(obj_config, "support_type", support["type"])
+            _metadata(obj_config, "support_style", "default")
         if row:
             for field in ("wall_loops", "sparse_infill_density", "top_shell_layers", "bottom_shell_layers"):
                 if field in row:

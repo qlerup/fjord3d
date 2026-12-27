@@ -360,10 +360,20 @@ window.bindSlicePaint = function ({canvas,active,open,close,limit,add,change,set
       if (current) tint.value=b.dataset.color;
     }
   }
-  function render(rows, fragment) {
+  let supportMode=false, savedChoice="", supportChoice="2";
+  function render(rows, fragment, support=false) {
+    if (support!==supportMode) {
+      if (support) { savedChoice=choice; choice=supportChoice; }
+      else { supportChoice=choice; choice=savedChoice; }
+      supportMode=support;
+    }
+    el("supportControls").hidden=!support;
+    el("paintPanel").classList.toggle("support-mode",support);
+    palette.toggleAttribute("data-i18n-ignore",!support);
+    palette.setAttribute("aria-label",support ? "Mal support" : "Filamentfarver");
     palette.replaceChildren();
     for (const [i,row] of rows.entries()) {
-      const n=String(i+1), short="F"+n;
+      const n=String(i+1), short=support ? ["Visk ud","Støt","Blokér"][i] : "F"+n;
       const name=[short,row.profile.split(" @")[0],row.color.toUpperCase()].join(" · ");
       const b=document.createElement("button"),swatch=document.createElement("i");
       b.type="button";b.value=n;b.title=name;
