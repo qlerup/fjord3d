@@ -1067,6 +1067,22 @@ def check_stage(page, touch=False, run_slice=True):
             return [objects.length, objects.some(n=>n.parent===modelGroup),
                 !!(bedMesh.visible || plateGroup?.visible)];
         }""")
+
+    def set_camera_height(z):
+        page.evaluate("""z => {
+            const {camera,controls}=stageProbe;
+            camera.position.z=z;
+            controls.update();
+        }""", z)
+
+    original_z = page.evaluate("stageProbe.camera.position.z")
+    set_camera_height(-100)
+    assert visible_meshes() == [3, True, False]
+    expect(page.locator("#plateLabels span:visible")).to_have_count(0)
+    set_camera_height(original_z)
+    assert visible_meshes() == [3, True, True]
+    expect(page.locator("#plateLabels span:visible")).to_have_count(3)
+
     for start, finish in [("#sliceToolCutBtn", "#cutClose"), ("#sliceToolSplitBtn", "#splitClose"),
                           ("#sliceToolPaintBtn", "#paintFinish")]:
         page.click(start)

@@ -546,8 +546,9 @@ window.createSliceStage = function ({
     checkVolume(active);
     // Resolve visibility at draw time so late model/bed loads follow the current tool too.
     const isolate = ["cut","split","paint"].includes(tool);
-    p.bedMesh.visible = !isolate && !p.plateGroup;
-    if (p.plateGroup) p.plateGroup.visible = !isolate;
+    const showPlates = !isolate && camera.position.z >= (p.plateTopZ ?? 0);
+    p.bedMesh.visible = showPlates && !p.plateGroup;
+    if (p.plateGroup) p.plateGroup.visible = showPlates;
     for (const {group,mesh} of models.values()) {
       if (group) group.visible = !isolate || group===p.modelGroup;
       // Imported 3MF objects on one plate share a non-indexed mesh.
@@ -556,8 +557,8 @@ window.createSliceStage = function ({
     }
     liveSlice?.sync(models,active,bounds);
     for (const [plate,mat] of mats) {
-      mat.node.visible = !isolate;
-      if (isolate) { mat.label.hidden=true; continue; }
+      mat.node.visible = showPlates;
+      if (!showPlates) { mat.label.hidden=true; continue; }
       const v = labelPoint(plate,mat,w,h);
       const hidden = Math.abs(v.z)>1 || v.x<0 || v.y<0 || v.x>w || v.y>h;
       mat.label.hidden = hidden;
