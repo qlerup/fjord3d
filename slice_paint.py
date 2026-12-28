@@ -102,9 +102,46 @@ def support_layers(layers, size):
         if not isinstance(layer, dict) or layer.get("type") not in (
                 "normal(auto)", "tree(auto)", "normal(manual)", "tree(manual)"):
             raise ValueError("Ugyldig supporttype.")
-        result.append({"type": layer["type"], "faces": layer.get("faces", {})})
-    validate([item["faces"] for item in result], 3)
+        item = {"type": layer["type"], "faces": layer.get("faces", {})}
+        if layer.get("typed") is True:
+            item["typed"] = True
+        result.append(item)
+    validate([item["faces"] for item in result], 4)
+    for item in result:
+        if not item.get("typed"):
+            validate([item["faces"]], 3)
     return result
+
+
+def split_supports(layers):
+    """Compile typed brush leaves to Studio enforcers and blockers per pass."""
+    if not layers:
+        return layers, None
+    primary, secondary = [], []
+    mixed = False
+    for layer in layers:
+        faces, kind = layer["faces"], layer["type"]
+        used = set()
+        if layer.get("typed"):
+            for value in faces.values():
+                convert(value, 4, used=used)
+        both = 2 in used and 4 in used
+        mixed |= both
+        if 4 in used:
+            kind = kind.replace("normal", "tree")
+        elif 2 in used:
+            kind = kind.replace("tree", "normal")
+        # Only the main pass may create automatic supports. Opposite brush
+        # regions are blockers, including inside the same source triangle.
+        if both:
+            secondary.append(dict(type="normal(manual)", faces={
+                key: convert(v, 4, palette={1:1, 2:2, 3:3, 4:3}) for key, v in faces.items()}))
+        else:
+            secondary.append(dict(type="normal(manual)", faces={}))
+        if 4 in used:
+            faces = {key: convert(v, 4, palette={1:1, 2:3, 3:3, 4:2}) for key, v in faces.items()}
+        primary.append(dict(type=kind, faces=faces))
+    return primary, secondary if mixed else None
 
 
 def support_code(value):

@@ -64,6 +64,7 @@ import makerworld_api
 import makerworld_client
 import slice_geometry
 import slice_paint
+import slice_multi_support
 import slice_project
 import slice_project_api
 import slice_progress
@@ -6396,7 +6397,7 @@ def _prepare_model_parts(parts):
     return resolved
 
 
-def _slice_material_plate(executable, plan, settings, source, output, manual=False, bounds=()):
+def _slice_material_plate(executable, plan, settings, source, output, manual=False, bounds=(), extra_support=None):
     machine_path = settings.split(";")[0]
     machine = _read_profile_json_payload(Path(machine_path))
     args, _, _ = slice_materials.routing(plan, machine)
@@ -6435,7 +6436,7 @@ def _slice_material_plate(executable, plan, settings, source, output, manual=Fal
     cmd = [executable, "--slice", "1", "--load-settings", settings,
            "--load-filaments", ";".join(filaments), *args, "--arrange", "0" if manual else "1",
            "--export-3mf", str(archive), *inputs]
-    proc, details = _run_bambu_with_runtime_fallback(cmd, executable)
+    proc, details = slice_multi_support.run(cmd, executable, _run_bambu_with_runtime_fallback, extra_support)
     if proc.returncode or not archive.is_file():
         raise ValueError("Bambu Studio kunne ikke slice pladen. " + details[-650:])
     slice_materials.verify(archive, plan, machine, positioned=manual)
@@ -6883,7 +6884,8 @@ def _slice_stl_to_gcode(
                 raise ValueError("Ukendt pladestørrelse.")
             angles = (rotation_x_degrees, rotation_y_degrees, rotation_z_degrees)
             painted = plate and "paint" in plate
-            supports = geometry.get("supports")
+            supports, secondary = slice_paint.split_supports(geometry.get("supports"))
+            extra_support = None
             prepared = output_gcode.with_name("paint.3mf" if painted or supports else "placed.stl")
             if painted or supports:
                 model = slice_geometry.load(input_stl, weld=not geometry.get("edits"))
@@ -6893,18 +6895,23 @@ def _slice_stl_to_gcode(
                 bounds = model.metadata.get("part_bounds", [model.bounds])
                 layers = [plate["paint"], *plate["part_paint"]] if painted else [{} for _ in bounds]
                 slice_geometry.painted_project(model, layers[0], len(plate["rows"]) if painted else 1,
-                                               prepared, layers[1:], supports)
+                                               prepared, layers[1:], supports, separate=bool(secondary))
+                if secondary:
+                    source = output_gcode.with_name("normal-support.3mf")
+                    slice_geometry.painted_project(model, layers[0], len(plate["rows"]) if painted else 1,
+                                                   source, layers[1:], secondary, separate=True)
+                    extra_support = source, {f"Fjord3D-{i}" for i, layer in enumerate(secondary, 1) if layer["faces"]}
                 del model
             else:
                 bounds = slice_geometry.place_stl(input_stl, prepared, geometry, angles, bed)
             if min(lo[2] for lo, hi in bounds) > .001:
                 raise ValueError("Hele modellen svæver. Flyt mindst én del ned på pladen før slicing.")
             if plate:
-                _slice_material_plate(executable, plate, settings, prepared, output_gcode, manual, bounds)
+                _slice_material_plate(executable, plate, settings, prepared, output_gcode, manual, bounds, extra_support)
             else:
                 archive = output_gcode.with_name("plate.3mf")
                 cmd = [*modern_base, "--arrange", "0" if manual else "1", "--export-3mf", str(archive), str(prepared)]
-                proc, details = _run_bambu_with_runtime_fallback(cmd, executable)
+                proc, details = slice_multi_support.run(cmd, executable, _run_bambu_with_runtime_fallback, extra_support)
                 if proc.returncode or not _adopt_sliced_3mf_archive(archive, output_gcode, source_model_path=prepared):
                     raise ValueError("Bambu Studio afviste placeringen. " + details[-480:])
             return

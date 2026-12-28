@@ -484,7 +484,9 @@ def _model_resources(stream, config, build, sheet, plate, model, number, serial,
     mapping = dict(enumerate(plate["palette"], 1))
     colors = paint.merge(mesh, [model["paint"]], len(mapping), palette=mapping)
     support = plate["supports"][number-1] if plate.get("supports") else None
-    markings = paint.merge(mesh, [support["faces"]], 3) if support else {}
+    # The Fjord3D manifest retains typed strokes. A standalone Studio project
+    # accepts just one enforcer state in its standard triangle attributes.
+    markings = paint.merge(mesh, [support["faces"]], 4, palette={1:1, 2:2, 3:3, 4:2}) if support else {}
     default = mapping[row["filament"]] if row else mapping[1]
     for obj in structure:
         parts = []

@@ -15,6 +15,7 @@ import slice_geometry as geometry
 import slice_draft_3mf
 import slice_drafts
 import slice_objects
+import slice_multi_support
 import slice_paint as paint
 import slice_project as project
 
@@ -57,6 +58,43 @@ def test_support_project(tmp_path):
         assert b'paint_color="8" paint_supports="4"' in xml
         assert b'paint_supports="8"' in xml and b'paint_supports="04043"' in xml
         assert b'key="support_type" value="tree(manual)"' in archive.read("Metadata/model_settings.config")
+
+
+def test_mixed_support_detail_roundtrip_and_native_masks(tmp_path):
+    # All four states on one triangle: Normal, Tree, Block and Erase.
+    layer = dict(type="tree(manual)", typed=True, faces={"3": "81C0C43", "4": 4, "6": 2})
+    path = write(tmp_path, [dict(PLATE, supports=[layer], multi_support=True, support_enabled=True)])
+    plate, = project.manifest(path)
+    assert plate["supports"] == [layer]
+    primary, secondary = paint.split_supports(plate["supports"])
+    assert primary == [dict(type="tree(manual)", faces={"3": "0C80C43", "4": 2, "6": 3})]
+    assert secondary == [dict(type="normal(manual)", faces={"3": "80C0C43", "4": 3, "6": 2})]
+    assert paint.split_supports([dict(layer, faces={"0": 4})]) == ([dict(type="tree(manual)", faces={"0": 2})], None)
+    legacy = [dict(type="tree(auto)", faces={"0": 2})]
+    assert paint.split_supports(legacy) == (legacy, None)
+
+
+def test_native_support_layers(tmp_path):
+    def layer(x, z=.2):
+        return dict(height=.2, print_z=z, layer_id=0, interface_id=0,
+                    support_islands=[dict(contour=[x,0,x+100,0,x+100,100,x,100], holes=[])],
+                    support_fills=dict(entities=[dict(path=x)]))
+    for folder, x in (("normal", 0), ("tree", 150)):
+        (tmp_path/folder).mkdir()
+        data = dict(layers=[{"model": 1}], name="Fjord3D-1", support_layers=[layer(x)])
+        (tmp_path/folder/"obj_8_1_100.json").write_text(json.dumps(data))
+    slice_multi_support._combine(tmp_path/"tree", tmp_path/"normal", {"Fjord3D-1"})
+    combined = json.loads((tmp_path/"tree"/"obj_8_1_100.json").read_text())
+    assert combined["layers"] == [{"model": 1}]
+    row, = combined["support_layers"]
+    assert row["support_fills"]["entities"] == [dict(path=150), dict(path=0)]
+    assert len(row["support_islands"]) == 2
+    with pytest.raises(ValueError, match="overlapper"):
+        slice_multi_support.merge_layers([layer(0)], [layer(30)])
+    with pytest.raises(ValueError):
+        slice_multi_support.merge_layers([layer(0)], [layer(150, .3)])
+    with pytest.raises(ValueError):
+        slice_multi_support.merge_layers([], [layer(150)])
 
 
 def test_support_objects(tmp_path):

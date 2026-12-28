@@ -696,7 +696,7 @@ def combine_parts(primary, parts, bed):
     return combined
 
 
-def painted_project(mesh, assignments, count, path, other_parts=(), supports=None):
+def painted_project(mesh, assignments, count, path, other_parts=(), supports=None, *, separate=False):
     """Pass only normalized per-face assignments and printable geometry to Studio."""
     colors = slice_paint.merge(mesh, [assignments, *other_parts], count)
     sizes = mesh.metadata.get("part_counts", [len(mesh.faces)])
@@ -704,7 +704,7 @@ def painted_project(mesh, assignments, count, path, other_parts=(), supports=Non
     if supports:
         supports = slice_paint.support_layers(supports, len(sizes))
         markings = slice_paint.merge(mesh, [s["faces"] for s in supports], 3)
-        if len({s["type"] for s in supports}) == 1:
+        if len(sizes) == 1 or (not separate and len({s["type"] for s in supports}) == 1):
             # Keep assemblies together, including parts intentionally above Z=0.
             sizes = [len(mesh.faces)]
         elif any(abs(lo[2]) > .001 for lo, hi in mesh.metadata["part_bounds"]):
@@ -747,6 +747,8 @@ def painted_project(mesh, assignments, count, path, other_parts=(), supports=Non
                 start += size
                 if supports:
                     obj = ET.SubElement(config, "object", id=str(oid))
+                    if separate:
+                        ET.SubElement(obj, "metadata", key="name", value=f"Fjord3D-{oid}")
                     for key, value in (("enable_support", "1"), ("support_type", supports[oid-1]["type"]),
                                        ("support_style", "default")):
                         ET.SubElement(obj, "metadata", key=key, value=value)

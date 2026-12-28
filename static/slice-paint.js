@@ -40,6 +40,23 @@ window.slicePaint = (() => {
     return out;
   }
 
+  // 1 = unmarked, 2 = normal, 3 = blocker, 4 = tree. Keep the two
+  // enforcer states distinct even within one subdivided source triangle.
+  function supportKinds(faces) {
+    let normal=false, tree=false;
+    for (const value of Object.values(faces || {})) {
+      unpack(value,n=>{normal ||= n===2; tree ||= n===4; return n;});
+      if (normal && tree) break;
+    }
+    return {normal,tree};
+  }
+  function restoreSupports(layer) {
+    if (!layer) return {};
+    if (!layer.typed && layer.type.startsWith("tree"))
+      return remap(layer.faces,{1:1,2:4,3:3});
+    return layer.faces;
+  }
+
   // Compact a painting for the print job only. Unused palette entries stay in
   // the editor and project, and do not require a matching spool or a purge.
   function plan(parts, rows) {
@@ -276,8 +293,9 @@ window.slicePaint = (() => {
     return !!changes.size;
   }
 
-  // Draw only detailed triangles as a separate surface. Picking always uses
-  // the source mesh so that subdivision never invalidates a saved face ID.
+  // Keep the original triangles for raycasting and face IDs, but discard their
+  // pixels wherever a subdivided triangle replaces them. Drawing both at the
+  // same depth causes stippling on thin surfaces and at grazing angles.
   function display(T,mesh,values,colors,underside=null) {
     const {geometry,material}=mesh;
     const pos=geometry.attributes.position;
@@ -299,16 +317,19 @@ window.slicePaint = (() => {
       return palette[0];
     }
     if (values) {
-      if (!geometry.attributes.color) geometry.setAttribute("color",new T.BufferAttribute(new Float32Array(pos.count*3),3));
+      if (geometry.attributes.color?.itemSize!==4)
+        geometry.setAttribute("color",new T.BufferAttribute(new Float32Array(pos.count*4),4));
       const layer=geometry.attributes.color;
       for (let i=0;i<pos.count;i+=3) {
         const value=values[i/3] || 1;
         const col=(typeof value==="number" && value>1 && palette[value-1]) || baseColor(i);
-        if (typeof value==="string") details.push(i);
-        for (let j=i;j<i+3;j++) layer.setXYZ(j,col.r,col.g,col.b);
+        const detailed=typeof value==="string";
+        if (detailed) details.push(i);
+        for (let j=i;j<i+3;j++) layer.setXYZW(j,col.r,col.g,col.b,detailed ? 0 : 1);
       }
       layer.needsUpdate=true;
     }
+    material.alphaTest=values ? .5 : 0;
     if (material.vertexColors!==!!values) {
       material.vertexColors=!!values;
       material.needsUpdate=true;
@@ -346,7 +367,7 @@ window.slicePaint = (() => {
     detail.setAttribute("color",new T.BufferAttribute(rgb,3));
     detail.computeVertexNormals();
     const surface=new T.Mesh(detail,material.clone());
-    Object.assign(surface.material,{polygonOffset:true,polygonOffsetFactor:0,polygonOffsetUnits:-1});
+    surface.material.alphaTest=0;
     mesh.add(surface);
     // Each original triangle can expand to a different number of vertices.
     // Map both ends of the visible interval to the detailed surface.
@@ -366,10 +387,10 @@ window.slicePaint = (() => {
     overlays.set(mesh,{surface,sync});
     sync();
   }
-  return {apply,display,isolate,span,plan,remap};
+  return {apply,display,isolate,span,plan,remap,supportKinds,restoreSupports};
 })();
 
-window.bindSlicePaint = function ({canvas,preview,active,open,close,limit,add,change,setColor,setSupportKind,undo,redo,clear,ready}) {
+window.bindSlicePaint = function ({canvas,preview,active,open,close,limit,add,change,setColor,undo,redo,clear,ready}) {
   const el=id=>document.getElementById(id);
   const tool=el("paintMode"), size=el("paintSize");
   const palette=el("paintPalette"), message=el("paintMessage"), slider=el("paintAngle");
@@ -439,7 +460,7 @@ window.bindSlicePaint = function ({canvas,preview,active,open,close,limit,add,ch
   }
   function mark() {
     for (const b of palette.children) {
-      const current=b.value===(choice || "1") && (!b.dataset.kind || b.dataset.kind===selectedKind);
+      const current=b.value===(choice || "1");
       b.setAttribute("aria-pressed",String(current));
       if (current) {
         cursor.style.color=b.dataset.color;
@@ -447,10 +468,8 @@ window.bindSlicePaint = function ({canvas,preview,active,open,close,limit,add,ch
       }
     }
   }
-  let supportMode=false, savedChoice="", supportChoice="2", selectedKind;
-  function render(rows, fragment, kind=null) {
-    const support=!!kind;
-    selectedKind=kind;
+  let supportMode=false, savedChoice="", supportChoice="2";
+  function render(rows, fragment, support=false) {
     if (support!==supportMode) {
       if (support) { savedChoice=choice; choice=supportChoice; }
       else { supportChoice=choice; choice=savedChoice; }
@@ -473,14 +492,13 @@ window.bindSlicePaint = function ({canvas,preview,active,open,close,limit,add,ch
       if (row.kind) b.dataset.kind=row.kind;
       b.onclick=()=>{
         choice=n;
-        if (row.kind && row.kind!==selectedKind) setSupportKind(row.kind);
-        else mark();
+        mark();
         report("");
       };
       palette.append(b);
     }
     if (rows.length<2) choice="";
-    else if (!choice || Number(choice)>rows.length) choice="2";
+    else if (![...palette.children].some(b=>b.value===choice)) choice="2";
     mark();
     whole.textContent=fragment?(fragment.startsWith("object-")?"Hele objektet":"Hele delen"):"Hele modellen";
     whole.disabled=tool.disabled=rows.length<2;

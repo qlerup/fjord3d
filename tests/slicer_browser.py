@@ -601,6 +601,15 @@ def check_painted_project(page):
         const brush = new T.Raycaster(new T.Vector3(1,0,50),new T.Vector3(0,0,-1));
         window.slicePaint.apply(T,sheets,{},marks,brush,{mode:"brush",radius:3,choice:2});
         if (Object.keys(marks).join()!=="0,1") throw Error("Round brush crossed layers or stopped at a seam");
+        brush.ray.origin.x=3;
+        window.slicePaint.apply(T,sheets,{},marks,brush,{mode:"brush",radius:1,choice:4});
+        const kinds=window.slicePaint.supportKinds(marks);
+        if (!kinds.normal || !kinds.tree) throw Error("Support type changed existing strokes");
+        window.slicePaint.display(T,sheets,marks,["#ddd","#00f","#f00","#0f"]);
+        if (sheet.attributes.color.getW(0)!==0 || !sheets.material.alphaTest || !sheets.children.length)
+            throw Error("Source and detail surfaces compete for depth");
+        window.slicePaint.display(T,sheets,{},["#ddd"]);
+        if (sheet.attributes.color.getW(0)!==1 || sheets.children.length) throw Error("Erase left a hole");
         sheet.dispose();
         sheets.material.dispose();
     }""")
