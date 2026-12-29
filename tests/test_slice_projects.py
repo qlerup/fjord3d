@@ -76,9 +76,13 @@ def test_mixed_support_detail_roundtrip_and_native_masks(tmp_path):
 
 def test_native_support_layers(tmp_path):
     def layer(x, z=.2):
+        x *= 10_000
+        end = x + 1_000_000
+        points = [x+20000, 500000, end-20000, 500000]
+        path = dict(width=.4, role=14, polyline=dict(points=points, arc_fitting=[]))
         return dict(height=.2, print_z=z, layer_id=0, interface_id=0,
-                    support_islands=[dict(contour=[x,0,x+100,0,x+100,100,x,100], holes=[])],
-                    support_fills=dict(entities=[dict(path=x)]))
+                    support_islands=[dict(contour=[x,0,end,0,end,1000000,x,1000000], holes=[])],
+                    support_fills=dict(entities=[dict(entity_type="path", paths=[path])]))
     for folder, x in (("normal", 0), ("tree", 150)):
         (tmp_path/folder).mkdir()
         data = dict(layers=[{"model": 1}], name="Fjord3D-1", support_layers=[layer(x)])
@@ -87,14 +91,44 @@ def test_native_support_layers(tmp_path):
     combined = json.loads((tmp_path/"tree"/"obj_8_1_100.json").read_text())
     assert combined["layers"] == [{"model": 1}]
     row, = combined["support_layers"]
-    assert row["support_fills"]["entities"] == [dict(path=150), dict(path=0)]
+    assert row["support_fills"]["entities"] == [layer(x)["support_fills"]["entities"][0] for x in (150, 0)]
     assert len(row["support_islands"]) == 2
     with pytest.raises(ValueError, match="overlapper"):
-        slice_multi_support.merge_layers([layer(0)], [layer(30)])
+        slice_multi_support.merge_layers([layer(0)], [layer(0)])
     with pytest.raises(ValueError):
         slice_multi_support.merge_layers([layer(0)], [layer(150, .3)])
     with pytest.raises(ValueError):
         slice_multi_support.merge_layers([], [layer(150)])
+
+
+def test_tree_through_middle_of_normal_support():
+    # 2 mm tree in a 10 mm square. A single normal extrusion goes through
+    # the centre. The two remaining pieces must be independent travel targets.
+    def layer(radius, y):
+        r = radius * 100000
+        polyline = dict(points=[-r, y, r, y], arc_fitting=[{"path_type": 2}])
+        path = dict(width=.4, mm3_per_mm=.07, role=14, polyline=polyline)
+        group = dict(entity_type="collection", no_sort=True,
+                     entities=[dict(entity_type="path", paths=[path])])
+        return dict(height=.2, print_z=.2, layer_id=0, interface_id=0,
+                    support_islands=[dict(contour=[-r,-r,r,-r,r,r,-r,r], holes=[])],
+                    support_fills=dict(entities=[group]))
+
+    tree, normal = layer(1, 0), layer(5, 0)
+    row, = slice_multi_support.merge_layers([tree], [normal])
+    trunk, surround = row["support_islands"]
+    assert trunk == tree["support_islands"][0]
+    assert len(surround["holes"]) == 1
+    original, cut = row["support_fills"]["entities"]
+    assert original == tree["support_fills"]["entities"][0]
+    assert cut["no_sort"] and len(cut["entities"]) == 2
+    left, right = [e["paths"][0] for e in cut["entities"]]
+    assert left["polyline"]["points"][2] <= -160000
+    assert right["polyline"]["points"][0] >= 160000
+    for part in (left, right):
+        assert part["mm3_per_mm"] == .07 and part["role"] == 14
+        assert part["polyline"]["arc_fitting"] == [dict(start_index=0, end_index=1, path_type=1)]
+    assert len(normal["support_fills"]["entities"][0]["entities"]) == 1
 
 
 def test_support_objects(tmp_path):

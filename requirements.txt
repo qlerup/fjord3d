@@ -13,3 +13,4 @@ cryptography>=46.0.6,<47.0
 pygltflib>=1.16,<2.0
 requests>=2.32,<3.0
 av>=16,<18
+shapely>=2.0,<3.0
