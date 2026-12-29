@@ -324,6 +324,7 @@ def status(data, model=""):
     identity = hashlib.sha256(json.dumps([name, *task]).encode()).hexdigest() if name or any(
         x not in ("", "0", "-1") for x in task) else ""
     return dict(printer_model=reported_model, printer_name=printer_name,
+                storage_present=data.get("sdcard") if type(data.get("sdcard")) is bool else None,
                 state=text(data.get("gcode_state"), 24).upper(), name=name, job=identity,
                 archive=archive.group(1) if archive else "",
                 progress=num(data.get("mc_percent"), high=100), minutes=index(data.get("mc_remaining_time"), 200000),

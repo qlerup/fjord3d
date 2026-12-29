@@ -11,7 +11,7 @@ import time
 import zipfile
 from xml.etree import ElementTree
 
-from bambu_report import DIRECT, DUAL, H2C, MODELS, calibration_table, status
+from bambu_report import DIRECT, DUAL, H2C, H2D, MODELS, calibration_table, status
 from printer_filaments import feeds
 from printer_discovery import address, discover
 
@@ -461,6 +461,14 @@ def upload(printer, file, name, progress=None):
             raise ValueError(f"Printeren modtog ikke hele filen ({received} af {file.tell()} byte).")
 
 
+def check_storage(printer, report):
+    # H2D reports the removable USB drive under the legacy sdcard field.
+    # An omitted field on older firmware is not a negative report.
+    if printer["model"] == H2D and report.get("storage_present") is False:
+        raise ValueError("H2D registrerer intet USB-drev. LAN-print kræver et USB-drev. "
+                         "Kontrollér drevet på printerens display, og vælg Tjek igen.")
+
+
 def send(printer, file, plate, choices, expected_slots=None, progress=None, *, receipt=None):
     if printer["model"] != plate["model"]:
         raise ValueError("Printeren matcher ikke printfilen.")
@@ -474,6 +482,7 @@ def send(printer, file, plate, choices, expected_slots=None, progress=None, *, r
 
     def ready():
         current = exchange(printer)
+        check_storage(printer, current)
         if current["state"] not in ("IDLE", "FINISH") or current["error"] != 0:
             raise ValueError("Printeren er optaget eller melder fejl.")
         if plate.get("dynamic"):
@@ -497,7 +506,12 @@ def send(printer, file, plate, choices, expected_slots=None, progress=None, *, r
 
     selected = ready()
     name = "fjord-" + secrets.token_hex(8) + ".gcode.3mf"
-    upload(printer, file, name, progress)
+    try:
+        upload(printer, file, name, progress)
+    except ftplib.all_errors as exc:
+        # An interrupted transfer precedes the one-shot MQTT start command.
+        raise ValueError("Filoverførslen mislykkedes. Ingen startkommando blev sendt. "
+                         "Kontrollér printerens lagerplads og LAN-forbindelse.") from exc
     if selected != ready():
         raise ValueError("AMS-valget er ændret.")
     job = dict(command="project_file", param="Metadata/plate_1.gcode", url="ftp:///" + name,

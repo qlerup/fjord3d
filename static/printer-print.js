@@ -147,7 +147,7 @@ window.initPrinterPrint = function ({call, el, note, select, devices, label, set
       box.close();
       job(printer);
     } catch (e) {
-      note(status, e.message+" Kontrollér printerens display, før du eventuelt prøver igen.", true);
+      note(status, e.message, true);
       progress.hidden = true;
       empty.checked = approve.checked = false;
     } finally {

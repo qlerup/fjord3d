@@ -341,6 +341,7 @@ def printing(a, db, owner, config, data, action):
             elif db.execute("SELECT 1 FROM slice_nozzle_reports WHERE file_id=?", (fid,)).fetchone():
                 raise ValueError("Dyser og spoler er ikke bekræftet på denne printer. Vælg den under Opsætning, og slice pladen igen.")
             report = lan.exchange(config)
+            lan.check_storage(config, report)
             lan.resolve_groups(config, plate)
             lan.check_hardware(plate, report)
             title = re.sub(r"(?i)(?:\.gcode)?\.3mf$", "", row["filename"])

@@ -887,3 +887,28 @@ def test_camera_retry_and_certificate_review(service, monkeypatch):
     changed = call(c, "test", **DETAILS, verified=True, pins=PINS, code="localTest")
     assert changed["checks"]["camera"] is False and changed["checks"]["camera_reverify"]
     assert pairing(c)["checks"]["camera"] is True
+
+
+def test_h2d_usb_required_before_approval_and_upload(service, monkeypatch):
+    c = client(service)
+    pair(c, model=report.H2D)
+    artifact(service, report.H2D)
+    state = simulated(report.H2D, "IDLE")
+    def read_only(config):
+        return report.status(state, config["model"])
+    monkeypatch.setattr(lan, "exchange", read_only)
+    state["sdcard"] = False
+    assert "USB" in call(c, "plan", file_id=1)["error"]
+    state["sdcard"] = True
+    plan = call(c, "plan", file_id=1)
+    data = dict(file_id=1, md5=plan["plate"]["md5"], token=plan["token"], bed=plan["plate"]["bed"],
+                empty=True, confirmed=True, choices=plan["choices"])
+    state["sdcard"] = False
+    assert "USB" in call(c, "print", **data)["error"]
+    assert not service.uploads
+    del state["sdcard"]
+    data["token"] = call(c, "plan", file_id=1)["token"]
+    def interrupted(*args):
+        raise ConnectionResetError()
+    monkeypatch.setattr(lan, "upload", interrupted)
+    assert "Ingen startkommando" in call(c, "print", **data)["error"]
