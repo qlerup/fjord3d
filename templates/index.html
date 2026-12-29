@@ -1725,9 +1725,16 @@
     </div>
     <div class="layer-colors">
       <label for="layerScheme">Farver efter</label>
-      <select class="select" id="layerScheme"><option value="filament">Filament</option><option value="feature">Linjetype</option></select>
+      <select class="select" id="layerScheme"><option value="filament">Filament</option><option value="feature">Linjetype</option><option value="speed">Printhastighed</option></select>
     </div>
     <label class="layer-check"><input id="showMoves" type="checkbox"> Vis bevægelser</label>
+    <section id="layerSpeedKey" hidden>
+      <strong id="layerSpeedReading" aria-live="polite"></strong>
+      <canvas id="layerSpeedBar" width="256" height="10" aria-label="Printhastighed i mm/s"></canvas>
+      <div id="layerSpeedTicks"></div>
+      <label class="layer-check"><input id="layerAcceleration" type="checkbox"> Beregn acceleration</label>
+      <div id="layerSpeedHint"></div>
+    </section>
     <div id="layerLegend"></div>
     <div id="layerMeasure"></div>
     <p class="hint" id="layerNotice" hidden></p>

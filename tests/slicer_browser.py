@@ -301,15 +301,18 @@ M83
 ; LAYER_HEIGHT: 0.18
 ; FEATURE: Inner wall
 ; LINE_WIDTH: 0.48
+M204 S200
+G1 F6000
 G1 X20 Y0 E1
 ; LINE_WIDTH: 0.51
+M220 S50
 G1 X20 Y20 E1
-G1 X0 Y20
+G1 X0 Y20 F30000
 T1
 ; CHANGE_LAYER
 ; LAYER_HEIGHT: 0.24
 ; FEATURE: Outer wall
-G2 X20 Y20 I10 J0 E2
+G2 X20 Y20 I10 J0 E2 F3600
 ; MACHINE_END_GCODE_START
 G1 X200 Y200 E1"""
     page.route("**/qa/sample.gcode", lambda r: r.fulfill(content_type="text/plain", body=program))
@@ -324,23 +327,29 @@ G1 X200 Y200 E1"""
         worker.postMessage("/qa/sample.gcode");
     })""")
     first, second = result["layers"]
-    assert result["stride"] == 8
+    assert result["stride"] == 12
     assert result["colors"] == ["#112233", "#778899"]
     assert first["z"] == 0.18 and second["z"] == 0.42
-    assert len(first["paths"]) == 24
-    assert [round(first["paths"][i], 2) for i in (6, 7, 14, 15)] == [0.48, 0.18, 0.51, 0.18]
-    assert first["paths"][-3:] == [0, 0, 0]
-    assert second["paths"][-6:-3] == [20, 20, 1]
-    assert len(second["paths"]) > 8 and result["maxX"] == 20
-    assert result["segments"] == len(second["paths"]) // 8 + 3
+    assert len(first["paths"]) == 36
+    assert [round(first["paths"][i], 2) for i in (6, 7, 18, 19)] == [0.48, 0.18, 0.51, 0.18]
+    assert first["paths"][-7:-4] == [0, 0, 0]
+    assert second["paths"][-10:-7] == [20, 20, 1]
+    assert len(second["paths"]) > 12 and result["maxX"] == 20
+    assert result["segments"] == len(second["paths"]) // 12 + 3
+    # Modal feed in mm/min, override, corner braking and travel exclusion.
+    assert first["paths"][8::12] == [100**2, 50**2, 0]
+    assert first["paths"][9:12] == [8000, 0, 9**2]
+    assert first["paths"][22:24] == [9**2, 0]
+    assert result["maxSpeed"] == 100
+    assert all(v == 30**2 for v in second["paths"][8::12])
     # Tool 1 does not report a width. Its arc is 10*pi mm long. Its
     # extrusion must not be double-counted when tessellating that arc.
     import math
     area=2*math.pi*(2.85/2)**2/(.92*10*math.pi)
     expected=area/.24+.24*(1-math.pi/4)
     assert result["estimated"]==1 and result["fallback"]==0
-    assert all(abs(w-expected)<1e-5 for w in second["paths"][6::8])
-    assert all(abs(h-.24)<1e-5 for h in second["paths"][7::8])
+    assert all(abs(w-expected)<1e-5 for w in second["paths"][6::12])
+    assert all(abs(h-.24)<1e-5 for h in second["paths"][7::12])
 
 
 def check_library_previews(page):
@@ -2392,6 +2401,17 @@ def verify(url, login):
         page.locator("#layerRange").evaluate("e=>{e.value=2;e.dispatchEvent(new Event('input'))}")
         expect(page.locator("#layerLegend")).to_contain_text("wall",ignore_case=True)
         assert page.inner_text("#layerLegend") == feature_legend
+        page.select_option("#layerScheme","speed")
+        expect(page.locator("#layerSpeedKey")).to_be_visible()
+        expect(page.locator("#layerSpeedReading")).to_contain_text("mm/s")
+        ticks = page.inner_text("#layerSpeedTicks")
+        page.check("#layerAcceleration")
+        page.uncheck("#layer3d")
+        page.locator("#layerRange").evaluate("e=>{e.value=3;e.dispatchEvent(new Event('input'))}")
+        assert page.inner_text("#layerSpeedTicks") == ticks
+        page.check("#layer3d")
+        page.select_option("#layerScheme","feature")
+        expect(page.locator("#layerSpeedKey")).to_be_hidden()
         page.check("#showMoves")
         for w,h in ((320,700),(390,844),(844,390),(1024,768),(1440,900)):
             page.set_viewport_size(dict(width=w,height=h))

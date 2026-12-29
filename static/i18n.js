@@ -19,6 +19,11 @@
     en: {
       "Lagvisning": "Layer view",
       "Farver efter": "Color by",
+      "Printhastighed": "Print speed",
+      "Beregn acceleration": "Estimate acceleration",
+      "Beregnet ud fra G-koden. Ikke målt på printeren.": "Estimated from G-code. No printer measurements.",
+      "Ukendt hastighed": "Unknown speed",
+      "Ingen kendt printhastighed på laget": "No known print speed on this layer",
       "Linjetype": "Line type",
       "Vis bevægelser": "Show travel",
       "Hovedmenu": "Main menu",
@@ -1091,6 +1096,11 @@
     fr: {
       "Lagvisning": "Aperçu des couches",
       "Farver efter": "Couleurs par",
+      "Printhastighed": "Vitesse d’impression",
+      "Beregn acceleration": "Estimer l’accélération",
+      "Beregnet ud fra G-koden. Ikke målt på printeren.": "Estimation à partir du G-code, sans mesure sur l’imprimante.",
+      "Ukendt hastighed": "Vitesse inconnue",
+      "Ingen kendt printhastighed på laget": "Vitesse inconnue sur cette couche",
       "Linjetype": "Type de ligne",
       "Vis bevægelser": "Afficher les déplacements",
       "Hovedmenu": "Menu principal",

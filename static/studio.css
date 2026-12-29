@@ -342,6 +342,15 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 #layerDialog .select {width:auto; min-width:0; min-height:36px; padding:6px 9px; font-size:13px}
 #layerPlay {min-height:36px; padding:7px 12px; flex:1}
 .layer-colors {padding-top:16px; border-top:1px solid var(--border)}
+#layerSpeedKey {font-size:12px; color:var(--quiet); font-variant-numeric:tabular-nums; min-width:0}
+#layerSpeedReading {color:var(--text); font-size:14px}
+#layerSpeedBar {display:block; width:100%; height:14px; border-radius:4px; margin:7px 0 3px}
+#layerSpeedTicks {display:flex; justify-content:space-between; font-size:11px}
+#layerSpeedTicks span {width:0; display:flex; justify-content:center}
+#layerSpeedTicks span:first-child {justify-content:flex-start}
+#layerSpeedTicks span:last-child {justify-content:flex-end}
+#layerSpeedKey .layer-check {margin:4px 0 1px}
+#layerLegend:empty {display:none}
 #layerLegend {display:flex; gap:8px 14px; flex-wrap:wrap; font-size:13px; overflow-wrap:anywhere}
 #layerLegend span {display:flex; align-items:center; gap:7px}
 #layerLegend canvas {border-radius:3px; outline:1px solid #0002; flex:none}

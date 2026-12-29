@@ -34,6 +34,9 @@
   const vertexShader = `
     attribute vec4 endpoints;
     attribute vec4 bead;
+    attribute vec4 motion;
+    varying vec4 speedProfile;
+    varying float along;
     uniform vec3 filament[64];
     uniform vec3 feature[16];
     uniform float ceiling;
@@ -47,6 +50,9 @@
       float radius = min(w,h);
       vec2 xy = mix(endpoints.xy,endpoints.zw,position.x);
       xy += r*(w-radius + radius*normal.x);
+      vec2 axis = endpoints.zw-endpoints.xy;
+      along = dot(xy-endpoints.xy,axis)/max(dot(axis,axis),1.e-12);
+      speedProfile = motion;
       vec3 pos = vec3(xy,bead.z + h*(normal.y-1.));
       surface = vec3(r*normal.x,normal.y*max(radius/h,0.01));
       int index = int(bead.w);
@@ -58,6 +64,22 @@
     }
   `;
   const fragmentShader = `
+    uniform bool bySpeed;
+    uniform bool estimate;
+    uniform float scaleMax;
+    uniform vec3 ramp[5];
+    varying vec4 speedProfile;
+    varying float along;
+    vec3 speedColor() {
+      if (speedProfile.x <= 0.) return vec3(.443,.518,.616);
+      float t = clamp(along,0.,1.);
+      float v2 = min(speedProfile.x,min(speedProfile.z + speedProfile.y*t,
+                                        speedProfile.w + speedProfile.y*(1.-t)));
+      if (!estimate) v2=speedProfile.x;
+      float slot = clamp(4.*sqrt(max(v2,0.))/scaleMax,0.,4.);
+      int i = min(int(slot),3);
+      return mix(ramp[i],ramp[i+1],slot-float(i));
+    }
     varying vec3 pigment;
     varying vec3 surface;
     void main() {
@@ -67,6 +89,11 @@
       vec3 view = vec3(viewMatrix[0].z,viewMatrix[1].z,viewMatrix[2].z);
       float shine = pow(max(dot(n,normalize(key+view)),0.),22.);
       float light = .51 + .49*max(dot(key,n),0.) + .18*max(dot(fill,n),0.);
+      // Match the legend's sRGB interpolation, keeping only subtle relief.
+      if (bySpeed) {
+        gl_FragColor = vec4(speedColor()*(.90 + .10*light),1.);
+        return;
+      }
       gl_FragColor = vec4(max(pigment,vec3(.009))*light + vec3(.07*shine),1.);
       #include <colorspace_fragment>
     }
@@ -78,17 +105,19 @@
       uniforms:{
         filament:{value:Array.from({length:64},(_,i)=>new T.Color(data.colors[i] || palette[1]))},
         feature:{value:palette.slice(1).map(hex=>new T.Color(hex))},
+        bySpeed:{value:false}, estimate:{value:false}, scaleMax:{value:data.scaleMax},
+        ramp:{value:data.speedColors.map(hex=>new T.Color(hex).convertLinearToSRGB())},
         byTool:{value:true}, ceiling:{value:0}
       }
     });
   }
 
-  // Pack 8 floats per extrusion. Draw in bounded groups, top layers first,
+  // Pack 12 floats per extrusion. Draw in bounded groups, top layers first,
   // so the depth buffer rejects hidden internal paths early. Changing the
   // layer slider only changes instance counts, never the path buffers.
   function pack(T, scene, data, resin, profiles) {
     const groups = [], batch = 4096;
-    let shape, coords, used=0, box;
+    let shape, coords, motion, used=0, box;
     for (const layer of data.layers) {
       const {paths:p,z} = layer;
       for (let j=0;j<p.length;j+=data.stride) {
@@ -98,6 +127,8 @@
           const count = Math.min(batch, data.extrusions-used);
           coords = new Float32Array(count*4);
           shape = new Float32Array(count*4);
+          motion = new Float32Array(count*4);
+          const rates = new T.InstancedBufferAttribute(motion,4);
           const ends = new T.InstancedBufferAttribute(coords,4);
           const dims = new T.InstancedBufferAttribute(shape,4);
           box = new T.Box3();
@@ -108,6 +139,7 @@
             g.setAttribute("normal",base.attributes.normal);
             g.setAttribute("endpoints",ends);
             g.setAttribute("bead",dims);
+            g.setAttribute("motion",rates);
             return g;
           });
           const mesh = new T.Mesh(variants[0],resin);
@@ -120,6 +152,7 @@
         coords[offset+2]=p[j+2]; coords[offset+3]=p[j+3];
         shape[offset]=p[j+6]; shape[offset+1]=p[j+7];
         shape[offset+2]=z; shape[offset+3]=p[j+4]+64*(p[j+5]-1);
+        for (let k=0;k<4;k++) motion[offset+k]=p[j+8+k];
         box.min.x = Math.min(box.min.x,p[j]-radius,p[j+2]-radius);
         box.min.y = Math.min(box.min.y,p[j+1]-radius,p[j+3]-radius);
         box.min.z = Math.min(box.min.z,z-p[j+7]);
@@ -239,10 +272,12 @@
     reset();
     return {
       reset,
-      draw(i,byTool,includeMoves) {
+      draw(i,scheme,includeMoves,estimate) {
         if (index!==i) interact();
         index=i;
-        resin.uniforms.byTool.value=byTool;
+        resin.uniforms.byTool.value=scheme==="filament";
+        resin.uniforms.estimate.value=estimate;
+        resin.uniforms.bySpeed.value=scheme==="speed";
         resin.uniforms.ceiling.value=data.layers[index].z;
         if (includeMoves && !moves) moves=travel(T,scene,data,palette[0]);
         if (moves) {

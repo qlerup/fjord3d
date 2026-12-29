@@ -7,8 +7,52 @@ function decoder() {
   let tool = 0, feature = 1, x = 0, y = 0, e = 0, xyzRelative = false, eRelative = false;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   // x0, y0, x1, y1, filament, feature, width and height in millimetres.
-  const stride = 8;
-  let layer, paths = new Float32Array(8192), used = 0, segments = 0, extrusions = 0;
+  // Each extrusion carries v_limit², 2*a*length, v_entry² and v_exit².
+  // Distances are mm, time is in seconds. Keep arc subdivisions continuous.
+  const stride = 12;
+  let feed=0, factor=1, acceleration=0, jerkX=9, jerkY=9;
+  let maxSpeed=0, missingSpeed=false, fixedSpeed=false;
+  let prevX=0, prevY=0, interrupted=true;
+  function motion(cmd) {
+    const params={};
+    for (const match of cmd.matchAll(/([SPXY])([-+]?[\d.]+)/g)) {
+      const n=Number(match[2]);
+      if (Number.isFinite(n) && n>=0) params[match[1]]=n;
+    }
+    if (cmd.startsWith("M204")) acceleration=params.P ?? params.S ?? acceleration;
+    if (cmd.startsWith("M205")) {
+      jerkX=params.X ?? jerkX;
+      jerkY=params.Y ?? jerkY;
+    }
+    if (cmd.startsWith("M220") && params.S>0) factor=params.S/100;
+  }
+  function speeds() {
+    // Limit acceleration in the forward pass, then propagate braking back
+    // from the next corner. Travel and retractions break a continuous run.
+    let available=0;
+    for (let j=0;j<used;j+=stride) {
+      const entry=paths[j+8] && !paths[j+9] ? paths[j+8] : Math.min(paths[j+10],available);
+      paths[j+10]=entry;
+      available=Math.min(paths[j+8],entry+paths[j+9]);
+    }
+    let next=0, peak=0, low=Infinity, high=0;
+    for (let j=used-stride;j>=0;j-=stride) {
+      const limit=paths[j+8], gain=paths[j+9];
+      if (limit) { low=Math.min(low,limit); high=Math.max(high,limit); }
+      const exit=gain ? Math.min(next,limit) : limit;
+      const entry=Math.min(paths[j+10],exit+gain);
+      paths[j+10]=entry;
+      paths[j+11]=exit;
+      next=entry;
+      peak=Math.max(peak,Math.min(limit,(entry+exit+gain)/2));
+    }
+    const speed=Math.sqrt(peak);
+    layer.feedMin=Number.isFinite(low) ? Math.sqrt(low) : 0;
+    layer.feedMax=Math.sqrt(high);
+    maxSpeed=Math.max(maxSpeed,layer.feedMax);
+    return speed;
+  }
+  let layer, paths = new Float32Array(1024*stride), used = 0, segments = 0, extrusions = 0;
   let width = 0, height = .2, diameters = [], ratios = [], nozzles = [];
   let estimated = 0, fallback = 0, skip = false, ended = false;
   const dimension = (n, otherwise) => Number(n)>0 && Number(n)<=10 ? Number(n) : otherwise;
@@ -16,9 +60,11 @@ function decoder() {
   function flush() {
     if (layer && used) {
       const z = layer.z ?? Number(((layers.at(-1)?.z || 0) + layer.step).toFixed(5));
-      layers.push({z, paths:paths.slice(0,used), end:extrusions});
+      const speed=speeds();
+      layers.push({z,speed,feedMin:layer.feedMin,feedMax:layer.feedMax,paths:paths.slice(0,used), end:extrusions});
     }
     used = 0;
+    interrupted = true;
   }
   function line(nx, ny, w) {
     if (layer && (nx !== x || ny !== y)) {
@@ -43,6 +89,24 @@ function decoder() {
       paths[used++] = w ? feature : 0;
       paths[used++] = w;
       paths[used++] = w ? height : 0;
+      const speed=w ? feed*factor : 0;
+      let entry=0, gain=0;
+      if (w && !speed) missingSpeed=true;
+      if (speed) {
+        const length=Math.hypot(nx-x,ny-y), ux=(nx-x)/length, uy=(ny-y)/length;
+        if (!acceleration) fixedSpeed=true;
+        gain=2*acceleration*length;
+        if (!interrupted) {
+          const dx=Math.abs(ux-prevX), dy=Math.abs(uy-prevY);
+          entry=Math.min(speed,dx ? jerkX/dx : Infinity,dy ? jerkY/dy : Infinity);
+        }
+        prevX=ux; prevY=uy;
+      }
+      interrupted=!speed;
+      paths[used++] = speed*speed;
+      paths[used++] = gain;
+      paths[used++] = entry*entry;
+      paths[used++] = 0;
     }
     x = nx; y = ny;
   }
@@ -107,23 +171,27 @@ function decoder() {
     if (!raw) return;
     if (raw[0] === ";") return comment(raw.slice(1).trim());
     const cmd = raw.split(";",1)[0].trim();
+    if (/^M(?:204|205|220)\b/.test(cmd)) return motion(cmd);
+    if (/^(?:G4|M400)\b/.test(cmd)) interrupted=true;
     if (cmd === "G90" || cmd === "G91") xyzRelative = cmd === "G91";
     if (cmd === "M82" || cmd === "M83") eRelative = cmd === "M83";
     if (/^T\d+\b/.test(cmd)) {
       const next = parseInt(cmd.slice(1),10);
-      if (next !== tool && next < 64) { tool = next; width = 0; }
+      if (next !== tool && next < 64) { tool = next; width = 0; interrupted=true; }
     }
     if (!/^G(?:[0123]|92)\s/.test(cmd)) return;
     const a = {};
-    for (const m of cmd.matchAll(/([XYEIJR])([-+]?(?:\d+\.?\d*|\.\d+))/g)) a[m[1]] = Number(m[2]);
+    for (const m of cmd.matchAll(/([XYEIJRF])([-+]?(?:\d+\.?\d*|\.\d+))/g)) a[m[1]] = Number(m[2]);
     if (cmd.startsWith("G92")) {
       x = a.X ?? x; y = a.Y ?? y; e = a.E ?? e;
       return;
     }
+    if (a.F>0 && Number.isFinite(a.F)) feed=a.F/60;
     const nx = a.X == null ? x : a.X + (xyzRelative ? x : 0);
     const ny = a.Y == null ? y : a.Y + (xyzRelative ? y : 0);
     const de = a.E == null ? 0 : a.E - (eRelative ? 0 : e);
     e += de;
+    if (de<0) interrupted=true;
     if (!layer) { x = nx; y = ny; return; }
     const length = Math.hypot(nx-x,ny-y);
     if (/^G[23]\s/.test(cmd) && (a.I || a.J || a.R && length && length <= 2*Math.abs(a.R))) {
@@ -154,7 +222,7 @@ function decoder() {
   function finish() {
     flush();
     if (!layers.length || !Number.isFinite(minX)) throw new Error("Ingen printbaner fundet.");
-    return {layers,colors,features,usedTools:[...usedTools].sort((a,b)=>a-b),
+    return {layers,colors,features,maxSpeed,missingSpeed,fixedSpeed,usedTools:[...usedTools].sort((a,b)=>a-b),
             usedFeatures:[...usedFeatures],minX,minY,maxX,maxY,stride,segments,extrusions,estimated,fallback};
   }
   return {read,finish};

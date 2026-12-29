@@ -6021,6 +6021,52 @@
 
     const palette = ["#71849d", "#8fd6ff", "#ffba62", "#60db98", "#e275b3", "#ccb3ff", "#e7ec71", "#f67f6f", "#48dcd3",
       "#ee9242","#af9ee9","#98d5a5","#edc46f","#d58daa","#32d8ff","#d4e782","#d79270"];
+    const estimate=plateEl("layerAcceleration"), reading=plateEl("layerSpeedReading");
+    const speedColors=["#3978ff","#00cbe9","#31d58a","#ffcd38","#ff484b"];
+    const speedLabel=v=>Number(v.toFixed(3)).toLocaleString("da-DK")+" mm/s";
+    const speedMode=()=>scheme.value==="speed";
+    function speedAt(p,j,t) {
+      const limit=p[j+8];
+      if (!estimate.checked) return Math.sqrt(limit);
+      const gain=p[j+9];
+      return Math.sqrt(Math.min(limit,p[j+10]+gain*t,p[j+11]+gain*(1-t)));
+    }
+    function speedColor(v) {
+      if (!Number.isFinite(v)) return palette[0];
+      return data.ramp[Math.min(255,Math.round(v*255/data.scaleMax))];
+    }
+    function speedStroke(p,j) {
+      if (!p[j+8]) return palette[0];
+      if (!estimate.checked || !p[j+9]) return speedColor(Math.sqrt(p[j+8]));
+      const g=ctx.createLinearGradient(p[j],p[j+1],p[j+2],p[j+3]);
+      const gain=p[j+9], start=p[j+10], end=p[j+11];
+      const peak=Math.min(p[j+8],(start+end+gain)/2);
+      for (let k=0;k<=8;k++) {
+        const a=(peak-start)*(k/8)**2/gain, b=1-(peak-end)*(k/8)**2/gain;
+        for (const t of [a,b]) if (t>=0 && t<=1) g.addColorStop(t,speedColor(speedAt(p,j,t)));
+      }
+      return g;
+    }
+    function scaleBar() {
+      const bar=plateEl("layerSpeedBar"), c=bar.getContext("2d");
+      const gradient=c.createLinearGradient(0,0,bar.width,0);
+      speedColors.forEach((color,i)=>gradient.addColorStop(i/4,color));
+      c.fillStyle=gradient;
+      c.fillRect(0,0,bar.width,bar.height);
+      const pixels=c.getImageData(0,0,256,1).data;
+      data.ramp=Array.from({length:256},(_,i)=>`rgb(${pixels[i*4]},${pixels[i*4+1]},${pixels[i*4+2]})`);
+      const divisions=data.scaleMax%8===0 && data.scaleMax<1000 ? 8 : 4;
+      plateEl("layerSpeedTicks").replaceChildren(...Array.from({length:divisions+1},(_,i)=>{
+        const tick=document.createElement("span");
+        tick.textContent=(data.scaleMax*i/divisions).toLocaleString("da-DK");
+        return tick;
+      }));
+    }
+    function describeSpeed(layer) {
+      reading.textContent=layer.feedMax ? (estimate.checked ? "Beregnet maks. " + speedLabel(layer.speed) :
+        "G-kode · "+(layer.feedMin===layer.feedMax ? "" : Number(layer.feedMin.toFixed(3)).toLocaleString("da-DK")+"–")+speedLabel(layer.feedMax))
+        : "Ingen kendt printhastighed på laget";
+    }
     function pathColor(byTool, id) {
       return byTool ? data.colors[id] || palette[1] : palette[1+(id-1)%16];
     }
@@ -6031,7 +6077,7 @@
           view.classList.remove("hidden");
           canvas.style.display="none";
           sceneView ||= window.createLayerScene(state.threeModules,view,data,palette);
-          sceneView.draw(range.valueAsNumber-1,scheme.value==="filament",moves.checked);
+          sceneView.draw(range.valueAsNumber-1,scheme.value,moves.checked,estimate.checked);
         } catch {
           toggle.checked=false;
           notice.hidden=false;
@@ -6043,6 +6089,7 @@
       views.hidden=!toggle.checked;
       const layer = data.layers[range.valueAsNumber-1];
       const byTool = plateEl("layerScheme").value === "filament";
+      if (speedMode()) describeSpeed(layer);
       const paths = layer.paths;
       let minW=Infinity,maxW=0,minH=Infinity,maxH=0;
       const scale = 1040 / Math.max(data.maxX-data.minX, data.maxY-data.minY, 1);
@@ -6060,7 +6107,7 @@
           minH=Math.min(minH,paths[j+7]); maxH=Math.max(maxH,paths[j+7]);
         }
         if (toggle.checked) continue;
-        ctx.strokeStyle = feature ? pathColor(byTool, byTool ? tool : feature) : palette[0];
+        ctx.strokeStyle = !feature ? palette[0] : speedMode() ? speedStroke(paths,j) : pathColor(byTool, byTool ? tool : feature);
         ctx.lineWidth = feature ? Math.max(1/scale, paths[j+6]) : 0.8/scale;
         ctx.beginPath();
         ctx.moveTo(paths[j],paths[j+1]);
@@ -6078,7 +6125,13 @@
       if (!data) return;
       const byTool = scheme.value === "filament";
       const legend = new Map();
-      for (const id of byTool ? data.usedTools : data.usedFeatures) {
+      plateEl("layerSpeedKey").hidden=!speedMode();
+      if (speedMode()) {
+        plateEl("layerSpeedHint").textContent=estimate.checked ?
+          "Beregnet ud fra G-koden. Ikke målt på printeren."+(data.fixedSpeed ? " Uden acceleration vises den angivne hastighed." : "") :
+          "";
+        if (data.missingSpeed) legend.set("Ukendt hastighed",palette[0]);
+      } else for (const id of byTool ? data.usedTools : data.usedFeatures) {
         legend.set(byTool ? "F"+(id+1) : data.features[id], pathColor(byTool, id));
       }
       if (moves.checked && data.segments > data.extrusions) legend.set("Bevægelse", palette[0]);
@@ -6094,7 +6147,7 @@
       }));
     }
     range.oninput = draw;
-    scheme.onchange = moves.onchange = () => { renderLegend(); draw(); };
+    scheme.onchange = moves.onchange = estimate.onchange = () => { renderLegend(); draw(); };
     plateEl("closeLayers").onclick = () => dialog.close();
     dialog.onclose = () => { stop(); disposeScene(); worker?.terminate(); data = null; };
     plateEl("openLayers").onclick = () => {
@@ -6104,6 +6157,8 @@
       views.hidden=notice.hidden=true;
       measure.textContent="";
       scheme.value="filament";
+      estimate.checked=false;
+      plateEl("layerSpeedKey").hidden=true;
       moves.checked=false;
       toggle.checked=true;
       canvas.style.display = "block";
@@ -6119,6 +6174,11 @@
         try { await ensureThreeModules(); } catch { /* The 2D layer is always available. */ }
         if (!dialog.open || worker!==active) return;
         data = event.data;
+        data.speedColors=speedColors;
+        const step=data.maxSpeed>100 ? 40 : data.maxSpeed>20 ? 8 : 4;
+        data.scaleMax=Math.max(step,Math.ceil(data.maxSpeed/step)*step);
+        estimate.disabled=!data.maxSpeed;
+        scaleBar();
         notice.hidden=!data.estimated && !data.fallback;
         notice.textContent=data.fallback ? "Nogle bredder er anslået ud fra dysen, da volumen mangler." :
           "Manglende bredder er beregnet ud fra materialemængden.";
