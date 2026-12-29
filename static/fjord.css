@@ -26,10 +26,16 @@
   --text: #171d28;
   --muted: #647082;
   --quiet: #46505e;
-  --accent: #c64014;
-  --accent-2: #9c3311;
-  --tint: #fff0e9;
-  --orange: #ff6b39;
+  --accent: #1d5fd1;
+  --accent-2: #174aa5;
+  --tint: #eaf3ff;
+  --tint-hover: #dcecff;
+  --accent-border: #accbf6;
+  --accent-focus: #347be4;
+  --focus-ring: #347be429;
+  --accent-bright: #7dbbff;
+  --accent-light: #b8daff;
+  --accent-overlay: #469aff29;
   --danger: #b52e33;
   --ok: #087758;
   --ink: #171b23;
@@ -46,7 +52,7 @@ button, input, select, textarea {font: inherit; color: inherit; accent-color: va
 button, summary, select {cursor: pointer}
 button:disabled, select:disabled, .btn:disabled, .icon-btn:disabled {opacity:.55; cursor:not-allowed}
 :where(button, a, input, summary, select, textarea, [tabindex]):focus-visible {
-  outline: 3px solid #e85a24; outline-offset: 3px;
+  outline: 3px solid var(--accent-focus); outline-offset: 3px;
 }
 :where(button,a,.btn,.panel,input,textarea,select) {transition: background-color .15s, color .15s, border-color .15s, box-shadow .15s}
 :where(h1,h2,h3,h4,p) {margin:0}
@@ -77,9 +83,9 @@ strong, b {font-weight:690}
   background:var(--panel-2); border-color:#b9c1cc; color:var(--text); filter:none;
 }
 .btn.primary, .btn.primary:disabled {
-  color:white; background:#cc4316; border-color:#c03c11; box-shadow:inset 0 1px #ffffff28, 0 2px 4px #983a1317;
+  color:white; background:var(--accent); border-color:var(--accent-2); box-shadow:inset 0 1px #ffffff28, 0 2px 4px #103d951f;
 }
-.btn.primary:hover:not(:disabled) {color:white; background:#b5370c; border-color:#ab350c}
+.btn.primary:hover:not(:disabled) {color:white; background:var(--accent-2); border-color:var(--accent-2)}
 .btn.danger {background:#fff; color:var(--danger); border-color:#efcacc}
 .btn.danger:hover:not(:disabled) {background:#fff1f1; color:#8d1c20; border-color:#e0999e}
 .btn:active:not(:disabled),.icon-btn:active:not(:disabled) {transform:translateY(1px)}
@@ -92,10 +98,10 @@ strong, b {font-weight:690}
 input::placeholder, textarea::placeholder {color:#767f8b; opacity:1}
 :where(.input,.select,textarea,.login-card input):hover {border-color:#a6aeb9}
 .input:focus,.select:focus,.login-card input:focus,textarea:focus {
-  outline:0; border-color:#ec683b; box-shadow:0 0 0 3px #ec683b21;
+  outline:0; border-color:var(--accent-focus); box-shadow:0 0 0 3px var(--focus-ring);
 }
 input[type=checkbox],input[type=radio] {width:16px; height:16px; vertical-align:middle; flex-shrink:0; margin:0 4px 1px 0}
-input[type=range] {accent-color:#e55320}
+input[type=range] {accent-color:var(--accent)}
 label {font-weight:570; color:var(--quiet); font-size:13px}
 label:has(> input[type=checkbox]) {cursor:pointer}
 .panel, .modal-card, .login-card, .file-info-drawer {background:var(--panel); color:var(--text); border-color:var(--border)}
@@ -199,7 +205,7 @@ label:has(> input[type=checkbox]) {cursor:pointer}
 }
 .app-onboarding-nav-item:disabled {opacity:1; cursor:default; color:var(--quiet)}
 .app-onboarding-nav-item:not(:disabled):hover {background:#e8ebf0}
-.app-onboarding-nav-item.active {color:var(--accent-2); background:#ffece3; border-color:#f9d1c1}
+.app-onboarding-nav-item.active {color:var(--accent-2); background:var(--tint); border-color:var(--accent-border)}
 .app-onboarding-panel {padding:26px 30px}
 .guide-index {color:var(--accent-2); display:flex; align-items:center; font-size:13px; font-weight:680; gap:12px}
 .guide-index span {border-left:1px solid var(--line); padding-left:12px; color:var(--quiet)}
@@ -215,7 +221,7 @@ label:has(> input[type=checkbox]) {cursor:pointer}
   border-radius:12px; transition:background .3s ease, transform .3s ease;
 }
 .guide-example .ui-icon {color:#b4bdce; width:29px; height:29px; stroke-width:1.55}
-.guide-example.current {background:#ad390f; border-color:#ff9968; color:white; transform:translateY(-3px)}
+.guide-example.current {background:var(--accent-2); border-color:var(--accent-bright); color:white; transform:translateY(-3px)}
 .guide-example.current .ui-icon {color:#fff}
 .guide-instructions {list-style:none; display:grid; gap:12px; padding:0; margin:24px 0 18px}
 .guide-instructions li {font-size:15px; color:var(--quiet); line-height:1.5; display:grid; grid-template-columns:auto 1fr; gap:12px}
@@ -236,7 +242,7 @@ label:has(> input[type=checkbox]) {cursor:pointer}
 #appOnboardingStatus.error {color:var(--danger)}
 .tracking-label-dropzone {background:#fafbfc; border:1px dashed #b6c1d0; color:var(--quiet)}
 .tracking-label-dropzone:hover,.tracking-label-dropzone:focus-visible,.tracking-label-dropzone.is-dragover {
-  background:#fff4ee; border-color:var(--accent); box-shadow:none;
+  background:var(--tint); border-color:var(--accent); box-shadow:none;
 }
 .tracking-label-dropzone-main,.tracking-label-dropzone-sub {color:var(--quiet)}
 .log-status-success {color:#136c46; background:#e4f6ed; border-color:#b7e5cd}

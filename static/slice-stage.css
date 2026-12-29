@@ -22,9 +22,9 @@
 .stage-inputs .input[type=number] {appearance:textfield; width:67px; min-width:0; height:30px; min-height:0;
   background:#303947; color:#fff; font-size:13px; font-weight:500; text-align:center;
   font-variant-numeric:tabular-nums; border:1px solid #495566; border-radius:6px; padding:2px}
-.stage-inputs .input[type=number]:focus {border-color:currentColor; outline:1px solid #f88d60}
+.stage-inputs .input[type=number]:focus {border-color:currentColor; outline:1px solid var(--accent-bright)}
 .stage-inputs .input::-webkit-inner-spin-button,.stage-inputs .input::-webkit-outer-spin-button {appearance:none}
-.stage-inputs input[type=checkbox] {width:16px; height:16px; margin:0; accent-color:var(--orange)}
+.stage-inputs input[type=checkbox] {width:16px; height:16px; margin:0; accent-color:var(--accent-bright)}
 .stage-inputs.stage-scale {
   display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) auto auto;
   justify-items:center; gap:5px 8px; width:432px; max-width:100%;
@@ -54,14 +54,14 @@
   border:1px solid #536173; border-radius:6px; height:30px; min-height:0; padding:2px 6px; width:auto;
   min-width:0; font:inherit; font-weight:500; text-align:left}
 #sliceModal .model-tool input[type=number] {appearance:textfield; width:63px; text-align:center}
-#sliceModal .model-tool :is(input,select,button,summary):focus-visible {outline:1px solid #ff986b; outline-offset:1px}
+#sliceModal .model-tool :is(input,select,button,summary):focus-visible {outline:1px solid var(--accent-bright); outline-offset:1px}
 #sliceModal .model-tool button:disabled {opacity:.48; cursor:not-allowed}
-#sliceModal .model-tool .model-apply {background:var(--accent-2,#bd410f); color:white; padding-inline:16px}
-#sliceModal .model-tool .model-apply:hover:not(:disabled) {background:#d9480f}
+#sliceModal .model-tool .model-apply {background:var(--accent-2); color:white; padding-inline:16px}
+#sliceModal .model-tool .model-apply:hover:not(:disabled) {background:var(--accent)}
 .model-heading,.model-heading strong,.model-actions,.model-row,#splitSummary,#splitWarning {display:flex; align-items:center; gap:8px}
 .model-heading {min-height:36px; border-bottom:1px solid #ffffff21; justify-content:space-between; color:#b3c1d3}
 .model-heading strong {white-space:nowrap; margin-right:4px}
-.model-heading strong .ui-icon {color:#ff986b}
+.model-heading strong .ui-icon {color:var(--accent-bright)}
 .model-heading button {flex:none}
 .model-heading span {margin-right:auto; font-size:11px}
 .model-heading :is(#splitClose,#cutClose) {background:transparent}
@@ -72,11 +72,11 @@
 #splitSize {gap:7px}
 #splitMin {display:block; color:#b9c9dd; font-size:11px; font-weight:450}
 .model-tool summary {cursor:pointer; color:#d7e2ef; font-weight:580; width:fit-content}
-.model-tool summary:hover {color:#ff986b}
+.model-tool summary:hover {color:var(--accent-bright)}
 .assembly-options,.step-controls {justify-content:start}
 #splitSteps {border-radius:8px; background:#202936; padding:7px 10px; font-size:12px}
 #splitSteps summary {display:flex; align-items:center; gap:5px; width:100%}
-#splitSteps summary::before {content:"›"; color:#ff986b; font-size:17px; line-height:12px}
+#splitSteps summary::before {content:"›"; color:var(--accent-bright); font-size:17px; line-height:12px}
 #splitSteps[open] summary::before {transform:rotate(90deg)}
 #splitStepCount {color:#b8c8db; font-weight:500; margin-left:auto}
 .step-controls {margin-block:8px; gap:8px}
@@ -84,15 +84,15 @@
 #stepIndex {text-align:center; min-width:76px}
 #stepParts {display:flex; gap:6px; align-items:center; margin-left:6px}
 #stepHold {color:#85d5ff}
-#stepMove {color:#ffb387}
+#stepMove {color:var(--accent-light)}
 #stepDirection {margin-left:auto}
 #stepMatches {display:flex; flex-wrap:wrap; gap:4px; max-height:76px; overflow:auto}
 #stepMatches span {display:flex; align-items:center; gap:7px; background:#334254; color:#f3f6fa; border-radius:4px; padding:4px 7px; font-size:11px}
-#stepMatches b {color:#ffd4aa; font-size:13px}
+#stepMatches b {color:var(--accent-light); font-size:13px}
 #stepMatches b.engraved {text-decoration:underline; text-underline-offset:2px}
 #stepMatches small {color:#c7d4e5; font-size:10px}
 #splitSteps p,#splitSeparate {font-size:11px; margin:6px 0 0; color:#b9c9dd; line-height:1.45}
-#splitSeparate {color:#ffd39e}
+#splitSeparate {color:var(--accent-light)}
 #cutDraftHint {display:flex; align-items:center; gap:10px; padding-block:4px}
 #saveCutProject {flex:none; color:var(--accent); background:var(--tint); gap:5px}
 @media (max-width:360px) {
@@ -114,13 +114,13 @@
 #splitWarning {background:#513326; color:#ffddae; padding:8px; border-radius:6px; flex-wrap:wrap; justify-content:space-between}
 #splitWarning summary {color:#ffcd97}
 #splitPairs {max-height:62px; overflow:auto; margin-top:5px}
-#splitSummary[aria-busy=true] #splitStatus::before {content:""; display:inline-block; border:2px solid #657387; border-top-color:#ff986b;
+#splitSummary[aria-busy=true] #splitStatus::before {content:""; display:inline-block; border:2px solid #657387; border-top-color:var(--accent-bright);
   width:11px; height:11px; border-radius:50%; vertical-align:-2px; margin-right:7px; animation:split-check 1s linear infinite}
 @keyframes split-check {to {transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce) {#splitSummary[aria-busy=true] #splitStatus::before {animation:none}}
 #sliceModal .model-tool :is(#cutStatus.error,#splitStatus.error,#cutPins .invalid label) {color:#ff9e96}
 #sliceModal .model-tool .invalid input {border-color:#ff9e96}
-#cutRange {flex:1; width:auto; min-width:94px; accent-color:#ff854e; margin:0}
+#cutRange {flex:1; width:auto; min-width:94px; accent-color:var(--accent-bright); margin:0}
 #cutConnections {border-top:1px solid #ffffff21; padding-top:8px}
 #cutConnections .model-row:has(#cutPins:not(:empty))>span {display:none}
 #cutPins {display:flex; gap:5px 10px; align-items:center; flex:1; min-width:0; overflow:auto; scrollbar-width:thin}
@@ -173,7 +173,7 @@
 #plateLabels,#stageGizmo {position:absolute; inset:0; width:100%; height:100%; overflow:hidden; pointer-events:none}
 #plateLabels span {position:absolute; left:0; top:0; padding:3px 6px; background:#172031ea; border:1px solid #74879d;
   color:#e3eaf3; font:650 12px/1.1 var(--mono); border-radius:6px; box-shadow:0 2px 6px #0003}
-#plateLabels span.current {background:var(--accent); color:#fff; border-color:#ffb798}
+#plateLabels span.current {background:var(--accent); color:#fff; border-color:var(--accent-light)}
 #plateLabels span:only-child:not(.named) {display:none}
 #plateLabels span.named {font-family:inherit; font-weight:600; font-size:13px; line-height:1.3; background:#19222dd9; color:#e7edf5;
   padding:4px 10px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; border:1px solid #ffffff26; border-radius:7px}
@@ -192,7 +192,7 @@
 #plateTree button.tree-native {display:flex; gap:6px; align-items:center; width:100%; background:none; border:0;
   text-align:left; font-size:12.5px; border-radius:6px; cursor:pointer}
 #plateTree button.tree-native:hover {background:#e8edf4}
-#plateTree button.tree-native[aria-pressed=true],#plateTree .native-selected {color:var(--accent-2); background:#ffe9df}
+#plateTree button.tree-native[aria-pressed=true],#plateTree .native-selected {color:var(--accent-2); background:var(--tint)}
 #plateTree button.tree-native span {min-width:0; text-overflow:ellipsis; overflow:hidden; white-space:nowrap}
 .slice-preview-canvas-wrap:has(#plateLabels span:nth-child(2)) #emptyPlateLoad {
   top:auto; bottom:14px; left:auto; right:14px; transform:none; padding:7px 10px; font-size:12px}
@@ -234,18 +234,18 @@
 #paintPalette {overflow:auto; padding:2px; scrollbar-width:thin}
 #paintPalette button {flex:none; padding:4px 7px; color:#e4eaf3; gap:5px; border:1px solid transparent}
 #paintPalette i {height:17px; width:17px; border-radius:50%; border:1px solid #ffffff73}
-#paintPalette [aria-pressed=true] {border-color:#ff935a; background:#fe85482b; color:#ffb287}
-#paintAngle {accent-color:#ff9256; margin:0; width:100%; height:24px}
+#paintPalette [aria-pressed=true] {border-color:var(--accent-bright); background:var(--accent-overlay); color:var(--accent-light)}
+#paintAngle {accent-color:var(--accent-bright); margin:0; width:100%; height:24px}
 #paintDegrees {font-variant-numeric:tabular-nums; min-width:31px}
 #paintPanel .ui-icon {display:block}
 #paintPanel #paintTintControl {position:relative; flex:none; width:32px; height:32px; justify-content:center;
   border-radius:6px; background:#ffffff0b; overflow:hidden}
 #paintTintControl:hover {background:#fff2}
-#paintTintControl:focus-within {outline:2px solid #ff935a}
+#paintTintControl:focus-within {outline:2px solid var(--accent-bright)}
 #paintPanel #paintTint {position:absolute; inset:0; width:100%; height:100%; padding:0; opacity:0; cursor:pointer}
 #paintPanel button {flex:none; min-width:32px; min-height:32px}
 #paintPanel button:disabled {opacity:.4; cursor:default}
-#paintFinish {background:#f58245; color:#121c27}
+#paintFinish {background:var(--accent-bright); color:#121c27}
 #paintMessage {color:#ffd7a3; line-height:1.35}
 #paintTip {color:#adb9cc}
 .paint-summary {justify-content:space-between; color:#bcc8d8; border-top:1px solid #ffffff1f; padding-top:3px}
@@ -262,7 +262,7 @@
 #supportControls select {color-scheme:dark; color:#eef2f8; background:#323d4d; border:1px solid #596679;
   padding:4px; height:32px; border-radius:6px; min-width:0; flex:1}
 #supportControls label {white-space:nowrap; gap:4px}
-#supportControls input {accent-color:#ff9256}
+#supportControls input {accent-color:var(--accent-bright)}
 .support-direction {color:#ced9e7; font-size:11px}
 .support-direction span {display:flex; align-items:center; gap:6px}
 .support-direction span::before {content:""; width:11px; height:11px; border-radius:50%; background:#ffb342}
@@ -305,7 +305,7 @@
 #splitJob {display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:4px 10px}
 #splitJob small {grid-column:1/3; color:#bac9dc; line-height:1.35; font-size:11px}
 #splitJob #splitStop {grid-column:3; grid-row:1/3; pointer-events:auto; border:1px solid #536173; min-height:36px}
-#splitJob progress,#meshRepairProgress {width:100%; min-width:0; accent-color:var(--orange); height:10px}
+#splitJob progress,#meshRepairProgress {width:100%; min-width:0; accent-color:var(--accent-bright); height:10px}
 #splitSurface {white-space:normal; line-height:1.4; color:#ffddae; background:#513326; padding:8px; border-radius:6px}
 #splitSurface input {flex:none}
 .stage-inputs.stage-camera {flex-wrap:wrap; gap:3px}
@@ -319,7 +319,7 @@
 #meshRepairDialog div {display:flex; flex-wrap:wrap; gap:8px; margin-top:18px}
 #meshRepairDialog button {flex:1 1 148px; padding:10px 8px; color:#fff; font-weight:600; background:#323d4d;
   border-radius:8px; border:0; min-height:42px; cursor:pointer}
-#meshRepairDialog #meshRepairYes {background:var(--orange); color:#1e1109}
+#meshRepairDialog #meshRepairYes {background:var(--accent-bright); color:#0d213c}
 #meshRepairDialog [hidden] {display:none!important}
 
 #volumeWarning {

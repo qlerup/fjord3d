@@ -5,7 +5,7 @@
 .material-overview {flex-wrap:wrap}
 .legacy-profiles>summary {font-weight:650; cursor:pointer}
 .legacy-profiles[open]>summary {margin-bottom:14px}
-#editFilaments {margin-left:auto; color:var(--accent-2); border:0; background:#fff1eb}
+#editFilaments {margin-left:auto; color:var(--accent-2); border:0; background:var(--tint)}
 .material-primary {display:grid; grid-template-columns:38px minmax(0,1fr); align-items:center; gap:8px; min-width:0}
 #plateFirstColor {display:block; position:relative; border:1px solid var(--line); background:white; border-radius:8px}
 #plateFirstColor input {display:block; width:100%; height:36px; border:0; padding:4px; background:none; cursor:pointer}
@@ -43,7 +43,7 @@
 .material-row strong {font-weight:640}
 .material-row small {color:var(--quiet); margin-top:1px}
 .material-row:hover {background:#edf0f4}
-.material-row[aria-pressed=true] {border-color:#f5beaa; background:#fff0ea; color:var(--accent-2)}
+.material-row[aria-pressed=true] {border-color:var(--accent-border); background:var(--tint); color:var(--accent-2)}
 .material-folder .ui-icon, .material-back .ui-icon {flex:none; color:var(--quiet); width:17px; height:17px}
 .material-folder .ui-icon:last-child {width:14px; height:14px}
 .material-folder small, .material-back small {margin-left:auto; font-variant-numeric:tabular-nums}

@@ -6,7 +6,7 @@
 }
 #sliceLoadModel {margin-left:auto}
 #sliceLoadModel:hover,#sliceSaveProject:hover,.plate-navigator button:hover,#emptyPlateLoad:hover {background:#353d4c; color:white}
-#sliceLoadModel .ui-icon,#sliceSaveProject .ui-icon {color:#ff9367; width:17px}
+#sliceLoadModel .ui-icon,#sliceSaveProject .ui-icon {color:var(--accent-bright); width:17px}
 #plateNameForm label {display:grid; gap:7px; font-weight:600}
 #sliceModal [hidden],.studio-dialog [hidden] {display:none!important}
 .plate-navigator,#workPlates {display:flex; align-items:center; gap:5px; min-width:0}
@@ -15,11 +15,11 @@
 #workPlates {overflow-x:auto; scrollbar-width:thin}
 .plate-navigator button {font-variant-numeric:tabular-nums; min-height:31px; min-width:33px; padding:5px 8px; border-radius:6px; border-color:transparent}
 .plate-navigator button .ui-icon {width:16px; height:16px}
-.plate-navigator button[aria-pressed=true] {border-color:#ff8a59; background:#ff7f422b; color:#ffb38d}
+.plate-navigator button[aria-pressed=true] {border-color:var(--accent-bright); background:var(--accent-overlay); color:var(--accent-light)}
 #emptyPlateLoad {position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:1; white-space:nowrap; padding:14px 20px}
 #sliceDropOverlay {position:absolute; inset:12px; z-index:6; pointer-events:none; display:grid; justify-items:center; align-content:center; gap:10px;
-  border:2px dashed #ff986c; border-radius:12px; color:white; background:#18202ceb; overflow-wrap:anywhere}
-#sliceDropOverlay .ui-icon {width:36px; height:36px; color:#ff986c}
+  border:2px dashed var(--accent-bright); border-radius:12px; color:white; background:#18202ceb; overflow-wrap:anywhere}
+#sliceDropOverlay .ui-icon {width:36px; height:36px; color:var(--accent-bright)}
 .studio-dialog {padding:0; width:min(940px,calc(100vw - 32px)); max-width:100vw; max-height:96dvh;
   background:white; color:var(--text); box-shadow:0 20px 70px #080f2059; border:none; border-radius:17px; overflow:hidden}
 .studio-dialog[open] {display:grid; grid-template-rows:auto minmax(0,1fr) auto; height:min(630px,92dvh)}
@@ -42,7 +42,7 @@
 #pickerDrop strong {font-size:16px}
 #pickerDrop span {color:var(--accent-2); font-weight:590}
 #pickerDrop small {color:var(--muted)}
-#pickerDrop:hover,#pickerDrop.dragging {border-color:var(--accent); background:#fff1ea}
+#pickerDrop:hover,#pickerDrop.dragging {border-color:var(--accent); background:var(--tint)}
 .picker-server-head {justify-content:space-between}
 #pickerSearch {width:min(54%,230px); min-width:0}
 #pickerPath {gap:6px; overflow:auto; scrollbar-width:thin; padding:2px 0; color:var(--muted)}
@@ -58,7 +58,7 @@
 .picker-row .ui-icon:last-child {width:18px}
 .picker-row small {color:var(--quiet); font-size:12px}
 .picker-row:hover {background:#f4f6f9}
-.picker-row[aria-pressed=true] {border-color:#f5beaa; background:#fff1ea; color:var(--accent-2)}
+.picker-row[aria-pressed=true] {border-color:var(--accent-border); background:var(--tint); color:var(--accent-2)}
 #pickerStatus.error,#cutStatus {color:var(--danger)}
 #plateOverview[open] {width:min(1250px,96vw); height:min(850px,93dvh)}
 #plateTreeBox .slice-studio-card-title button {margin-left:auto}
@@ -79,7 +79,7 @@
 .tree-part,.tree-native {font-weight:510; color:var(--quiet); padding-left:25px}
 .tree-native {display:block; padding:5px 10px}
 #plateTree summary:hover,.tree-part:hover {background:#e8edf4}
-.tree-part[aria-pressed=true] {background:#ffe9df; color:var(--accent-2)}
+.tree-part[aria-pressed=true] {background:var(--tint); color:var(--accent-2)}
 .tree-actions,.cut-buttons,.cut-check {display:flex; align-items:center; gap:8px}
 .tree-actions .btn {flex:none}
 .tree-actions #removePart {color:var(--danger)}

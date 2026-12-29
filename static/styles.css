@@ -995,8 +995,8 @@ input[type="checkbox"] {
   justify-content: center;
   min-height: 24px;
   border-radius: 7px;
-  background: #ff935d;
-  color: #251912;
+  background: var(--accent-bright);
+  color: #0d213c;
   font-size: 0.76rem;
   font-weight: 700;
   padding: 0 9px;
@@ -1040,15 +1040,15 @@ input[type="checkbox"] {
 
 #markAllUploadsSeen {
   color: var(--accent);
-  border-color: #f3d9ce;
+  border-color: var(--accent-border);
   background: var(--tint);
   box-shadow: none;
   gap: 5px;
 }
 
 #markAllUploadsSeen:hover:not(:disabled) {
-  border-color: #edb79e;
-  background: #ffe4d5;
+  border-color: var(--accent-border);
+  background: var(--tint-hover);
 }
 
 #markAllUploadsSeen[aria-busy=true] {

@@ -27,7 +27,7 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 #showProcess span,#sliceModalFileName {white-space:nowrap; text-overflow:ellipsis; overflow:hidden}
 .studio-back:hover, #showProcess:hover {background:#353d4c; color:white}
 .studio-name {display:inline-flex; gap:8px; align-items:center; font-size:18px; letter-spacing:-.03em; font-weight:710; color:#fff}
-.studio-name .ui-icon {color:var(--orange); width:22px; height:22px; stroke-width:2}
+.studio-name .ui-icon {color:var(--accent-bright); width:22px; height:22px; stroke-width:2}
 #sliceModalFileName {border-left:1px solid #ffffff2b; padding-left:18px; color:#d6dbe4; font-weight:520; font-size:14px}
 .slice-studio-layout {display:grid; grid-template-columns:minmax(0,1fr) var(--side); min-height:0; min-width:0}
 .slice-studio-stage {
@@ -49,7 +49,7 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 }
 .slice-model-loading-spinner {
   flex:none; width:15px; height:15px; border:2px solid #718096;
-  border-top-color:var(--orange); border-radius:50%;
+  border-top-color:var(--accent-bright); border-radius:50%;
   animation:slice-model-loading-spin 740ms linear infinite;
 }
 @keyframes slice-model-loading-drop {
@@ -81,7 +81,7 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 }
 .slice-stage-tool-btn .ui-icon {width:20px; height:20px}
 .slice-stage-tool-btn:hover {background:#363e4b; color:#fff}
-.slice-stage-tool-btn.active {background:#ff743024; color:#ff986b}
+.slice-stage-tool-btn.active {background:var(--accent-overlay); color:var(--accent-bright)}
 
 .slice-preview-meta {
   display:flex; align-items:center; justify-content:center; gap:0; padding:9px 10px 15px; flex-wrap:wrap;
@@ -104,7 +104,7 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 .workspace-tabs button:hover {color:var(--text); background:var(--panel-2)}
 .workspace-tabs button[aria-selected=true] {color:var(--accent)}
 .workspace-tabs button[aria-selected=true]::after {
-  content:""; position:absolute; height:3px; left:6px; right:6px; bottom:-1px; border-radius:3px 3px 0 0; background:#f56029;
+  content:""; position:absolute; height:3px; left:6px; right:6px; bottom:-1px; border-radius:3px 3px 0 0; background:var(--accent-focus);
 }
 .workspace-panel {min-height:0; min-width:0; overflow-y:auto; overscroll-behavior:contain; scrollbar-gutter:stable; padding:0 2px 18px 7px}
 .slice-studio-card {display:grid; min-width:0; gap:12px; padding:20px 16px}
@@ -178,9 +178,9 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 #nozzleRack .slice-nozzle-grid label {grid-template-columns:1fr; gap:3px; color:var(--text)}
 #nozzleRack select {min-height:33px; padding:6px 9px; font-size:13px}
 #nozzleFlowNote {background:#fff1da; color:#88520c; border-radius:8px; padding:10px}
-#projectInfo {display:grid; gap:9px; margin:17px 16px 0; padding:13px; border:1px solid #f4d0bd; background:var(--tint); border-radius:10px}
-#plateAdd {width:100%; color:var(--accent); background:var(--tint); border-color:#f6d5c7}
-#plateAdd:hover:not(:disabled) {background:#ffe5d9}
+#projectInfo {display:grid; gap:9px; margin:17px 16px 0; padding:13px; border:1px solid var(--accent-border); background:var(--tint); border-radius:10px}
+#plateAdd {width:100%; color:var(--accent); background:var(--tint); border-color:var(--accent-border)}
+#plateAdd:hover:not(:disabled) {background:var(--tint-hover)}
 #plateAdd:disabled {display:none}
 .workspace-panel details summary {font-weight:680; color:var(--text); font-size:14px; line-height:1.5}
 .workspace-panel summary::marker {color:var(--muted); font-size:12px}
@@ -245,7 +245,7 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
 .slice-process-setting-control.has-unit {grid-template-columns:minmax(0,1fr) auto}
 .slice-process-setting-key {line-height:1.35; font-size:13px; color:var(--quiet); overflow-wrap:anywhere}
 .slice-process-setting-unit {font-size:11px; color:var(--muted); min-width:22px}
-.slice-process-setting-row.changed {background:#fff5ee; box-shadow:inset 3px 0 #f47748}
+.slice-process-setting-row.changed {background:var(--tint); box-shadow:inset 3px 0 var(--accent-focus)}
 .slice-process-setting-row.changed .slice-process-setting-key {color:var(--accent-2)}
 .slice-process-setting-row.is-disabled {opacity:.68}
 .slice-process-setting-key .process-help {
@@ -256,7 +256,7 @@ body:has(#sliceModal:not(.hidden)) {overflow:hidden}
   content:"i"; flex:none; text-align:center; font:600 11px/15px system-ui; width:15px;
   border:1px solid currentColor; border-radius:50%; color:#66758b;
 }
-.process-help:is(:hover,:focus-visible,[aria-describedby])::after {color:#b3400a; background:#fff1e6}
+.process-help:is(:hover,:focus-visible,[aria-describedby])::after {color:var(--accent-2); background:var(--tint)}
 #processHelpTip {
   position:fixed; z-index:100000; width:min(312px,calc(100vw - 16px)); box-sizing:border-box;
   max-height:calc(100dvh - 16px); overflow:auto; padding:14px; border:1px solid #49586d;

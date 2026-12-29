@@ -54,7 +54,7 @@ body:has(#modelModal[open]) {overflow:hidden}
 .model-tools button {width:40px; height:36px; padding:0; color:#f8fafc}
 .model-tools .model-divider {background:#ffffff35; height:21px}
 .model-tools button:hover {background:#ffffff1a}
-.model-tools button[aria-pressed=true] {background:#78351c; color:#ffb595}
+.model-tools button[aria-pressed=true] {background:#183e70; color:var(--accent-light)}
 .model-help {position:absolute; left:var(--pad); bottom:calc(var(--pad) + 6px)}
 .model-help summary {padding:0 6px; list-style:none; font-size:12px}
 .model-help summary::-webkit-details-marker {display:none}
@@ -80,7 +80,7 @@ body:has(#modelModal[open]) {overflow:hidden}
 .model-options {gap:18px}
 #modelSourceUnits {white-space:nowrap; gap:7px; color:var(--quiet); font-size:13px}
 #modelUnit {width:auto; border:1px solid var(--border); background:white; border-radius:8px; padding:8px 6px; min-height:38px}
-#modelCompare[aria-pressed=true] {border-color:#f1b298}
+#modelCompare[aria-pressed=true] {border-color:var(--accent-border)}
 #modelCompare[aria-pressed=true] span:first-of-type,#modelCompare[aria-pressed=false] .model-can-size {display:none}
 .model-status {position:absolute; inset:0; display:grid; justify-items:center; align-content:center; gap:14px; color:var(--quiet); padding:20px; text-align:center}
 .model-loader {width:38px; height:38px; border-radius:50%; border:3px solid var(--line); border-top-color:var(--accent); animation:model-loading .8s linear infinite}
