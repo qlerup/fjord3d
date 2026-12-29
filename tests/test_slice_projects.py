@@ -838,3 +838,34 @@ def test_division_pdf_is_separate_and_optional(library):
         assert client.post("/api/slice/drafts", json={"drafts": [token], "release": True}).status_code == 200
         assert client.get(url).status_code == 409
     assert sorted(p.suffix for p in source.parent.iterdir()) == [".pdf", ".stl"]
+
+
+def test_continuous_support_wall():
+    import slice_multi_support as mixed
+
+    def path(points, role=14):
+        return dict(role=role, width=.42, height=.2, mm3_per_mm=.075,
+                    polyline=dict(points=points, arc_fitting=[]))
+
+    def layer(toolpath, radius):
+        contour = [-radius,-radius, radius,-radius, radius,radius, -radius,radius]
+        return dict(height=.2, print_z=.2, interface_id=0,
+                    support_islands=[dict(contour=contour, holes=[])],
+                    support_fills=dict(entities=[dict(entity_type="path", paths=[toolpath])]))
+
+    ring = [-100000,-100000, 100000,-100000, 100000,100000,
+            -100000,100000, -100000,-100000]
+    tree = layer(path(ring), 121000)
+    def merged(points, role=14):
+        row, = mixed.merge_layers([tree], [layer(path(points, role), 500000)])
+        return list(mixed._paths(row["support_fills"]["entities"]))
+
+    # Each incoming line prints half the perimeter. The centre remains empty.
+    left, right = merged([-500000,0, 500000,0])
+    assert [mixed._line(p).length for p in (left, right)] == [800000, 800000]
+    assert all(mixed._line(p).distance(mixed.LineString([(0,0), (0,1)])) >= 99999
+               for p in (left, right))
+    # A line near the wall with no original intersection cannot join.
+    assert merged([-500000,0, -130000,0])[0]["polyline"]["points"] == ring
+    assert merged([-500000,0, 500000,0], role=15)[0]["polyline"]["points"] == ring
+    assert tree["support_fills"]["entities"][0]["paths"][0]["polyline"]["points"] == ring

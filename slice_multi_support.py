@@ -8,7 +8,8 @@ import mmap
 from pathlib import Path
 import tempfile
 
-from shapely import LineString, MultiLineString, Polygon, get_parts, set_precision, union_all
+from shapely.ops import substring
+from shapely import STRtree, LineString, MultiLineString, Polygon, get_parts, set_precision, union_all
 from shapely.geometry.polygon import orient
 from shapely.errors import GEOSException
 import numpy as np
@@ -62,12 +63,117 @@ def _flat(coords):
     return np.rint(coords).astype(np.int64).ravel().tolist()
 
 
-def _cut_entities(entities, keepout, masks):
+def _linear(path, points):
+    # Old fitted arcs refer to indices before clipping or joining.
+    fitting = [dict(start_index=0, end_index=len(points)//2 - 1, path_type=1)]
+    return dict(path, polyline=dict(points=points, arc_fitting=fitting))
+
+
+def _junctions(part, source, ends):
+    # Only continue on the exact segment that was cut. A nearby wall alone
+    # isn't a reason to bridge an empty space or extend a support endpoint.
+    points = part["polyline"]["points"]
+    for reverse in (False, True):
+        pair = points[2:4] + points[:2] if reverse else points[-4:]
+        a, b = np.asarray(pair).reshape(2, 2)
+        delta = b - a
+        length = np.linalg.norm(delta)
+        if length < 2:
+            continue
+        reach = 2 * part["width"] * XY + CLEARANCE
+        ray = LineString([b, b + delta * (reach / length)])
+        ends.append((part, reverse, ray, source))
+
+
+def _single_paths(entities):
+    for entity in entities:
+        if entity["entity_type"] == "collection":
+            yield from _single_paths(entity["entities"])
+        elif entity["entity_type"] == "path" and len(entity["paths"]) == 1:
+            yield entity["paths"][0]
+
+
+def _join_walls(tree, ends):
+    """Continue cut support lines around matching walls, once per arc."""
+    if not ends:
+        return tree
+    # Only plain support, never interfaces, bridges or a different flow.
+    walls = []
+    for path in _single_paths(tree):
+        if path.get("role") != 14 or path.get("no_extrusion"):
+            continue
+        line = _line(path)
+        coords = list(line.coords)
+        if len(coords) < 4 or math.dist(coords[0], coords[-1]) > path["width"] * XY / 4:
+            continue
+        ring = LineString(coords if line.is_closed else coords + [coords[0]])
+        if ring.is_ring:
+            walls.append((path, ring))
+    if not walls:
+        return tree
+
+    hits = [[] for _ in walls]
+    index = STRtree([ring for _, ring in walls])
+    # Other toolpaths (including open walls) must never be crossed by a join.
+    blockers = STRtree([_line(path) for path in _paths(tree)])
+    for part, reverse, ray, source in ends:
+        candidates = []
+        for i in index.query(ray):
+            wall, ring = walls[i]
+            for pt in get_parts(ray.intersection(ring)):
+                if pt.geom_type == "Point":
+                    candidates.append((ray.project(pt), i, ring.project(pt)))
+        if not candidates:
+            continue
+        reach, i, position = min(candidates)
+        wall, ring = walls[i]
+        if any(part[k] != wall[k] for k in ("width", "height", "mm3_per_mm", "role")):
+            continue
+        # Reject grazing contacts, turns and original paths that stop short.
+        if reach > part["width"] * XY + CLEARANCE + .15 * XY:
+            continue
+        link = substring(ray, 0, reach)
+        if reach < 2 or not source.covers(link) or len(blockers.query(
+                substring(ray, 0, reach - 1), predicate="intersects")):
+            continue
+        hits[i].append((position, part, reverse))
+
+    consumed = set()
+    for (wall, ring), joins in zip(walls, hits):
+        if not joins:
+            continue
+        joins.sort(key=lambda hit: hit[0])
+        # Each span belongs to exactly one line. Keep the whole original
+        # wall separate if two junctions would create a tiny extrusion.
+        stops = [j[0] for j in joins[1:]] + [joins[0][0] + ring.length]
+        if any(end - j[0] < wall["width"] * XY for j, end in zip(joins, stops)):
+            continue
+        consumed.add(id(wall))
+        for (start, part, reverse), end in zip(joins, stops):
+            arc = list(substring(ring, start, min(end, ring.length)).coords)
+            if end > ring.length:
+                arc.extend(list(substring(ring, 0, end - ring.length).coords)[1:])
+            points = part["polyline"]["points"]
+            points = _flat(arc[::-1]) + points if reverse else points + _flat(arc)
+            part.update(_linear(part, points))
+
+    def remaining(entities):
+        for entity in entities:
+            if entity["entity_type"] == "collection":
+                children = list(remaining(entity["entities"]))
+                if children:
+                    yield dict(entity, entities=children)
+            elif not any(id(path) in consumed for path in entity["paths"]):
+                yield entity
+    return list(remaining(tree)) if consumed else tree
+
+
+def _cut_entities(entities, keepout, masks, ends):
     # Every break must be a separate extrusion entity. Otherwise Studio can
     # join the two cut ends with an extruding move through the tree.
     for entity in entities:
         if entity["entity_type"] == "collection":
-            children = list(_cut_entities(entity["entities"], keepout, masks))
+            children = list(_cut_entities(entity["entities"], keepout, masks, ends))
             if children:
                 yield dict(entity, entities=children)
             continue
@@ -84,20 +190,22 @@ def _cut_entities(entities, keepout, masks):
         if line.disjoint(mask):
             yield entity
             continue
+        # Three integer units allow for rounding both ends to the cache grid.
+        source = line.buffer(3) if path.get("role") == 14 else None
         for part in get_parts(line.difference(mask)):
             if part.geom_type != "LineString" or part.length < width:
                 continue
             points = _flat(part.coords)
-            # Old fitted arcs refer to indices before clipping.
-            fitting = [dict(start_index=0, end_index=len(points)//2 - 1, path_type=1)]
-            clipped = dict(path, polyline=dict(points=points, arc_fitting=fitting))
+            clipped = _linear(path, points)
+            if path.get("role") == 14 and not path.get("no_extrusion"):
+                _junctions(clipped, source, ends)
             yield dict(entity, paths=[clipped])
 
 
 def _clear_tree(tree, normal):
     trunk, support = _islands(tree), _islands(normal)
     if trunk.is_empty or support.is_empty:
-        return normal
+        return tree, normal
     # Include bead widths even when a brim extends outside its island.
     by_width = {}
     for path in _paths(tree["support_fills"]["entities"]):
@@ -107,11 +215,12 @@ def _clear_tree(tree, normal):
     keepout = union_all([trunk, *(MultiLineString(lines).buffer(width * XY / 2)
                                  for width, lines in by_width.items())]).buffer(CLEARANCE)
     fills = normal["support_fills"]
-    entities = list(_cut_entities(fills["entities"], keepout, {}))
+    ends = []
+    entities = list(_cut_entities(fills["entities"], keepout, {}, ends))
     if not entities:
-        return dict(normal, support_islands=[], support_fills=dict(fills, entities=[]))
+        return tree, dict(normal, support_islands=[], support_fills=dict(fills, entities=[]))
     if support.disjoint(keepout) and entities == fills["entities"]:
-        return normal
+        return tree, normal
     islands = []
     for polygon in get_parts(set_precision(support.difference(keepout), 1)):
         if polygon.is_empty:
@@ -121,7 +230,10 @@ def _clear_tree(tree, normal):
                             holes=[_flat(ring.coords[:-1]) for ring in shape.interiors]))
     if not islands:
         raise ValueError(INVALID)
-    return dict(normal, support_islands=islands, support_fills=dict(fills, entities=entities))
+    original = tree["support_fills"]
+    kept = _join_walls(original["entities"], ends)
+    tree = dict(tree, support_fills=dict(original, entities=kept))
+    return tree, dict(normal, support_islands=islands, support_fills=dict(fills, entities=entities))
 
 
 def merge_layers(tree, normal):
@@ -142,7 +254,7 @@ def merge_layers(tree, normal):
         if not math.isclose(target["height"], layer["height"], abs_tol=1e-6):
             raise ValueError(INVALID)
         try:
-            layer = _clear_tree(target, layer)
+            target, layer = _clear_tree(target, layer)
         except (GEOSException, KeyError, TypeError, ValueError) as error:
             raise ValueError("Støttelagene overlapper eller kan ikke opdeles sikkert ved Z = %g mm." % z) from error
         kept_normal |= bool(layer["support_fills"]["entities"])
