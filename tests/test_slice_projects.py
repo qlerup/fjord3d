@@ -101,6 +101,23 @@ def test_native_support_layers(tmp_path):
         slice_multi_support.merge_layers([], [layer(150)])
 
 
+def test_tree_branch_tip_with_tiny_fold():
+    # A narrow, reversed segment on the branch at Z=49.4 mm. Keep the
+    # winding of the surrounding contour when removing the crossing.
+    def mask(contour):
+        return slice_multi_support._islands(dict(
+            support_islands=[dict(contour=contour, holes=[])],
+            support_fills=dict(entities=[])))
+
+    folded = [0,0, 100000,0, 115551,32714, 111884,25000,
+              119409,40829, 125000,100000, 0,100000]
+    shape = mask(folded)
+    assert shape.is_valid and shape.area > 1e10
+    # A real bow tie is ambiguous and must still fail closed.
+    with pytest.raises(ValueError):
+        mask([0,0, 100000,100000, 0,100000, 100000,0])
+
+
 def test_tree_through_middle_of_normal_support():
     # 2 mm tree in a 10 mm square. A single normal extrusion goes through
     # the centre. The two remaining pieces must be independent travel targets.

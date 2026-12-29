@@ -31,7 +31,15 @@ def _islands(layer):
         holes = [np.asarray(ring).reshape(-1, 2) for ring in island["holes"]]
         polygon = Polygon(shell, holes)
         if not polygon.is_valid:
-            raise ValueError(INVALID)
+            # Studio can fold a contour back across itself at a branch tip.
+            # Clean only the clipping mask, never the original extrusion paths.
+            fixed = polygon.buffer(0)
+            if (fixed.geom_type != "Polygon" or fixed.is_empty or not fixed.is_valid
+                    or len(fixed.interiors) != len(polygon.interiors)
+                    or not math.isclose(fixed.area, polygon.area, rel_tol=1e-5)
+                    or abs(fixed.area - polygon.area) > .0001 * XY**2):
+                raise ValueError(INVALID)
+            polygon = fixed
         shapes.append(polygon)
     if not shapes and layer["support_fills"]["entities"]:
         raise ValueError(INVALID)
