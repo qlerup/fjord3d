@@ -886,3 +886,16 @@ def test_continuous_support_wall():
     # Collinear contact must not retrace the same wall.
     runs = merged([-500000,100000, 500000,100000])
     assert sum(mixed._line(p).length for p in runs) == mixed._line(path(hook)).length + 800000
+
+
+def test_stabilizer_project_roundtrip(tmp_path):
+    layer = dict(type="tree(manual)", typed=True, brace_gap=.25, faces={"3":"81C2C43", "4":5})
+    path = write(tmp_path, [dict(PLATE, supports=[layer], multi_support=True, support_enabled=True)])
+    plate, = project.manifest(path)
+    assert plate["supports"] == [layer]
+    primary, secondary = paint.split_supports(plate["supports"])
+    assert primary[0]["faces"] == {"3":"0C80C43", "4":3}
+    assert secondary[0]["faces"] == {"3":"80C0C43", "4":3}
+    for bad in [True, .05, .6, float("nan")]:
+        with pytest.raises(ValueError):
+            paint.support_layers([dict(layer,brace_gap=bad)], 1)

@@ -1120,7 +1120,11 @@ def check_stage(page, touch=False, run_slice=True):
     assert visible_meshes() == [1, True, False]
     page.click("#supportBelow")
     expect(page.locator("#supportView")).to_have_text("Set nedefra")
+    page.locator('#paintPalette [data-kind="brace"]').click()
+    expect(page.locator("#braceGap")).to_have_value("0.15")
+    page.select_option("#braceGap", "0.25")
     page.check("#multiSupport")
+    expect(page.locator("#braceGap")).to_have_value("0.25")
     for kind in ("tree", "normal"):
         button = page.locator(f'#paintPalette [data-kind="{kind}"]')
         button.click()

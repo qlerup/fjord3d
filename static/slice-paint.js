@@ -40,7 +40,7 @@ window.slicePaint = (() => {
     return out;
   }
 
-  // 1 = unmarked, 2 = normal, 3 = blocker, 4 = tree. Keep the two
+  // 1 = unmarked, 2 = normal, 3 = blocker, 4 = tree, 5 = stabilizer. Keep the two
   // enforcer states distinct even within one subdivided source triangle.
   function supportKinds(faces) {
     let normal=false, tree=false;
@@ -53,7 +53,7 @@ window.slicePaint = (() => {
   function restoreSupports(layer) {
     if (!layer) return {};
     if (!layer.typed && layer.type.startsWith("tree"))
-      return remap(layer.faces,{1:1,2:4,3:3});
+      return remap(layer.faces,{1:1,2:4,3:3,5:5});
     return layer.faces;
   }
 
@@ -459,6 +459,7 @@ window.bindSlicePaint = function ({canvas,preview,active,open,close,limit,add,ch
     el("paintForward").disabled=!forward;
   }
   function mark() {
+    el("braceControls").hidden=!supportMode || choice!=="5";
     for (const b of palette.children) {
       const current=b.value===(choice || "1");
       b.setAttribute("aria-pressed",String(current));
@@ -492,6 +493,10 @@ window.bindSlicePaint = function ({canvas,preview,active,open,close,limit,add,ch
       if (row.kind) b.dataset.kind=row.kind;
       b.onclick=()=>{
         choice=n;
+        if (support && n==="5" && tool.value==="smart") {
+          tool.value="brush";
+          updateTool();
+        }
         mark();
         report("");
       };

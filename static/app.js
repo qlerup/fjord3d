@@ -5089,9 +5089,9 @@
     if (!plate.multiSupport && !parts.some(p=>Object.keys(p.supportFaces || {}).length)) return;
     if (!plate.multiSupport && !isSliceProcessSupportEnabled(state.sliceProcessSettingsBase,state.sliceProcessSettingsOverrides)) return;
     return parts.map(part=>({
-      typed:!!plate.multiSupport,
+      typed:!!plate.multiSupport, brace_gap:plate.braceGap ?? .15,
       faces:plate.multiSupport ? part.supportFaces || {} :
-        window.slicePaint.remap(part.supportFaces || {},{1:1,2:2,3:3,4:2}),
+        window.slicePaint.remap(part.supportFaces || {},{1:1,2:2,3:3,4:2,5:5}),
       type:supportKind(part)+(plate.supportAuto ? "(auto)" : "(manual)")
     }));
   }
@@ -5134,13 +5134,14 @@
   function supportColors() {
     const single=workPlate.multiSupport ? null :
       (currentSliceProcessSupportType().startsWith("tree") ? supportTints.tree : supportTints.normal);
-    return ["#b6c3d4",single || supportTints.normal,"#ff475d",single || supportTints.tree];
+    return ["#b6c3d4",single || supportTints.normal,"#ff475d",single || supportTints.tree,"#b266ff"];
   }
   function redrawPaint() {
     const preview=state.slicePreview;
     if (supporting() && workPlate?.focus && preview?.modelGroup) {
       const part=workPlate.focus;
       plateEl("multiSupport").checked=!!workPlate.multiSupport;
+      plateEl("braceGap").value=String(workPlate.braceGap ?? .15);
       plateEl("supportManual").checked=!workPlate.supportAuto;
       const colors=supportColors();
       const tools=workPlate.multiSupport ? [
@@ -5148,6 +5149,7 @@
         {label:"Træ",kind:"tree",value:4,color:supportTints.tree}
       ] : [{label:"Støt",color:colors[1]}];
       paintUi.render([{label:"Visk ud",color:colors[0],value:1},...tools,
+        {label:"Stabilisér",kind:"brace",color:colors[4],value:5},
         {label:"Blokér",color:colors[2],value:3}],null,true);
       paintUi.status(part.supportBack.length,part.supportForward.length);
       const mesh=preview.modelGroup.children.find(n=>n.isMesh);
@@ -5624,7 +5626,7 @@
         data.multi_support=!!plate.multiSupport;
         data.support_enabled=!!plate.multiSupport || isSliceProcessSupportEnabled(s.base,s.settings);
         data.supports=plate.parts.map(p=>({
-          typed:true,type:supportKind(p,plate,globalType)+
+          typed:true,brace_gap:plate.braceGap ?? .15,type:supportKind(p,plate,globalType)+
             (plate.supportAuto ? "(auto)" : "(manual)"),faces:p.supportFaces || {}
         }));
       }
@@ -5675,6 +5677,7 @@
       const plate=i ? newWorkPlate() : opening;
       plate.name=data.name || "";
       plate.setup=configs[i];
+      plate.braceGap=data.supports?.[0]?.brace_gap ?? .15;
       plate.multiSupport=!!data.multi_support;
       plate.supportAuto=data.supports?.[0]?.type.endsWith("(auto)");
       if (data.supports) plate.setup.settings.enable_support=data.support_enabled;
@@ -5949,6 +5952,10 @@
       redrawPaint();
     };
     plateEl("supportBelow").onclick=()=>state.slicePreview?.stage.fit("model","below");
+    plateEl("braceGap").onchange=e=>{
+      workPlate.braceGap=Number(e.target.value);
+      invalidatePlacement();
+    };
     plateEl("supportManual").onchange=e=>{
       workPlate.supportAuto=!e.target.checked;
       invalidatePlacement();
@@ -11076,7 +11083,7 @@
       rotate:"Træk i en ring, eller indtast en vinkel",
       scale:"Indtast et slutmål i mm, når proportionerne er låst",
       mirror:"Spejl om en eller flere akser",
-      support:"Blå er normal support · Grøn er træsupport · Rød blokerer support",
+      support:"Blå er normal support · Grøn er træsupport · Lilla stabiliserer · Rød blokerer support",
       paint:"Tryk for at male · F1 gendanner grundfarven"
     };
     els.sliceStageToolHint.textContent = hint[mode] || "";

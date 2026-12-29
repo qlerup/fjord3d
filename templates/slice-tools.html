@@ -49,6 +49,17 @@
         <label><input id="supportManual" type="checkbox"> Kun malede områder</label>
         <button type="button" id="supportBelow">Vis underside</button>
       </div>
+      <div id="braceControls" hidden>
+        <div class="paint-row">
+          <label for="braceGap">Afstand til model</label>
+          <select id="braceGap">
+            {% for gap in [10,15,20,25,30,35,40,45,50] %}
+            <option value="{{ gap / 100 }}" {% if gap==15 %}selected{% endif %}>0,{{ gap }} mm</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="support-direction">Mal på lodrette sider, gerne modsat hinanden. Se stammerne efter slicing. Lille afstand kan give fastsmeltning.</div>
+      </div>
       <div class="paint-row support-direction">
         <span>Vender mod pladen</span>
         <strong id="supportView"></strong>

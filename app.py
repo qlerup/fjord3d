@@ -6892,6 +6892,9 @@ def _slice_stl_to_gcode(
                 slice_geometry.arrange(model, geometry, angles, bed)
                 if geometry.get("parts"):
                     model = slice_geometry.combine_parts(model, geometry["parts"], bed)
+                if supports:
+                    import slice_braces
+                    model = slice_braces.add(model, geometry["supports"], bed)
                 bounds = model.metadata.get("part_bounds", [model.bounds])
                 layers = [plate["paint"], *plate["part_paint"]] if painted else [{} for _ in bounds]
                 slice_geometry.painted_project(model, layers[0], len(plate["rows"]) if painted else 1,

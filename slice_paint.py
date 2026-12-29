@@ -105,11 +105,17 @@ def support_layers(layers, size):
         item = {"type": layer["type"], "faces": layer.get("faces", {})}
         if layer.get("typed") is True:
             item["typed"] = True
+        if "brace_gap" in layer:
+            gap = layer["brace_gap"]
+            if type(gap) not in (int, float) or not .1 <= gap <= .5:
+                raise ValueError("Afstanden til stabilisering skal være 0,10–0,50 mm.")
+            item["brace_gap"] = gap
         result.append(item)
-    validate([item["faces"] for item in result], 4)
+    validate([item["faces"] for item in result], 5)
     for item in result:
         if not item.get("typed"):
-            validate([item["faces"]], 3)
+            for value in item["faces"].values():
+                convert(value, 5, palette={1:1, 2:2, 3:3, 5:5})
     return result
 
 
@@ -122,9 +128,13 @@ def split_supports(layers):
     for layer in layers:
         faces, kind = layer["faces"], layer["type"]
         used = set()
-        if layer.get("typed"):
-            for value in faces.values():
-                convert(value, 4, used=used)
+        for value in faces.values():
+            convert(value, 5, used=used)
+        if 5 in used:
+            # The physical brace occupies this region in both Studio passes.
+            faces = {k: convert(v, 5, palette={1:1, 2:2, 3:3, 4:4, 5:3}) for k,v in faces.items()}
+        if not layer.get("typed"):
+            used.clear()
         both = 2 in used and 4 in used
         mixed |= both
         if 4 in used:
