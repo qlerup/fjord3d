@@ -146,15 +146,22 @@ def main():
         machines = app._slice_machine_catalog(profiles)
         # Match the pinned engine's actual printable areas even for profiles
         # that inherit their build plate several levels up the chain.
+        # Asymmetric strips of the bed reachable by just one nozzle.
+        # These are independent expectations for the pinned Studio profiles.
+        margins = {"Bambu Lab H2D": (25, 25), "Bambu Lab H2D Pro": (25, 25),
+                   "Bambu Lab H2C": (25, 5), "Bambu Lab X2D": (20.5, 0)}
         for name, machine in machines.items():
             path = Path(profiles["profile_root"]) / "machine" / (name + ".json")
             payload, _ = app._resolve_effective_slicer_profile_payload(
                 app._resolve_bambustudio_executable(), str(path), "machine")
             width, depth = app._extract_printer_bed_size_mm(payload)
             height = float(payload["printable_height"])
-            assert profiles["printer_beds"][name] == {
-                "width_mm": width, "depth_mm": depth, "height_mm": height,
-            }, name
+            expected = dict(width_mm=width, depth_mm=depth, height_mm=height)
+            if machine["model"] in margins:
+                left, right = margins[machine["model"]]
+                expected.update(left_only_mm=left, right_only_mm=right)
+            actual = profiles["printer_beds"][name]
+            assert actual == expected, (name, actual, expected)
         print(len(machines), "build volumes verified")
         cases = []
         dual = {"Bambu Lab H2D", "Bambu Lab H2D Pro", "Bambu Lab H2C", "Bambu Lab X2D"}
