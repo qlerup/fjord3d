@@ -2373,10 +2373,11 @@ def verify(url, login):
         expect(page.locator("#layer3d")).to_be_checked()
         last=page.locator("#layerRange").get_attribute("max")
         assert int(last)>5 and page.input_value("#layerRange")==last
+        filament_legend = page.inner_text("#layerLegend")
         expect(page.locator("#layerTitle")).to_contain_text(f"Lag {last} / {last}")
         page.locator("#layerRange").evaluate("e=>{e.value=5;e.dispatchEvent(new Event('input'))}")
         expect(page.locator("#layerTitle")).to_contain_text("Lag 5 /")
-        assert page.inner_text("#layerLegend")
+        assert filament_legend and page.inner_text("#layerLegend") == filament_legend
         page.check("#layer3d")
         expect(page.locator("#layerScene")).to_be_visible()
         page.click("#layerPlay")
@@ -2384,10 +2385,13 @@ def verify(url, login):
         page.click("#layerPlay")
         page.click("#layerReset")
         page.select_option("#layerScheme","feature")
-        # Mixed-diameter layers include passes that only prime a nozzle.
-        # Move to the first model layer before checking the wall legend.
+        # A prime-only layer must still list every feature used on the plate.
+        page.locator("#layerRange").evaluate("e=>{e.value=1;e.dispatchEvent(new Event('input'))}")
+        expect(page.locator("#layerLegend")).to_contain_text("wall",ignore_case=True)
+        feature_legend = page.inner_text("#layerLegend")
         page.locator("#layerRange").evaluate("e=>{e.value=2;e.dispatchEvent(new Event('input'))}")
         expect(page.locator("#layerLegend")).to_contain_text("wall",ignore_case=True)
+        assert page.inner_text("#layerLegend") == feature_legend
         page.check("#showMoves")
         for w,h in ((320,700),(390,844),(844,390),(1024,768),(1440,900)):
             page.set_viewport_size(dict(width=w,height=h))

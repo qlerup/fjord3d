@@ -3,6 +3,7 @@
 "use strict";
 function decoder() {
   const layers = [], features = ["Travel", "Print"], colors = [];
+  const usedTools = new Set(), usedFeatures = new Set();
   let tool = 0, feature = 1, x = 0, y = 0, e = 0, xyzRelative = false, eRelative = false;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   // x0, y0, x1, y1, filament, feature, width and height in millimetres.
@@ -25,6 +26,8 @@ function decoder() {
       if (w) {
         minX = Math.min(x, nx, minX); minY = Math.min(y, ny, minY);
         maxX = Math.max(x, nx, maxX); maxY = Math.max(y, ny, maxY);
+        usedTools.add(tool);
+        usedFeatures.add(feature);
         extrusions++;
       }
       if (used === paths.length) {
@@ -151,7 +154,8 @@ function decoder() {
   function finish() {
     flush();
     if (!layers.length || !Number.isFinite(minX)) throw new Error("Ingen printbaner fundet.");
-    return {layers,colors,features,minX,minY,maxX,maxY,stride,segments,extrusions,estimated,fallback};
+    return {layers,colors,features,usedTools:[...usedTools].sort((a,b)=>a-b),
+            usedFeatures:[...usedFeatures],minX,minY,maxX,maxY,stride,segments,extrusions,estimated,fallback};
   }
   return {read,finish};
 }

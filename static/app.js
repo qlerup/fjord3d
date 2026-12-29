@@ -6021,6 +6021,9 @@
 
     const palette = ["#71849d", "#8fd6ff", "#ffba62", "#60db98", "#e275b3", "#ccb3ff", "#e7ec71", "#f67f6f", "#48dcd3",
       "#ee9242","#af9ee9","#98d5a5","#edc46f","#d58daa","#32d8ff","#d4e782","#d79270"];
+    function pathColor(byTool, id) {
+      return byTool ? data.colors[id] || palette[1] : palette[1+(id-1)%16];
+    }
     function draw() {
       if (!data) return;
       if (toggle.checked) {
@@ -6040,7 +6043,7 @@
       views.hidden=!toggle.checked;
       const layer = data.layers[range.valueAsNumber-1];
       const byTool = plateEl("layerScheme").value === "filament";
-      const paths = layer.paths, legend = new Map();
+      const paths = layer.paths;
       let minW=Infinity,maxW=0,minH=Infinity,maxH=0;
       const scale = 1040 / Math.max(data.maxX-data.minX, data.maxY-data.minY, 1);
       ctx.clearRect(0,0,1100,1100);
@@ -6056,10 +6059,8 @@
           minW=Math.min(minW,paths[j+6]); maxW=Math.max(maxW,paths[j+6]);
           minH=Math.min(minH,paths[j+7]); maxH=Math.max(maxH,paths[j+7]);
         }
-        const color = !feature ? palette[0] : byTool ? data.colors[tool] || palette[1] : palette[1+(feature-1)%16];
-        legend.set(!feature ? "Bevægelse" : byTool ? "F"+(tool+1) : data.features[feature], color);
         if (toggle.checked) continue;
-        ctx.strokeStyle = color;
+        ctx.strokeStyle = feature ? pathColor(byTool, byTool ? tool : feature) : palette[0];
         ctx.lineWidth = feature ? Math.max(1/scale, paths[j+6]) : 0.8/scale;
         ctx.beginPath();
         ctx.moveTo(paths[j],paths[j+1]);
@@ -6072,6 +6073,15 @@
       measure.textContent=maxW ? "Bredde "+interval(minW,maxW)+" · Højde "+interval(minH,maxH) : "Kun bevægelser";
       plateEl("layerTitle").textContent = "Lag " + range.value + " / " + range.max + " · Z " + layer.z + " mm";
       range.setAttribute("aria-valuetext",plateEl("layerTitle").textContent);
+    }
+    function renderLegend() {
+      if (!data) return;
+      const byTool = scheme.value === "filament";
+      const legend = new Map();
+      for (const id of byTool ? data.usedTools : data.usedFeatures) {
+        legend.set(byTool ? "F"+(id+1) : data.features[id], pathColor(byTool, id));
+      }
+      if (moves.checked && data.segments > data.extrusions) legend.set("Bevægelse", palette[0]);
       plateEl("layerLegend").replaceChildren(...Array.from(legend, ([name, color]) => {
         const item = document.createElement("span");
         const chip = document.createElement("canvas");
@@ -6084,7 +6094,7 @@
       }));
     }
     range.oninput = draw;
-    scheme.onchange = moves.onchange = draw;
+    scheme.onchange = moves.onchange = () => { renderLegend(); draw(); };
     plateEl("closeLayers").onclick = () => dialog.close();
     dialog.onclose = () => { stop(); disposeScene(); worker?.terminate(); data = null; };
     plateEl("openLayers").onclick = () => {
@@ -6116,6 +6126,7 @@
         toggle.disabled = false;
         range.max = data.layers.length;
         range.value = range.max;
+        renderLegend();
         draw();
       };
       worker.postMessage("/api/files/" + plateEl("openLayers").dataset.file + "/slice-preview/layers");
