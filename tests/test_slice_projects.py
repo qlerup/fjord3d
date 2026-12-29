@@ -869,3 +869,20 @@ def test_continuous_support_wall():
     assert merged([-500000,0, -130000,0])[0]["polyline"]["points"] == ring
     assert merged([-500000,0, 500000,0], role=15)[0]["polyline"]["points"] == ring
     assert tree["support_fills"]["entities"][0]["paths"][0]["polyline"]["points"] == ring
+
+    # An open branch has a short inward start, then traces the outside.
+    # Preserve the hook without adding a chord across the hollow centre.
+    hook = [-20000,-60000, -60000,-60000, -60000,-100000,
+            100000,-100000, 100000,100000, -100000,100000, -100000,-100000]
+    tree = layer(path(hook), 121000)
+    lines = [mixed._line(p) for p in merged([-500000,0, 500000,0])]
+    assert sum(line.length for line in lines) == mixed._line(path(hook)).length + 800000
+    for x in (-100000, 100000):
+        assert any((x, 0) in list(line.coords)[1:-1] for line in lines)
+    # Follow the original turn inside the clearance area, never shortcut it.
+    turn = merged([-500000,0, -135000,0, -135000,30000, 0,30000])
+    coords = list(mixed._line(turn[-1]).coords)
+    assert (-135000, 30000) in coords and (-100000, 30000) in coords
+    # Collinear contact must not retrace the same wall.
+    runs = merged([-500000,100000, 500000,100000])
+    assert sum(mixed._line(p).length for p in runs) == mixed._line(path(hook)).length + 800000

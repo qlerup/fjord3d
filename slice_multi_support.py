@@ -69,20 +69,14 @@ def _linear(path, points):
     return dict(path, polyline=dict(points=points, arc_fitting=fitting))
 
 
-def _junctions(part, source, ends):
-    # Only continue on the exact segment that was cut. A nearby wall alone
-    # isn't a reason to bridge an empty space or extend a support endpoint.
+def _junctions(part, removed, ends):
+    # Follow the actual removed span, including corners. This also handles
+    # shallow crossings without extending a line that stopped before the wall.
     points = part["polyline"]["points"]
-    for reverse in (False, True):
-        pair = points[2:4] + points[:2] if reverse else points[-4:]
-        a, b = np.asarray(pair).reshape(2, 2)
-        delta = b - a
-        length = np.linalg.norm(delta)
-        if length < 2:
-            continue
-        reach = 2 * part["width"] * XY + CLEARANCE
-        ray = LineString([b, b + delta * (reach / length)])
-        ends.append((part, reverse, ray, source))
+    for reverse, key in ((False, tuple(points[-2:])), (True, tuple(points[:2]))):
+        approach = removed.get(key)
+        if approach is not None:
+            ends.append((part, reverse, approach))
 
 
 def _single_paths(entities):
@@ -104,56 +98,83 @@ def _join_walls(tree, ends):
             continue
         line = _line(path)
         coords = list(line.coords)
-        if len(coords) < 4 or math.dist(coords[0], coords[-1]) > path["width"] * XY / 4:
+        if len(coords) < 4 or not line.is_simple:
             continue
-        ring = LineString(coords if line.is_closed else coords + [coords[0]])
-        if ring.is_ring:
-            walls.append((path, ring))
+        # Some branches start with an inward hook before tracing the outer
+        # wall. Keep that open path intact instead of closing across the bore.
+        if not line.is_closed and math.dist(coords[0], coords[-1]) <= path["width"] * XY / 4:
+            closed = LineString(coords + [coords[0]])
+            if closed.is_ring:
+                line = closed
+        walls.append((path, line))
     if not walls:
         return tree
 
     hits = [[] for _ in walls]
-    index = STRtree([ring for _, ring in walls])
+    index = STRtree([line for _, line in walls])
     # Other toolpaths (including open walls) must never be crossed by a join.
     blockers = STRtree([_line(path) for path in _paths(tree)])
-    for part, reverse, ray, source in ends:
+    for part, reverse, approach in ends:
         candidates = []
-        for i in index.query(ray):
-            wall, ring = walls[i]
-            for pt in get_parts(ray.intersection(ring)):
-                if pt.geom_type == "Point":
-                    candidates.append((ray.project(pt), i, ring.project(pt)))
+        for i in index.query(approach):
+            _, line = walls[i]
+            for contact in get_parts(approach.intersection(line)):
+                if contact.is_empty:
+                    continue
+                # Collinear paths share a span. Join at its first endpoint
+                # so the existing wall prints the shared length only once.
+                points = [contact] if contact.geom_type == "Point" else contact.boundary.geoms
+                for pt in points:
+                    candidates.append((approach.project(pt), i, line.project(pt)))
         if not candidates:
             continue
         reach, i, position = min(candidates)
-        wall, ring = walls[i]
+        wall, _ = walls[i]
         if any(part[k] != wall[k] for k in ("width", "height", "mm3_per_mm", "role")):
             continue
-        # Reject grazing contacts, turns and original paths that stop short.
-        if reach > part["width"] * XY + CLEARANCE + .15 * XY:
+        if reach < 2 or len(blockers.query(
+                substring(approach, 0, reach - 1), predicate="intersects")):
             continue
-        link = substring(ray, 0, reach)
-        if reach < 2 or not source.covers(link) or len(blockers.query(
-                substring(ray, 0, reach - 1), predicate="intersects")):
-            continue
-        hits[i].append((position, part, reverse))
+        link = list(substring(approach, 0, reach).coords)
+        hits[i].append((position, part, reverse, link))
 
-    consumed = set()
-    for (wall, ring), joins in zip(walls, hits):
+    replacements = {}
+    for (wall, line), joins in zip(walls, hits):
         if not joins:
             continue
         joins.sort(key=lambda hit: hit[0])
-        # Each span belongs to exactly one line. Keep the whole original
-        # wall separate if two junctions would create a tiny extrusion.
-        stops = [j[0] for j in joins[1:]] + [joins[0][0] + ring.length]
-        if any(end - j[0] < wall["width"] * XY for j, end in zip(joins, stops)):
-            continue
-        consumed.add(id(wall))
-        for (start, part, reverse), end in zip(joins, stops):
-            arc = list(substring(ring, start, min(end, ring.length)).coords)
-            if end > ring.length:
-                arc.extend(list(substring(ring, 0, end - ring.length).coords)[1:])
+        # At coincident or very close contacts one line takes the arc,
+        # the others end against that same wall. Never drop a whole branch.
+        distinct = []
+        for hit in joins:
+            pos, part, reverse, link = hit
+            if ((distinct and pos - distinct[-1][0] < wall["width"] * XY)
+                    or (line.is_closed and distinct and
+                        line.length - pos + distinct[0][0] < wall["width"] * XY)):
+                points = part["polyline"]["points"]
+                tail = _flat(link[1:])
+                part.update(_linear(part, _flat(link[:0:-1]) + points if reverse else points + tail))
+            else:
+                distinct.append(hit)
+        joins = distinct
+        if line.is_closed:
+            stops = [j[0] for j in joins[1:]] + [joins[0][0] + line.length]
+            replacements[id(wall)] = None
+        else:
+            # N junctions cut an open path into N+1 spans. Retain the longest
+            # span in its original collection and sew the rest onto the cuts.
+            bounds = [0, *(j[0] for j in joins), line.length]
+            keep = int(np.argmax(np.diff(bounds)))
+            rest = substring(line, bounds[keep], bounds[keep+1])
+            replacements[id(wall)] = _linear(wall, _flat(rest.coords))
+            stops = [bounds[j if j < keep else j+2] for j in range(len(joins))]
+
+        for (start, part, reverse, link), end in zip(joins, stops):
+            arc = list(substring(line, start, min(end, line.length)).coords)
+            if end > line.length:
+                arc.extend(list(substring(line, 0, end - line.length).coords)[1:])
             points = part["polyline"]["points"]
+            arc = link[1:-1] + arc
             points = _flat(arc[::-1]) + points if reverse else points + _flat(arc)
             part.update(_linear(part, points))
 
@@ -163,9 +184,13 @@ def _join_walls(tree, ends):
                 children = list(remaining(entity["entities"]))
                 if children:
                     yield dict(entity, entities=children)
-            elif not any(id(path) in consumed for path in entity["paths"]):
+            elif len(entity["paths"]) == 1 and id(entity["paths"][0]) in replacements:
+                rest = replacements[id(entity["paths"][0])]
+                if rest is not None:
+                    yield dict(entity, paths=[rest])
+            else:
                 yield entity
-    return list(remaining(tree)) if consumed else tree
+    return list(remaining(tree)) if replacements else tree
 
 
 def _cut_entities(entities, keepout, masks, ends):
@@ -190,15 +215,22 @@ def _cut_entities(entities, keepout, masks, ends):
         if line.disjoint(mask):
             yield entity
             continue
-        # Three integer units allow for rounding both ends to the cache grid.
-        source = line.buffer(3) if path.get("role") == 14 else None
+        removed = {}
+        if path.get("role") == 14 and not path.get("no_extrusion"):
+            for span in get_parts(line.intersection(mask)):
+                if span.geom_type != "LineString" or span.is_empty:
+                    continue
+                for direction in (span, span.reverse()):
+                    key = tuple(_flat(direction.coords[0]))
+                    # An ambiguous endpoint cannot select a unique continuation.
+                    removed[key] = direction if key not in removed else None
         for part in get_parts(line.difference(mask)):
             if part.geom_type != "LineString" or part.length < width:
                 continue
             points = _flat(part.coords)
             clipped = _linear(path, points)
-            if path.get("role") == 14 and not path.get("no_extrusion"):
-                _junctions(clipped, source, ends)
+            if removed:
+                _junctions(clipped, removed, ends)
             yield dict(entity, paths=[clipped])
 
 
