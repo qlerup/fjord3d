@@ -364,6 +364,33 @@ def _material_shells(shells, *, reviewing=False):
     return main
 
 
+def _private_walls(walls, keep):
+    """Prove that pinched inner faces belong to the proposed fragments.
+
+    Reindex exact XYZ coordinates across the separate surfaces. A shared
+    edge with the fragment is required, and even a single corner in the
+    retained geometry makes the association ambiguous.
+    """
+    owners = list(dict.fromkeys(walls.values()))
+    surfaces = [*walls, *owners, *keep]
+    points = [s.to_mesh64().vert_properties[:, :3] for s in surfaces]
+    xyz = np.vstack(points)
+    xyz[xyz == 0] = 0
+    _, indices = np.unique(xyz.view("V24").ravel(), return_inverse=True)
+    groups = np.split(indices, np.cumsum([len(p) for p in points[:-1]]))
+    vertices = dict(zip(surfaces, groups, strict=True))
+    if np.intersect1d(np.concatenate(groups[: len(walls)]), np.concatenate(groups[-len(keep) :])).size:
+        return False
+
+    def edges(shell):
+        a = vertices[shell][shell.to_mesh64().tri_verts]
+        b = np.roll(a, -1, axis=1)
+        return np.minimum(a, b) * len(indices) + np.maximum(a, b)
+
+    boundaries = {s: edges(s) for s in owners}
+    return all(np.intersect1d(edges(wall), boundaries[owner]).size for wall, owner in walls.items())
+
+
 def review_fragments(solid, origin, planes=()):
     """Propose omitting detached undersized source shells, never cut-offs.
 
@@ -387,15 +414,20 @@ def review_fragments(solid, origin, planes=()):
     if len(small) == len(material):
         return solid, material, []
     omitted = []
-    cavities = [bounds(s) for s in shells if s.volume() < 0]
+    cavities = [(s, *bounds(s)) for s in shells if s.volume() < 0]
+    walls = {}
     for shell in small:
         low, high = bounds(shell)
-        # A hollow fragment would also need its inner wall removed. Leave
-        # ambiguous boundaries alone instead of creating an orphan cavity.
-        if any(np.all(a >= low - EPS) and np.all(b <= high + EPS) for a, b in cavities):
-            return solid, material, []
+        for wall, a, b in cavities:
+            if np.all(a >= low - EPS) and np.all(b <= high + EPS):
+                if wall in walls:
+                    return solid, material, []
+                walls[wall] = shell
         omitted.append((np.array([low, high]) - origin).round(6).tolist())
-    keep = [s for s in shells if s not in small]
+    excluded = set(small).union(walls)
+    keep = [s for s in shells if s not in excluded]
+    if walls and not _private_walls(walls, keep):
+        return solid, material, []
     clean = planner.shell_mesh(keep)
     if clean.status() != md.Error.NoError or clean.is_empty() or clean.volume() <= 0:
         return solid, material, []

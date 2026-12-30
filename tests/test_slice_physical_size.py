@@ -119,6 +119,27 @@ def test_fragment_review_preserves_embedded_and_hollow_geometry():
     assert reviewed is body and not omitted
 
 
+@pytest.mark.parametrize("offset, touches_main", [(0, False), (0.5, False), (0, True)])
+def test_review_only_includes_inner_faces_that_share_an_edge_exclusively_with_the_chip(offset, touches_main):
+    # A scanner can produce a tiny inward-facing tetrahedron pinched
+    # against an otherwise detached chip. A bounding box or a shared corner
+    # alone is insufficient to identify its owner.
+    main = md.Manifold.cube((160, 60, 60)).translate((-160 if touches_main else -170, -60, -60))
+    chip = md.Manifold.cube((4, 4, 4))
+    vertices = np.array([[offset, 0, 0], [4, 0, 0], [2, 1, 1], [2, 1, 2]], dtype="d")
+    triangles = np.array([[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]], dtype="u8")
+    inward = md.Manifold(md.Mesh64(vertices, triangles))
+    assert inward.volume() < 0
+    body = sp.planner.shell_mesh([main, chip, inward])
+    reviewed, _, omitted = sp.review_fragments(body, np.zeros(3))
+    if offset or touches_main:
+        assert reviewed is body and not omitted
+    else:
+        assert omitted == [[[0, 0, 0], [4, 4, 4]]]
+        assert reviewed.volume() == pytest.approx(main.volume())
+        assert len(reviewed.decompose()) == 1
+
+
 def test_life_size_height_and_mirror_survive_scaling(tmp_path):
     source = trimesh.creation.box(extents=[0.25, 0.125, 1.75])
     opts = settings(100000)
