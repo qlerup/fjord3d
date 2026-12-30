@@ -185,15 +185,24 @@ def _straight_seams(edges):
         return seams
     try:
         for loop in _loops(np.array(edges)):
-            span = np.roll(loop, -1, axis=0) - loop
-            longest = np.linalg.norm(span, axis=1).argmax()
-            chain = np.roll(loop, -longest - 1, axis=0)[::-1]
+            # A flattened strip can have intermediate corners on *both*
+            # sides (A-P-B and B-Q-A). Subdivide both along the same line.
+            dim = np.ptp(loop, axis=0).argmax()
+            order = np.argsort(loop[:, dim])
+            chain = loop[order]
             axis = chain[-1] - chain[0]
             if np.linalg.norm(np.cross(chain - chain[0], axis), axis=1).max() > 1e-10:
                 continue
-            if np.any(np.diff(chain @ axis) <= 0):
+            rank = np.argsort(order)
+            steps = np.roll(rank, -1) - rank
+            # Each sub-edge must be covered exactly once in each direction.
+            if np.any(np.diff(chain[:, dim]) <= 0) or abs(steps).sum() != 2 * (len(loop) - 1):
                 continue
-            seams[tuple(chain[0]), tuple(chain[-1])] = chain
+            for i in np.flatnonzero(abs(steps) > 1):
+                a, b = rank[i], rank[i] + steps[i]
+                seams[tuple(chain[a]), tuple(chain[b])] = (
+                    chain[a : b + 1] if a < b else chain[b : a + 1][::-1]
+                )
     except CutError:
         # Removing the non-manifold neighbourhood can close an incomplete rim.
         return {}

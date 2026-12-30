@@ -7,7 +7,8 @@ from functools import cache, lru_cache
 import manifold3d as md
 import numpy as np
 
-from slice_connectors import CutError, _candidates, pin_centres
+from slice_connectors import _candidates, pin_centres
+from slice_planner import NoRoom
 from slice_planes import (
     Incline,
     basis,
@@ -334,7 +335,7 @@ def reserve_numbers(pieces, faces, pairs, wall, origin, nozzle):
 
 
 def _blocked():
-    raise CutError("Delene kan ikke skubbes sammen i én retning pr. trin. Justér målene.")
+    raise NoRoom("Delene kan ikke skubbes sammen i én retning pr. trin. Justér målene.")
 
 
 def _check_slide(pieces, origin, joints, axis, level, left, right, members):

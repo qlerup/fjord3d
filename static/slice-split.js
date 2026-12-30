@@ -9,7 +9,7 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
   const connectorMode=()=>plugs.checked ? "dowel" : "none";
   const format=n=>Number(n.toFixed(2));
   const dimensions=size=>size.map(format).join(" × ")+" mm";
-  let view,mesh,original,box,context,texture,uniforms,connectors,plan;
+  let view,mesh,original,box,context,texture,uniforms,connectors,fragments,plan;
   let marked=-1, hoverFrame=0, down, stepIndex=0;
   let revision=0, job, pending=false;
 
@@ -71,12 +71,38 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
       `);
     };
   }
-  function clearConnectors() {
-    if (!connectors) return;
-    view.scene.remove(connectors);
-    dispose(connectors);
-    connectors.dispose();
-    connectors=null;
+  function clearOverlays() {
+    for (const overlay of [connectors,fragments]) {
+      if (!overlay) continue;
+      view.scene.remove(overlay);
+      dispose(overlay);
+      overlay.dispose();
+    }
+    connectors=fragments=null;
+    $("splitFragments").hidden=true;
+    $("splitFragmentsAccept").checked=false;
+  }
+  function showFragments(omitted) {
+    const {THREE:T}=view;
+    // Keep even sub-millimetre chips visible on a full-size model.
+    const minDiameter=Math.max(...uniforms.splitSpan.value.toArray())*.014;
+    fragments=new T.InstancedMesh(new T.SphereGeometry(.5,12,8),
+      new T.MeshBasicMaterial({color:0xe32c47,depthTest:false,depthWrite:false,transparent:true,opacity:.85}),omitted.length);
+    const obj=new T.Object3D(), end=new T.Vector3();
+    let largest=[];
+    omitted.forEach(([low,high],i)=>{
+      const size=high.map((v,k)=>v-low[k]);
+      if (Math.max(...size)>Math.max(...largest)) largest=size;
+      obj.position.fromArray(low).lerp(end.fromArray(high),.5).add(box.min);
+      obj.scale.set(...size.map(v=>Math.max(v,minDiameter)));
+      obj.updateMatrix();
+      fragments.setMatrixAt(i,obj.matrix);
+    });
+    fragments.renderOrder=9;
+    fragments.frustumCulled=false;
+    view.scene.add(fragments);
+    $("splitFragmentCount").textContent="Småstykker · "+omitted.length+" · Størst "+dimensions(largest);
+    $("splitFragments").hidden=false;
   }
   function activeStep() {
     return $("splitSteps").open && plan?.assembly?.steps[stepIndex];
@@ -205,7 +231,8 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
     analyze.hidden=!!job || !!plan || pending;
     apply.hidden=!plan;
     apply.disabled=!!job || pending || !plan || plan.count<2 || (!!plan.missing.length && !$("splitAccept").checked) ||
-      (!!plan.islands?.length && !$("splitSurfaceAccept").checked);
+      (!!plan.islands?.length && !$("splitSurfaceAccept").checked) ||
+      (!!plan.omitted?.length && !$("splitFragmentsAccept").checked);
   }
   function validate(result) {
     // A resumed job may predate the connector choice or compulsory labels.
@@ -233,7 +260,6 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
     });
     texture.needsUpdate=true;
     uniforms.splitReady.value=true;
-    showConnectors();
     const qty=plan.joints.length;
     const plates=new Set(plan.layout.map(row=>row[0])).size;
     const summary=plan.count+" dele · "+plates+(plates===1 ? " plade" : " plader");
@@ -247,6 +273,8 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
         $("splitStats").append(span);
       }
     }
+    if (plan.omitted?.length) showFragments(plan.omitted);
+    showConnectors();
     if (plan.islands?.length) {
       $("splitSurface").hidden=false;
       $("splitSurfaceText").textContent="Fortsæt med løse stykker i del "+plan.islands.join(", ")+". De skal placeres enkeltvis.";
@@ -257,11 +285,16 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
         plan.missing.length+(plan.missing.length===1 ? " snitflade" : " snitflader");
       $("splitPairs").textContent=plan.missing.map(([a,b])=>a+" ↔ "+b).join(" · ");
     }
-    if ((plan.missing.length || plan.islands?.length) && document.activeElement?.type!=="number") {
-      const scroller=$("splitScroll");
-      scroller.scrollTop=scroller.scrollHeight;
-    }
     updateApply();
+  }
+  function showWarnings() {
+    if (!plan || document.activeElement?.type==="number") return;
+    if (!plan.missing.length && !plan.islands?.length && !plan.omitted?.length) return;
+    // On shorter phones the entire card scrolls instead of the fieldset.
+    // Wait until the progress panel has given the final actions their space.
+    const scroller=$("splitScroll");
+    scroller.scrollTop=scroller.scrollHeight;
+    card.scrollTop=card.scrollHeight;
   }
   function progress(data) {
     $("splitJob").hidden=false;
@@ -292,7 +325,7 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
         $("splitSteps").hidden=$("splitSeparate").hidden=true;
         uniforms.splitGroups.value.set(-1,-1,-1,-1);
         uniforms.splitReady.value=false;
-        clearConnectors();
+        clearOverlays();
         render();
         updateApply();
       }
@@ -302,7 +335,10 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
         job=null;
         $("splitJob").hidden=true;
         if (running) busy(false);
-        else updateApply();
+        else {
+          updateApply();
+          showWarnings();
+        }
       }
     }
     if (result && running && selected()===part && revision===id) {
@@ -319,7 +355,7 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
   $("splitStop").onclick=()=>jobs.stop(job);
   function params() {
     return {...input(),...context,size:fields.map(el=>el.valueAsNumber),mode:connectorMode(),
-      engrave:$("splitEngrave").checked, guide:$("splitGuide").checked,
+      engrave:$("splitEngrave").checked, guide:$("splitGuide").checked,reviewFragments:true,
       wall:$("splitWall").valueAsNumber,clearance:$("splitClearance").valueAsNumber,extra:$("splitExtra").valueAsNumber};
   }
   function change(saved=null,run=false) {
@@ -335,7 +371,7 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
     $("splitSteps").open=false;
     $("splitSteps").hidden=$("splitSeparate").hidden=true;
     uniforms.splitGroups.value.set(-1,-1,-1,-1);
-    clearConnectors();
+    clearOverlays();
     analyze.disabled=$("splitWarning").hidden=true;
     $("splitAccept").checked=false;
     const pins=plugs.checked;
@@ -393,7 +429,7 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
     unmark();
     if (job) jobs.stop(job);
     job=plan=down=null;
-    clearConnectors();
+    clearOverlays();
     texture.dispose();
     mesh.material.dispose();
     mesh.material=original;
@@ -441,7 +477,7 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
   $("splitSettings").oninput=e=>{
     if (e.target===$("splitGuide")) return;
     if (e.target===$("splitShow")) return showConnectors();
-    if (e.target===$("splitAccept") || e.target===$("splitSurfaceAccept")) return updateApply();
+    if (e.target===$("splitAccept") || e.target===$("splitSurfaceAccept") || e.target===$("splitFragmentsAccept")) return updateApply();
     change();
   };
   $("splitCollapse").onclick=()=>{
@@ -464,7 +500,7 @@ window.initSliceSplit = ({jobs,restoreTransform,preview,bounds,render,dispose,op
     if (!view || pending || !plan || apply.disabled) return;
     unmark();
     send({...params(),action:"divide",signature:plan.signature,allowMissing:$("splitAccept").checked,
-      acceptSurface:$("splitSurfaceAccept").checked},++revision);
+      acceptSurface:$("splitSurfaceAccept").checked,acceptFragments:$("splitFragmentsAccept").checked},++revision);
   };
   return {start,close,get active(){return !!view;},get pending(){return pending;}};
 };

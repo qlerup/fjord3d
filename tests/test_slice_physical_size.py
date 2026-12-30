@@ -72,6 +72,53 @@ def test_floating_fragment_in_cavity_cannot_bypass_minimum(tmp_path, stream):
         preview(tmp_path, source, 100, stream)
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_omitting_source_fragments_needs_its_own_review(tmp_path, monkeypatch, stream):
+    outer = md.Manifold.cube((160, 60, 60), center=True)
+    cavity = md.Manifold.cube((24, 24, 24), center=True).translate((41, 0, 0))
+    floating = md.Manifold.cube((2, 2, 2), center=True).translate((41, 0, 0))
+    chip = md.Manifold.cube((4, 3, 5), center=True).translate((-90, 0, 0))
+    path = tmp_path / "source.stl"
+    model(outer - cavity, floating, chip).export(path)
+    original = path.read_bytes()
+    if stream:
+        monkeypatch.setattr(st, "STAGE_AT", 1)
+        monkeypatch.setattr(st.planner, "proxy_mesh", lambda *_: None)
+    config = dict(settings(100), mode="none", engrave=False, reviewFragments=True)
+    result = slice_cut.execute(path, config, tmp_path, lambda *_: None)["plan"]
+    assert result["count"] == 2 and len(result["omitted"]) == 2
+    assert np.allclose(np.ptp(result["omitted"], axis=1), [[4, 3, 5], [2, 2, 2]])
+    assert result["omitted"][0][0][0] == 0
+    # The preview still shows the original input, including the chip on
+    # the left. The split plane must stay relative to its original origin.
+    assert result["nodes"][0][1] == pytest.approx(result["sizes"][0][0] + 12)
+    export = dict(
+        config, action="divide", signature=result["signature"], allowMissing=True, acceptSurface=True
+    )
+    with pytest.raises(CutError, match="Bekræft.*små"):
+        slice_cut.execute(path, export, tmp_path, lambda *_: None)
+    assert list(tmp_path.iterdir()) == [path]
+    with pytest.raises(CutError, match="ændret"):
+        slice_cut.execute(
+            path, dict(export, acceptFragments=True, signature="old"), tmp_path, lambda *_: None
+        )
+    built = slice_cut.execute(path, dict(export, acceptFragments=True), tmp_path, lambda *_: None)
+    assert built["plan"] == result
+    assert path.read_bytes() == original
+    parts = [trimesh.load(tmp_path / (k + ".stl")) for k in built["parts"]]
+    assert all(p.is_volume for p in parts)
+    assert sum(p.volume for p in parts) == pytest.approx(outer.volume() - cavity.volume())
+
+
+def test_fragment_review_preserves_embedded_and_hollow_geometry():
+    main = md.Manifold.cube((40, 60, 60))
+    detail = md.Manifold.cube((2, 2, 2)).translate((10, 10, 10))
+    hollow = md.Manifold.cube((10, 10, 10)) - md.Manifold.cube((4, 4, 4)).translate((3, 3, 3))
+    body = slice_cut.solid_of(model(main, detail, hollow.translate((50, 0, 0))))
+    reviewed, _, omitted = sp.review_fragments(body, np.zeros(3))
+    assert reviewed is body and not omitted
+
+
 def test_life_size_height_and_mirror_survive_scaling(tmp_path):
     source = trimesh.creation.box(extents=[0.25, 0.125, 1.75])
     opts = settings(100000)

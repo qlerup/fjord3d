@@ -55,6 +55,16 @@ def _dimensions(raw, label):
     return np.array([number(n, 1, 2000, label) for n in raw])
 
 
+def check_volume(volume, limit):
+    # Even perfect rectangular pieces cannot hold more than this volume.
+    minimum = math.ceil(volume / float(np.prod(limit + EPS)))
+    if minimum > MAX_PIECES:
+        raise CutError(
+            f"Modellens volumen kræver mindst {minimum} dele ved de valgte mål. "
+            f"Grænsen er {MAX_PIECES} dele. Øg de maksimale mål."
+        )
+
+
 @dataclass
 class Piece:
     solid: md.Manifold
@@ -323,7 +333,10 @@ def material_shells(solid):
     Keep inward-facing cavity walls in the test so an object floating in a
     hollow model is still caught. A bounding box alone cannot prove overlap.
     """
-    shells = solid.decompose()
+    return _material_shells(solid.decompose())
+
+
+def _material_shells(shells, *, reviewing=False):
     positive = [s for s in shells if s.volume() > 0]
     if len(positive) < 2:
         return positive
@@ -339,12 +352,54 @@ def material_shells(solid):
         return main or details
     host = planner.shell_mesh(main + [s for s in shells if s.volume() < 0])
     if host.status() != md.Error.NoError:
+        if reviewing:
+            raise planner.NoRoom(planner.MINIMUM_ERROR)
         return positive
     for detail in details:
         overlap = host ^ detail
+        if reviewing and overlap.status() != md.Error.NoError:
+            raise planner.NoRoom(planner.MINIMUM_ERROR)
         if overlap.status() != md.Error.NoError or overlap.volume() <= 0:
             main.append(detail)
     return main
+
+
+def review_fragments(solid, origin, planes=()):
+    """Propose omitting detached undersized source shells, never cut-offs.
+
+    Every newly detached tip touches an ancestor plane. Keep all such tips
+    for replanning, as well as embedded detail and inward-facing cavities.
+    The user must approve the exact proposed omissions before export.
+    """
+    shells = solid.decompose()
+    material = _material_shells(shells, reviewing=True)
+    if len(material) < 2:
+        return solid, material, []
+    small = [s for s in material if planner.undersized(np.ptp(bounds(s), axis=0))]
+    if not small:
+        return solid, material, []
+    for shell in small:
+        low, high = bounds(shell)
+        if any(isinstance(k, Incline) or low[k] - EPS <= h <= high[k] + EPS for k, h in planes):
+            # Report the fragment the planner can actually reattach first,
+            # even if a separate source chip precedes it in this same leaf.
+            return solid, [shell] + [s for s in material if s is not shell], []
+    if len(small) == len(material):
+        return solid, material, []
+    omitted = []
+    cavities = [bounds(s) for s in shells if s.volume() < 0]
+    for shell in small:
+        low, high = bounds(shell)
+        # A hollow fragment would also need its inner wall removed. Leave
+        # ambiguous boundaries alone instead of creating an orphan cavity.
+        if any(np.all(a >= low - EPS) and np.all(b <= high + EPS) for a, b in cavities):
+            return solid, material, []
+        omitted.append((np.array([low, high]) - origin).round(6).tolist())
+    keep = [s for s in shells if s not in small]
+    clean = planner.shell_mesh(keep)
+    if clean.status() != md.Error.NoError or clean.is_empty() or clean.volume() <= 0:
+        return solid, material, []
+    return clean, material_shells(clean), omitted
 
 
 def _empty_gap(piece):
@@ -788,12 +843,12 @@ def row_seeds(model, limit, pitch, joint):
     return [(axis, cuts) for _, axis, cuts in sorted(ranked, key=lambda item: item[0])]
 
 
-def row_cuts(candidate, axis, limit, joint, lettering):
+def row_cuts(candidate, axis, limit, joint, lettering, *, origin=None):
     """Keep the exact first-stage tree, appending each chosen row of cuts."""
     levels = rows.arrange(candidate, axis, limit, joint, lettering, _contact)
     if len(levels) + sum(map(len, levels.values())) > MAX_PIECES:
         raise planner.NoRoom(f"For mange dele. Øg målene, så der højst dannes {MAX_PIECES} dele.")
-    layout = seams.Layout(candidate, {}, limit)
+    layout = seams.Layout(candidate, {}, limit, origin=origin)
     schedule = planner.Planner(limit, (axis,))
     for i, positions in levels.items():
         schedule.schedule([(axis, z) for z in positions], layout.leaves[i])
@@ -995,8 +1050,7 @@ def _optimize(body, limit, joint):
 
 
 def partition(body, limit, joint=None):
-    if body.volume() > MAX_PIECES * float(np.prod(limit)) + EPS:
-        raise CutError(f"Modellen kræver flere end {MAX_PIECES} dele. Øg målene.")
+    check_volume(body.volume(), limit)
     origin, top = bounds(body)
     if np.any(top - origin > limit + EPS) and not Piece(body).box:
         shells = body.decompose()
@@ -1390,6 +1444,24 @@ def _centred(model, limit, lettering):
     return None
 
 
+def _row_attempts(choices):
+    """Keep the best rows and a different first cut if all share one."""
+    attempts = choices[:3]
+    if len(choices) > 3:
+
+        def first(choice):
+            root = choice[1].get(1)
+            return (root.axis, round(root.level, 4)) if root else None
+
+        roots = {first(choice) for choice in attempts}
+        if len(roots) == 1 and None not in roots:
+            for other in choices[3:]:
+                if first(other) not in roots:
+                    attempts.append(other)
+                    break
+    return attempts
+
+
 def _rows(body, staged, limit, joint, lettering):
     """Divide the model in rows, leaving the final axis flexible."""
     if staged:
@@ -1410,7 +1482,7 @@ def _rows(body, staged, limit, joint, lettering):
         span = staged.root.high - staged.root.low if staged else np.ptp(bounds(body), axis=0)
         choices = [(int(k), {}) for k in np.argsort(-span / limit) if span[k] > limit[k] + EPS]
     # Bound full resolution replays independently of the size of the tree.
-    for index, (axis, seed) in enumerate(choices[:3]):
+    for index, (axis, seed) in enumerate(_row_attempts(choices)):
         try:
             if staged:
                 if index:
@@ -1428,6 +1500,7 @@ def _rows(body, staged, limit, joint, lettering):
         try:
             if staged:
                 trial = staged.alternative()
+                trial.cuts, trial.cut_limit = cuts, limit
                 yield trial._split(limit, cuts, scheduled=True), trial
             else:
                 yield _planned_tree(body, limit, cuts, separate=True, scheduled=True), None
@@ -1436,23 +1509,37 @@ def _rows(body, staged, limit, joint, lettering):
 
 
 def _fit_layout(candidate, body, staged, origin, limit, settings, *, realign):
+    def fit(layout, job):
+        # A detached source chip can define the original lower corner.
+        # In-memory trees start at the retained material, whereas the
+        # assembly, connectors and preview all reference the source.
+        if not staged:
+            offset = bounds(body)[0] - origin
+            if offset.any():
+                for node in layout[1]:
+                    k = node[0]
+                    if k >= 0:
+                        delta = offset @ node[4:] if k >= 3 else offset[k]
+                        node[1] = round(float(node[1] + delta), 6)
+        return _join(layout, origin, limit, settings, job)
+
     try:
-        result = _join(candidate, origin, limit, settings, staged)
+        result = fit(candidate, staged)
     except _NoLabel:
-        if not realign or candidate[1][0][0] == 3:
+        if (not realign and not staged) or candidate[1][0][0] == 3:
             raise
         if staged:
-            retry = staged.realign(candidate)
+            retry = staged.realign(candidate, settings.lettering, scheduled=not realign)
             if not retry:
                 raise
             candidate = retry
         else:
-            cuts = seams.Layout(candidate, {}, limit).cuts
+            cuts = seams.Layout(candidate, {}, limit, origin=origin).cuts
             revised, _ = _fit_numbers(body, cuts, limit, settings.joint, *settings.lettering, precise=True)
             if revised == cuts:
                 raise
             candidate = _planned_tree(body, limit, revised, separate=True)
-        result = _join(candidate, origin, limit, settings, None)
+        result = fit(candidate, None)
     return candidate, result
 
 
@@ -1465,8 +1552,8 @@ def _layout(body, staged, origin, limit, settings):
     large = sum(counts > 1) >= 2 and np.prod(counts) > 128
     if large and staged:
         staged.check_limit(limit)
-    elif large and body.volume() > MAX_PIECES * float(np.prod(limit)) + EPS:
-        raise CutError(f"Modellen kræver flere end {MAX_PIECES} dele. Øg målene.")
+    elif large:
+        check_volume(body.volume(), limit)
     error = planner.MINIMUM_ERROR
     best, fewest_missing = None, math.inf
     spec, lettering = settings.joint, settings.lettering
@@ -1479,7 +1566,8 @@ def _layout(body, staged, origin, limit, settings):
             try:
                 base = staged.partition(limit, spec, lettering) if staged else partition(body, limit, spec)
             except planner.NoRoom as exc:
-                error = str(exc)
+                if error != NO_LABEL_ROOM:
+                    error = str(exc)
                 continue
             attempts = [(base, staged)]
         for candidate, job in attempts:
@@ -1488,7 +1576,8 @@ def _layout(body, staged, origin, limit, settings):
                     candidate, body, job, origin, limit, settings, realign=not use_rows
                 )
             except planner.NoRoom as exc:
-                error = str(exc)
+                if error != NO_LABEL_ROOM:
+                    error = str(exc)
                 continue
             missing = len(result[2])
             if not missing:
@@ -1500,6 +1589,8 @@ def _layout(body, staged, origin, limit, settings):
                 best = candidate, job, result
     if best:
         return best
+    if error == planner.MINIMUM_ERROR and staged:
+        error = staged.edge_hint(limit) or error
     raise CutError(error)
 
 
@@ -1528,11 +1619,20 @@ def plan(body, options, *, staged=None):
     if engrave and not spec:
         wall = number(options.get("wall", 1), 1, 10, "Kantafstand")
     origin = staged.origin if staged else bounds(body)[0]
+    omitted = []
+    if options.get("reviewFragments") is True and np.any(span > limit + EPS):
+        if staged:
+            check_volume(staged.volume, limit)
+            staged.review_fragments()
+        else:
+            body, _, omitted = review_fragments(body, origin)
     existing = number(options.get("otherModels", 0), 0, MAX_MODELS, "Andre modeller")
     settings = _JoinOptions(spec, engrave, wall, nozzle, int(MAX_MODELS - existing))
     candidate, staged, joined = _layout(body, staged, origin, limit, settings)
     joints, packs, missing, instructions = joined
     pieces, nodes, _ = candidate
+    if staged:
+        omitted = staged.omitted
     sizes = [(p.high - p.low).round(6).tolist() for p in pieces] + [p["size"] for p in packs]
     other_plates = number(options.get("otherPlates", 0), 0, MAX_PLATES, "Andre plader")
     if len(sizes) > settings.model_limit or any(np.any(np.array(size) > limit + EPS) for size in sizes):
@@ -1557,6 +1657,8 @@ def plan(body, options, *, staged=None):
     )
     if staged:
         result.update(staged=True, islands=staged.islands)
+    if omitted:
+        result["omitted"] = sorted(omitted)
     result["signature"] = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
     return result, pieces
 

@@ -213,6 +213,30 @@ def test_align_nearby_rows_to_avoid_an_unnecessary_contact_strip():
     assert sum(p.solid.volume() for p in after[0]) == pytest.approx(body.volume())
 
 
+def test_staged_rows_snap_to_the_only_shared_level_that_fits(tmp_path):
+    # The lower row spans [4,84], the upper [0,80]. The mid-point of
+    # the proposed cuts (42.5) would exceed the 42 mm limit upstairs.
+    row = M.cube((80, 40, 20))
+    body = row.translate((4, 0, 0)) + row.translate((0, 40, 0))
+    limit = np.array([42.0, 40.0, 20.0])
+    job = st.Staged(save(body, tmp_path), options(limit.tolist()), tmp_path, lambda *_: None)
+    job.cut_limit = limit
+    job.cuts = {
+        1: st.planner.Cut(1, 40, 1, 1),
+        2: st.planner.Cut(0, 44, 1, 1),
+        3: st.planner.Cut(0, 41, 1, 1),
+    }
+    initial = job._split(limit, job.cuts, scheduled=True)
+    assert len(initial[2]) == 5
+    settings = sp._JoinOptions(None, True, 1, 0.4, 640)
+    final, result = sp._fit_layout(initial, None, job, job.origin, limit, settings, realign=False)
+    assert len(final[2]) == 4 and len(result[3]["pairs"]) == 4
+    assert not result[3]["unmarked"]
+    assert [n[1] for n in final[1] if n[0] == 0] == [42, 42]
+    assert sum(p.solid.volume() for p in final[0]) == pytest.approx(body.volume())
+    assert all(np.all(p.high - p.low <= limit + sp.EPS) for p in final[0])
+
+
 def test_wrong_tilt_rejected_even_on_same_principal_axis():
     body = bridge()
     plan, parts = sp.plan(body, options([54, 75, 60]))
@@ -331,7 +355,7 @@ def test_minimum_cannot_be_waived_by_accepting_warnings(tmp_path, span, size, be
         staged(source, config, tmp_path) if stream else sp.plan(source, config)
 
 
-@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("stream", [False, True, "evicted"])
 def test_reposition_cut_to_keep_small_tip_attached(tmp_path, monkeypatch, stream):
     main = M.cube((80, 22, 22))
     base = M.cube((24, 12, 16)).translate((0, 20, 3))
@@ -342,6 +366,8 @@ def test_reposition_cut_to_keep_small_tip_attached(tmp_path, monkeypatch, stream
         # Force the fallback grid. At x=40 the right part contains the
         # separate 3 x 6 x 10 mm tip. Retry the cut after writing the left.
         monkeypatch.setattr(st.planner, "proxy_mesh", lambda *_: None)
+        if stream == "evicted":
+            monkeypatch.setattr(st, "RETRY_BYTES", 0)
         events = []
         job = st.Staged(save(body, tmp_path), config, tmp_path, lambda p, s: events.append((p, s)))
         plan, parts = sp.plan(None, config, staged=job)
@@ -358,6 +384,61 @@ def test_reposition_cut_to_keep_small_tip_attached(tmp_path, monkeypatch, stream
     assert all(np.all(part.high - part.low >= 15) for part in parts)
     assert all(max(extent) <= 50 for extent in plan["sizes"])
     assert len(plan["assembly"]["steps"]) == 1 and not plan["assembly"]["unmarked"]
+
+
+@pytest.mark.parametrize("side", [0, 80])
+def test_replay_one_branch_keeps_accepted_siblings(tmp_path, monkeypatch, side):
+    main = M.cube((160, 22, 22))
+    base = M.cube((24, 12, 16)).translate((side, 20, 3))
+    tip = M.cube((27, 6, 10)).translate((side + 16, 30, 6))
+    body = main + base + tip
+    monkeypatch.setattr(st.planner, "proxy_mesh", lambda *_: None)
+    results = []
+    for budget in (st.RETRY_BYTES, 0):
+        monkeypatch.setattr(st, "RETRY_BYTES", budget)
+        folder = tmp_path / str(budget)
+        folder.mkdir()
+        plan, parts = staged(body, options([50] * 3), folder)
+        assert len(parts) == 4 and len(list(folder.glob("*.npz"))) == 4
+        assert not list(folder.glob("*.bin"))
+        assert sum(part.solid.volume() for part in parts) == pytest.approx(body.volume())
+        assert sum((part.solid ^ tip).volume() > 0.001 for part in parts) == 1
+        results.append(plan)
+    assert results[0] == results[1]
+
+
+def test_staged_cut_on_a_dense_ledge_only_counts_the_perimeter(tmp_path, monkeypatch):
+    # X=40 is the only two-piece cut and coincides with the end of the
+    # ledge. Its many internal edges can span multiple triangle blocks.
+    body = (M.cube((80, 22, 22)) + M.cube((40, 32, 22))).refine(8)
+    src = save(body, tmp_path)
+    monkeypatch.setattr(st, "BLOCK", 300)
+    monkeypatch.setattr(st, "MAX_SECTION", 128)
+    limit = np.array([40.0, 50.0, 50.0])
+    job = st.Staged(src, options(limit.tolist()), tmp_path, lambda *_: None)
+    parts, nodes, _ = job._split(limit, {})
+    assert nodes[0][:2] == [0, 40] and len(parts) == 2
+    assert sum(p.solid.volume() for p in parts) == pytest.approx(body.volume())
+    # A true perimeter above the budget still rules out that layout.
+    monkeypatch.setattr(st, "MAX_SECTION", 4)
+    with pytest.raises(st.planner.NoRoom, match="for kompleks"):
+        job.alternative()._split(limit, {})
+
+
+def test_exact_multiple_can_use_an_extra_slab_instead_of_losing_a_tip(tmp_path, monkeypatch):
+    main = M.cube((80, 22, 22))
+    base = M.cube((24, 12, 16)).translate((0, 20, 3))
+    tip = M.cube((27, 6, 10)).translate((16, 30, 6))
+    body = main + base + tip
+    monkeypatch.setattr(st.planner, "proxy_mesh", lambda *_: None)
+    config = dict(options([40, 50, 50]), reviewFragments=True)
+    job = st.Staged(save(body, tmp_path), config, tmp_path, lambda *_: None)
+    # The only 2-piece split is at X=40. A cut there severs the tip.
+    pieces, _, _ = job.partition(np.array(config["size"], dtype=float))
+    assert len(pieces) == 3 and not job.omitted and not job.islands
+    assert all(15 <= (p.high - p.low)[0] <= 40 for p in pieces)
+    assert sum((part.solid ^ tip).volume() > 0.001 for part in pieces) == 1
+    assert sum(part.solid.volume() for part in pieces) == pytest.approx(body.volume())
 
 
 @pytest.mark.parametrize("maximum, expected", [(50, 40.5), (40, 40.0)])

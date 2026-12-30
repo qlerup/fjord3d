@@ -69,9 +69,10 @@ class Labels:
 
 
 class Layout:
-    def __init__(self, candidate, cuts, limit):
+    def __init__(self, candidate, cuts, limit, *, origin=None):
         pieces, nodes, _ = candidate
-        origin = np.min([p.low for p in pieces], axis=0)
+        if origin is None:
+            origin = np.min([p.low for p in pieces], axis=0)
         self.limit = limit
         self.regions, self.cuts, self.leaves = {}, {}, {}
 
@@ -187,6 +188,35 @@ class Layout:
                     if np.min(np.abs(values)) < 0.001:
                         yield (d == axis, not c.tilt, np.ptp(values), path)
                 path //= 2
+
+    def match_strips(self, faces):
+        """Close a thin contact strip between two nearly coincident rows.
+
+        Only move the edges bounding an actual unmarkable contact. A row
+        can be up against its size limit even if the other has room, so
+        clamp their common plane to the intersection of *all* windows.
+        """
+        changes = {}
+        for face in faces:
+            _, _, _, points, target = face
+            edges = [p for same, straight, _, p in self.edges(face) if straight and not same]
+            for axis in range(3):
+                low, high = points[:, axis].min(), points[:, axis].max()
+                if not EPS < high - low <= target:
+                    continue
+                paths = [p for p in edges if self.cuts[p].axis == axis]
+                a = next((p for p in paths if abs(self.cuts[p].level - low) < 0.001), None)
+                b = next((p for p in paths if abs(self.cuts[p].level - high) < 0.001), None)
+                if not a or not b or a == b or a in changes or b in changes:
+                    continue
+                group = self.group(a) + self.group(b)
+                lo = max(self.window(p)[0] for p in group)
+                hi = min(self.window(p)[1] for p in group)
+                if lo <= hi:
+                    level = min(hi, max(lo, (low + high) / 2))
+                    changes.update({p: replace(self.cuts[p], level=level) for p in group})
+                    break
+        return changes
 
     def follow(self, group, level):
         """Move a neighbouring row too if it would otherwise exceed the limit.

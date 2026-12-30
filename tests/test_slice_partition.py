@@ -18,6 +18,15 @@ def box(size=(24, 18, 8)):
     return trimesh.creation.box(extents=size)
 
 
+def test_row_retries_include_a_different_first_plane():
+    first = Cut(2, 120, 2, 2)
+    ranked = [(0, {1: first, 2: Cut(1, z, 1, 1)}) for z in range(53, 58)]
+    different = (1, {1: Cut(0, 100, 1, 1)})
+    assert split._row_attempts(ranked + [different]) == ranked[:3] + [different]
+    assert split._row_attempts([different, *ranked]) == [different, *ranked[:2]]
+    assert split._row_attempts(ranked) == ranked[:3]
+
+
 def params(**kwargs):
     return dict(
         dict(mode="plug", axis="z", offset=4, pins=[[0, 0]], diameter=3, clearance=0.15, depth=2, extra=0.2),

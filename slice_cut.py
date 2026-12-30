@@ -84,47 +84,8 @@ def mesh_of(body):
 
 
 def _print_mesh(model):
-    """Preserve distinct indexed fans when STL rounds to coincident corners.
-
-    Manifold can separate a pinched surface into two vertices at exactly
-    the same location. STL has no vertex indices. A subsequent weld would
-    merge those fans again. Move only such duplicates toward their own
-    neighbours, by a few float32 units and never outside the original box.
-    """
-    v = np.array(model.vertices, dtype=np.float32, order="C", copy=True)
     f = np.asarray(model.faces)
-    v[v == 0] = 0
-    _, inverse, counts = np.unique(v.view("V12").ravel(), return_inverse=True, return_counts=True)
-    mask = counts[inverse] > 1
-    if mask.any():
-        ids = np.flatnonzero(mask)
-        if len(ids) > 20000:
-            raise CutError("For mange sammenfaldende punkter. Kontrollér modellens overflade.")
-        # Accumulate neighbouring positions only for the affected corners.
-        neighbours = np.zeros_like(v, dtype="d")
-        for i in range(3):
-            adjacent = f[mask[f[:, i]]]
-            np.add.at(
-                neighbours,
-                adjacent[:, i],
-                v[adjacent[:, i - 1]] + v[adjacent[:, i - 2]] - 2 * v[adjacent[:, i]],
-            )
-        low, high = v.min(0), v.max(0)
-        occupied = set()
-        for i in ids:
-            xyz = v[i]
-            key = tuple(xyz)
-            if key in occupied:
-                direction = neighbours[i]
-                length = np.linalg.norm(direction)
-                if length:
-                    direction /= length
-                for n in range(1, 9):
-                    trial = np.clip(xyz + direction * n * 0.00001, low, high).astype("f")
-                    if tuple(trial) not in occupied:
-                        xyz[:] = trial
-                        break
-            occupied.add(tuple(xyz))
+    v = slice_staged.distinct_vertices(np.asarray(model.vertices), f, dtype=np.float32)
     keep = np.ones(len(f), dtype=bool)
     for i in range(3):
         keep &= np.any(v[f[:, i]] != v[f[:, i - 1]], axis=1)
@@ -261,6 +222,8 @@ def process(mesh, options, output, source_name="Model", *, staged=None, report=N
             raise CutError("Bekræft de snitflader, hvor der mangler plads til en plug.")
         if plan.get("islands") and options.get("acceptSurface") is not True:
             raise CutError("Bekræft delene med løse stykker før opdelingen.")
+        if plan.get("omitted") and options.get("acceptFragments") is not True:
+            raise CutError("Bekræft, at de små, løse stykker må udelades fra opdelingen.")
         make_guide = options.get("guide") is True and bool(plan["assembly"]["steps"])
         if make_guide:
             import slice_guide

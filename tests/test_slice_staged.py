@@ -102,6 +102,43 @@ def test_export_retriangulates_only_straight_zero_area_strips(tmp_path, hole):
     assert set(map(tuple, final.vertices)) == set(map(tuple, points))
 
 
+def test_export_matches_both_chains_of_a_flattened_strip(tmp_path):
+    model = trimesh.creation.box(extents=[24, 30, 18])
+    a, b, c, d = 0, 1, 3, 4
+    start, end = model.vertices[[a, b]]
+    p, q = len(model.vertices), len(model.vertices) + 1
+    points = np.vstack((model.vertices, (3 * start + end) / 4, (start + end) / 2))
+    # Neither the A-P-B nor the B-Q-A side has a single edge long enough
+    # to span the whole strip. Both need to use the same subdivision.
+    strip = [(a, p, c), (p, b, c), (b, q, d), (q, a, d), (p, a, q), (p, q, b)]
+    faces = np.vstack((model.faces[2:], strip))
+    path = tmp_path / "strip.stl"
+    trimesh.Trimesh(points, faces, process=False).export(path)
+    assert slice_repair.inspect(path, {}, tmp_path, report).degenerate == 2
+    assert slice_repair.verify_export(path, tmp_path)
+    final = slice_stl.mesh(path, 100)
+    assert final.is_volume and final.volume == pytest.approx(model.volume)
+    assert len(final.faces) == len(faces)
+    assert set(map(tuple, final.vertices)) == set(map(tuple, points))
+
+
+def test_rounding_preserves_the_order_of_close_corners_on_a_cut(tmp_path):
+    model = trimesh.creation.box(extents=[24, 30, 200]).apply_translation((0, 0, 100))
+    z = [142.1682695, 142.1682545, 142.1682522]
+    points = np.vstack((model.vertices, [[-12, -15, value] for value in z]))
+    # 9 and 10 round together. Moving 10 towards the top of the part
+    # would put it exactly on top of 8, creating two non-manifold edges.
+    chain = [1, 8, 9, 10, 0]
+    strip = [face for a, b in zip(chain, chain[1:]) for face in [(a, b, 4), (b, a, 3)]]
+    model = trimesh.Trimesh(points, np.vstack((model.faces[2:], strip)), process=False)
+    rounded = slice_cut._print_mesh(model)
+    assert np.all(np.diff(rounded.vertices[chain, 2]) < 0)
+    assert np.array_equal(rounded.bounds, model.bounds)
+    path = tmp_path / "corners.stl"
+    slice_stl.write_binary(rounded, path)
+    assert slice_repair.verify_export(path, tmp_path)
+
+
 @pytest.mark.parametrize("project", [True, False])
 def test_streamed_caps_with_holes_and_mirrored_coordinates(tmp_path, monkeypatch, project):
     monkeypatch.setattr(slice_staged, "STAGE_AT", 1)
@@ -193,6 +230,18 @@ def test_staged_rejects_unavoidable_part_count_before_cutting(tmp_path):
     with pytest.raises(CutError, match="mindst 576 dele.*512 dele"):
         job.partition(np.full(3, 100.0))
     assert job.root.path.exists()
+
+
+def test_staged_explains_the_volume_limit_and_thin_edges(tmp_path):
+    source = tmp_path / "thin.stl"
+    tab = trimesh.creation.box(extents=[100, 25, 8])
+    tall = trimesh.creation.box(extents=[25, 25, 32]).apply_translation((40, 0, 20))
+    trimesh.util.concatenate([tab, tall]).export(source)
+    job = slice_staged.Staged(source, {}, tmp_path, report)
+    assert "8 mm på Z" in job.edge_hint(np.array([20, 40, 40]))
+    assert job.edge_hint(np.array([95, 40, 40])) is None
+    with pytest.raises(CutError, match="mindst 1000 dele.*512 dele"):
+        slice_partition.check_volume(200**3, np.full(3, 20.0))
 
 
 def test_part_bound_preserves_spacing_across_air_gaps(tmp_path):

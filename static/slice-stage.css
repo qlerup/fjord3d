@@ -162,6 +162,9 @@
   #splitScroll {min-height:0; align-self:stretch; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
     scroll-padding-block:6px; padding:2px}
 }
+@container (height < 580px) {
+  #sliceModal #splitCard:not(.minimized):has(#splitFragments:not([hidden])) {max-height:min(60cqh,380px)}
+}
 @container (height < 420px) {
   #sliceModal .model-tool {max-height:43cqh}
   .model-heading span {display:none}
@@ -306,8 +309,9 @@
 #splitJob small {grid-column:1/3; color:#bac9dc; line-height:1.35; font-size:11px}
 #splitJob #splitStop {grid-column:3; grid-row:1/3; pointer-events:auto; border:1px solid #536173; min-height:36px}
 #splitJob progress,#meshRepairProgress {width:100%; min-width:0; accent-color:var(--accent-bright); height:10px}
-#splitSurface {white-space:normal; line-height:1.4; color:#ffddae; background:#513326; padding:8px; border-radius:6px}
-#splitSurface input {flex:none}
+#splitSurface,#splitFragments {white-space:normal; line-height:1.4; color:#ffddae; background:#513326; padding:8px; border-radius:6px}
+#splitSurface input,#splitFragments input {flex:none}
+#splitFragmentCount {display:block; margin-bottom:3px; color:#fff}
 .stage-inputs.stage-camera {flex-wrap:wrap; gap:3px}
 #meshRepairDialog {box-sizing:border-box; width:min(402px,calc(100vw - 28px)); border:1px solid #505e72;
   background:#19212d; color:#f0f3f8; padding:20px; font-size:14px; border-radius:15px; box-shadow:0 12px 64px #0006}

@@ -10,6 +10,7 @@ import math
 import tempfile
 from collections import Counter, defaultdict
 from copy import copy
+from dataclasses import dataclass
 from pathlib import Path
 
 import manifold3d as md
@@ -28,6 +29,7 @@ MAX_STAGED_FACES = geometry.MAX_STL_BYTES // 50
 STAGE_AT = 150_000
 MAX_LEAF = 470_000
 MAX_SECTION = 160_000
+RETRY_BYTES = 100 * 1024**2
 DISK_ERROR = "Ikke nok midlertidig diskplads til opdelingen. Frigør plads eller vælg en mindre fil."
 OPEN = "Modellen har åbne kanter eller fejl i overfladen. Reparér modellen før opdeling."
 
@@ -145,6 +147,25 @@ def _survives_rounding(cap, children):
     return True
 
 
+def _boundary_edges(blocks):
+    """Cancel exact opposite edges inside a coplanar patch.
+
+    An existing flat face on the cut can contribute three edges per
+    triangle. Only its perimeter belongs to the new cross-section. Match
+    across triangle blocks, preserving the order and winding of the rim.
+    Never merge nearby points or cancel ambiguous non-manifold groups.
+    """
+    edges = np.concatenate(blocks)
+    _, points = np.unique(edges.reshape(-1, 3), axis=0, return_inverse=True)
+    ends = points.reshape(-1, 2)
+    _, index, count = np.unique(np.sort(ends, axis=1), axis=0, return_inverse=True, return_counts=True)
+    index = index.ravel()
+    a, b = ends.T
+    balance = np.bincount(index, weights=np.sign(a - b))
+    internal = (count == 2) & (balance == 0)
+    return edges[(a != b) & ~internal[index]]
+
+
 def _cap(edges, axis, level):
     if isinstance(axis, Incline):
         # Triangulate in the plane, then reuse the existing XYZ endpoints
@@ -243,7 +264,7 @@ class _Fragment(planner.NoRoom):
         super().__init__(planner.MINIMUM_ERROR)
         self.low, self.high = lo, hi
 
-    def offsets(self, axis, level, window):
+    def offsets(self, axis, level, window, *, first, extra=None):
         # Backtrack to the seam that actually touches this fragment. First
         # try to take it back into the opposite side without moving the seam
         # farther than necessary. Then try more room on the current side.
@@ -253,7 +274,18 @@ class _Fragment(planner.NoRoom):
         sign = 1 if self.low[axis] >= level - sp.EPS else -1
         width = self.high[axis] - self.low[axis]
         targets = [level + sign * (width + 0.5), (lo + hi) / 2, lo, hi]
-        return list(dict.fromkeys(min(hi, max(lo, z)) for z in targets))
+        choices = list(dict.fromkeys(min(hi, max(lo, z)) for z in targets))
+        if extra is not None:
+            # An exact multiple of the maximum can leave zero slack. Permit
+            # one more slab so that the problematic plane can move anyway.
+            # Replan children against the same hard size and count limits.
+            a, b, count = extra
+            step = (b - a) / (count + 1)
+            if step >= planner.MIN_PART - sp.EPS:
+                i = math.floor((first - a) / step)
+                candidates = [a + step * j for j in (i, i + 1) if 0 < j <= count]
+                choices.extend(sorted(candidates, key=lambda x: (abs(first - x), -sign * (x - first))))
+        return choices
 
 
 class Stream:
@@ -265,11 +297,14 @@ class Stream:
         self.checked = None
 
     def __enter__(self):
-        self.file = self.path.open("xb")
+        # A replay only needs one side of a previous plane. Count the
+        # opposite triangles for split validation without storing them.
+        self.file = self.path.open("xb") if self.path is not None else None
         return self
 
     def __exit__(self, *exc):
-        self.file.close()
+        if self.file is not None:
+            self.file.close()
 
     def add(self, tri):
         if not len(tri):
@@ -278,7 +313,8 @@ class Stream:
         self.count += len(tri)
         self.low = np.minimum(self.low, tri.reshape(-1, 3).min(0))
         self.high = np.maximum(self.high, tri.reshape(-1, 3).max(0))
-        self.file.write(memoryview(tri))
+        if self.file is not None:
+            self.file.write(memoryview(tri))
 
     def blocks(self):
         with self.path.open("rb") as stream:
@@ -288,17 +324,27 @@ class Stream:
     def split(self, axis, level, left, right, *, trial=False):
         edges = []
         n = 0
+        compacted = False
         rim = planner.Rim()
         with left, right:
             for block in self.blocks():
                 for segment in _bisect(block, axis, level, left, right):
                     n += len(segment)
+                    edges.append(segment)
+                if n > MAX_SECTION:
+                    # Keep the cap budget on actual boundary segments, even
+                    # when the plane coincides with a finely meshed ledge.
+                    boundary = _boundary_edges(edges)
+                    n = len(boundary)
                     if n > MAX_SECTION:
-                        raise CutError(
+                        raise planner.NoRoom(
                             "Snitfladen er for kompleks. Rotér modellen eller justér delstørrelsen."
                         )
-                    edges.append(segment)
+                    edges = [boundary] if n else []
+                    compacted = True
             if edges:
+                if compacted and len(edges) > 1:
+                    edges = [_boundary_edges(edges)]
                 cap, rim = _cap(edges, axis, level)
                 if cap is not None:
                     left.add(cap)
@@ -415,7 +461,74 @@ def _indexed(stream):
     return solid
 
 
+def distinct_vertices(vertices, f, *, dtype):
+    """Preserve distinct indexed fans in unindexed triangle streams.
+
+    Manifold can separate a pinched surface into two vertices at exactly
+    the same location. A subsequent weld in a staged cut or an STL would
+    merge those fans again. Move only such duplicates toward their own
+    neighbours, by a few float32 units and never outside the original box.
+    """
+    v = np.array(vertices, dtype=dtype, order="C", copy=True)
+    key_type = f"V{v.itemsize * 3}"
+    v[v == 0] = 0
+    keys, inverse, counts = np.unique(v.view(key_type).ravel(), return_inverse=True, return_counts=True)
+    mask = counts[inverse] > 1
+    if mask.any():
+        ids = np.flatnonzero(mask)
+        if len(ids) > 20000:
+            raise CutError("For mange sammenfaldende punkter. Kontrollér modellens overflade.")
+        # Accumulate neighbouring positions only for the affected corners.
+        neighbours = np.zeros_like(v, dtype="d")
+        for i in range(3):
+            adjacent = f[mask[f[:, i]]]
+            np.add.at(
+                neighbours,
+                adjacent[:, i],
+                v[adjacent[:, i - 1]] + v[adjacent[:, i - 2]] - 2 * v[adjacent[:, i]],
+            )
+        low, high = v.min(0), v.max(0)
+        first = {}
+        moved = set()
+        for i in ids:
+            xyz = v[i]
+            peer = first.setdefault(inverse[i], i)
+            if peer == i:
+                continue
+            # Keep the original order of two distinct corners that rounded
+            # together. Only true pinches need a direction from their fan.
+            direction = vertices[i] - vertices[peer]
+            if not direction.any():
+                direction = neighbours[i]
+            length = np.linalg.norm(direction)
+            if not length:
+                continue
+            direction /= length
+            for n in range(1, 9):
+                trial = np.clip(xyz + direction * n * 0.00001, low, high).astype(dtype)
+                trial[trial == 0] = 0
+                # The next float along a cut edge can already belong to a
+                # third vertex. Check *all* original points, not just ties.
+                key = trial.view(key_type)[0]
+                pos = keys.searchsorted(key)
+                if (pos == len(keys) or keys[pos] != key) and tuple(trial) not in moved:
+                    xyz[:] = trial
+                    moved.add(tuple(trial))
+                    break
+    return v
+
+
+@dataclass
+class _Reviewed:
+    stream: Stream
+    origin: np.ndarray
+    omitted: list
+
+
 def _source(source, options, report):
+    if isinstance(source, _Reviewed):
+        yield from source.stream.blocks()
+        return
     rotation = options.get("rotation", {})
     if not isinstance(rotation, dict):
         raise CutError("Ugyldig rotation.")
@@ -521,6 +634,7 @@ class Staged:
         self._notify = report
         self.progress = 0
         self.source, self.options = source, options
+        self.review_leaves = previous.review_leaves if previous else options.get("reviewFragments") is True
         self.report(2, "Indlæser modellen i blokke")
         self._read(previous)
         self.report(10, "Planlægger snit")
@@ -533,6 +647,7 @@ class Staged:
     def _read(self, previous=None):
         self.loaded = self.current = None
         self.islands = []
+        self.omitted = list(self.source.omitted) if isinstance(self.source, _Reviewed) else []
         self.finished = 0
         # A row search can have several passes. Move the uncut stream to
         # the next pass instead of retaining multiple full-size copies.
@@ -541,9 +656,33 @@ class Staged:
             self.root.path = previous.root.path.replace(self.directory / "1.bin")
             self.origin, self.volume = previous.origin, previous.volume
             return
-        self.root = Stream(self.directory / "1.bin")
+        self.root, self.volume = self._source_stream()
+        self.origin = self.source.origin if isinstance(self.source, _Reviewed) else self.root.low
+
+    def review_fragments(self):
+        # A pinched, unindexed source can be welded into different shells
+        # after a cut. Resolve the original connectivity once when it fits
+        # the indexing budget and reuse the exact same input in every pass.
+        if self.root.count > MAX_LEAF or isinstance(self.source, _Reviewed):
+            return
+        self.review_leaves = False
+        self.report(10, "Kontrollerer løse stykker i originalen")
+        body, _, omitted = sp.review_fragments(_indexed(self.root), self.origin)
+        if not omitted:
+            return
+        mesh = body.to_mesh64()
+        faces = mesh.tri_verts
+        vertices = distinct_vertices(mesh.vert_properties[:, :3], faces, dtype=np.float64)
+        with Stream(self.directory / "reviewed.bin") as saved:
+            for start in range(0, len(faces), BLOCK):
+                saved.add(vertices[faces[start : start + BLOCK]])
+        self.source = _Reviewed(saved, self.origin, omitted)
+        self.root.path.unlink()
+        self._read()
+
+    def _source_stream(self):
         volume = 0
-        with self.root as root:
+        with Stream(self.directory / "1.bin") as root:
             for block in _source(self.source, self.options, self.report):
                 if not np.isfinite(block).all() or np.max(np.abs(block)) > 1e6:
                     raise CutError("Kontrollér modellens skalering og dimensioner.")
@@ -552,8 +691,27 @@ class Staged:
                 volume += np.einsum("ij,ij->", a, np.cross(b, c)) / 6
         if not root.count or np.any(root.high - root.low < 0.001):
             raise CutError("Modellen har ugyldige dimensioner.")
-        self.origin = root.low
-        self.volume = volume
+        return root, volume
+
+    def _restore(self, trail):
+        """Recover an evicted branch from the closest available ancestor.
+
+        Replay the exact planes, including any earlier corrections, without
+        writing over siblings or loading the full model into memory.
+        """
+        if not trail:
+            return self._source_stream()[0]
+        parent, axis, level, target, upper = trail[-1]
+        released = not parent.path.exists()
+        if released:
+            parent = self._restore(trail[:-1])
+        try:
+            child, skip = Stream(target), Stream(None)
+            parent.split(axis, level, *([skip, child] if upper else [child, skip]))
+            return child
+        finally:
+            if released:
+                parent.path.unlink()
 
     def load(self, path):
         if self.current != path:
@@ -569,10 +727,11 @@ class Staged:
     def check_limit(self, limit):
         root = self.root
         counts = np.maximum(1, np.ceil((root.high - root.low - sp.EPS) / limit).astype(int))
-        if max(counts) > sp.MAX_PIECES or abs(self.volume) > sp.MAX_PIECES * float(np.prod(limit)) + sp.EPS:
+        if max(counts) > sp.MAX_PIECES:
             raise CutError(f"Modellen kræver flere end {sp.MAX_PIECES} dele. Øg målene.")
         if self.volume < 0:
             raise CutError("Modellens overflade vender indad. Reparér modellen før opdeling.")
+        sp.check_volume(self.volume, limit)
         # Bound the extra scan on very wide grids and large source files.
         if np.prod(counts) > sp.MAX_PIECES and counts[1] * counts[2] <= 256 and root.count <= 5_000_000:
             minimum = _part_lower_bound(root, limit, counts)
@@ -582,6 +741,45 @@ class Staged:
                     f"Grænsen er {sp.MAX_PIECES} dele. Øg de maksimale mål, eller rotér modellen."
                 )
         return counts
+
+    def edge_hint(self, limit):
+        """Explain a minimum-size failure at a thin extremity.
+
+        A part containing the extreme point must fit in the outermost
+        slab. Include whole intersecting triangles for a conservative
+        upper bound, even for an inclined cut or a long triangle.
+        """
+        root = self.root
+        slabs = {
+            (k, side): (np.full(3, np.inf), np.full(3, -np.inf))
+            for k in range(3)
+            if root.high[k] - root.low[k] > limit[k] + sp.EPS
+            for side in (0, 1)
+        }
+        for block in _source(self.source, self.options, self.report):
+            low, high = block.min(1), block.max(1)
+            for (k, side), (a, b) in list(slabs.items()):
+                if side:
+                    intersects = high[:, k] >= root.high[k] - limit[k] - sp.EPS
+                else:
+                    intersects = low[:, k] <= root.low[k] + limit[k] + sp.EPS
+                if intersects.any():
+                    a[:] = np.minimum(a, low[intersects].min(0))
+                    b[:] = np.maximum(b, high[intersects].max(0))
+                    if not planner.undersized(b - a):
+                        del slabs[k, side]
+            if not slabs:
+                return None
+        for (k, _), (a, b) in slabs.items():
+            axis = int(np.argmin(b - a))
+            maximum = math.ceil((b[axis] - a[axis]) * 100) / 100
+            if maximum < planner.MIN_PART:
+                return (
+                    f"Med maks. {'XYZ'[k]} på {limit[k]:g} mm kan den yderste del højst måle "
+                    f"{maximum:g} mm på {'XYZ'[axis]}. Minimum er 15 mm. "
+                    f"Øg {'XYZ'[k]}, eller rotér modellen."
+                )
+        return None
 
     def partition(self, limit, joint=None, lettering=None):
         if not self.root.path.is_file():
@@ -641,18 +839,30 @@ class Staged:
                 if any(isinstance(axes, Incline) for _, _, axes, _ in candidate[2]):
                     raise planner.NoRoom(planner.MINIMUM_ERROR)
                 self.report(20, "Finder snit med plads til samlinger")
-                cuts = sp.row_cuts(candidate, axis, limit, joint, lettering)
+                cuts = sp.row_cuts(candidate, axis, limit, joint, lettering, origin=self.origin)
             del stage
             self._read()
         del candidate
         self.cuts, self.cut_limit = cuts, limit
         return self._split(limit, cuts, progress=20, scheduled=True)
 
-    def realign(self, candidate):
-        """One retry for coincident rows clamped differently on the source."""
+    def realign(self, candidate, lettering, *, scheduled=False):
+        """One bounded replay for narrow contacts found on the full mesh."""
         if not self.cuts:
             return None
-        changes = sp.seams.Layout(candidate, self.cuts, self.cut_limit).align()
+        if scheduled:
+            pieces, _, contacts = candidate
+            labels = sp.seams.Labels(*lettering)
+            for i, j, axes, level in contacts:
+                a, b = pieces[i], pieces[j]
+                section = sp._contact(a, b, axes, level)
+                if section is not None:
+                    labels.measure(i, j, a, b, axes, level, section)
+            layout = sp.seams.Layout(candidate, {}, self.cut_limit, origin=self.origin)
+            changes = layout.match_strips(labels.tight)
+        else:
+            layout = sp.seams.Layout(candidate, self.cuts, self.cut_limit, origin=self.origin)
+            changes = layout.align()
         if not changes:
             return None
         # Release the failed layout before re-reading the original in blocks.
@@ -662,7 +872,7 @@ class Staged:
             piece.path.unlink()
             piece.path.with_suffix(".npy").unlink()
         self._read()
-        return self._split(self.cut_limit, {**self.cuts, **changes}, progress=70)
+        return self._split(self.cut_limit, {**layout.cuts, **changes}, progress=70, scheduled=scheduled)
 
     def _split(self, limit, cuts, progress=10, *, scheduled=False):
         root = self.root
@@ -674,10 +884,10 @@ class Staged:
             for l, h, count in zip(root.low, root.high, counts, strict=True)
         ]
         start = min(38, progress)
-        retries = 12
+        retries = min(64, max(12, 2 * sum(counts)))
         aligned = Counter((c.axis, round(c.level, 4)) for c in cuts.values())
 
-        def visit(stream, path, retained=0):
+        def visit(stream, path, retained=0, trail=()):
             nonlocal retries, progress
             first = len(pieces)
             if first >= sp.MAX_PIECES or path.bit_length() > 25:
@@ -754,7 +964,12 @@ class Staged:
                 # Empty cavities belong to their outer shell. Disconnected
                 # positive volumes must each meet the minimum, even when a
                 # user is willing to position separate islands manually.
-                material = sp.material_shells(solid)
+                omitted = []
+                if self.review_leaves:
+                    planes = [(k, z) for _, k, z, _, _ in trail]
+                    solid, material, omitted = sp.review_fragments(solid, self.origin, planes)
+                else:
+                    material = sp.material_shells(solid)
                 for shell in material:
                     low, high = bounds(shell)
                     if planner.undersized(high - low):
@@ -767,21 +982,17 @@ class Staged:
                 del material
                 if gap is None:
                     self.finished += stream.count
+                    self.omitted.extend(omitted)
                     pieces.append(DiskPiece(self, self.directory / f"part{first}.npz", solid))
                     stream.path.unlink()
                     nodes[here] = [-1, first, 0, 0]
                     return here
                 axis, level = gap
                 del solid
-            # Keep at most ~100 MiB of parent streams for local retries.
-            # Larger ancestors are released as soon as both children exist.
-            keep = (
-                window is not None
-                and retries
-                and stream.count <= MAX_LEAF
-                and retained + stream.count <= 3 * MAX_LEAF
-            )
-            checkpoint = len(contacts), len(self.islands), self.finished
+            # The disk cache controls replay cost, never which seams can move.
+            size = stream.count * 9 * 8
+            keep = window is not None and retries and retained + size <= RETRY_BYTES
+            checkpoint = len(contacts), len(self.islands), len(self.omitted), self.finished
             planes = [s.copy() for s in used]
             attempted = []
             while True:
@@ -814,18 +1025,23 @@ class Staged:
                 if not keep:
                     stream.path.unlink()
                 try:
-                    held = retained + (stream.count if keep else 0)
-                    lower = visit(left, path * 2, held)
+                    held = retained + (size if keep else 0)
+                    lower = visit(left, path * 2, held, (*trail, (stream, axis, level, left.path, False)))
                     mid = len(pieces)
-                    upper = visit(right, path * 2 + 1, held)
+                    upper = visit(
+                        right, path * 2 + 1, held, (*trail, (stream, axis, level, right.path, True))
+                    )
                     break
                 except _Fragment as fragment:
                     for child in (left, right):
                         child.path.unlink(missing_ok=True)
-                    if not keep or not retries or isinstance(axis, Incline) or len(attempted) >= 4:
+                    if window is None or not retries or isinstance(axis, Incline) or len(attempted) >= 6:
                         raise
                     attempted.append(level)
-                    offsets = fragment.offsets(axis, level, window)
+                    extra = None
+                    if not scheduled and n[axis] >= 2:
+                        extra = stream.low[axis], stream.high[axis], int(n[axis])
+                    offsets = fragment.offsets(axis, level, window, first=attempted[0], extra=extra)
                     retry = next((z for z in offsets if min(abs(z - h) for h in attempted) > sp.EPS), None)
                     if retry is None:
                         raise
@@ -839,9 +1055,11 @@ class Staged:
                         piece.path.unlink()
                         piece.path.with_suffix(".npy").unlink()
                     del pieces[first:], nodes[here + 1 :]
-                    contact_count, island_count, self.finished = checkpoint
-                    del contacts[contact_count:], self.islands[island_count:]
+                    contact_count, island_count, omitted_count, self.finished = checkpoint
+                    del contacts[contact_count:], self.islands[island_count:], self.omitted[omitted_count:]
                     used[:] = [s.copy() for s in planes]
+                    if not keep:
+                        stream = self._restore(trail)
             if keep:
                 stream.path.unlink()
             nodes[here] = cut_node(axis, level, self.origin, lower, upper)
